@@ -23,7 +23,7 @@ below are the stable contract for widgets and scripts.
   "profile_id": 4,
   "profile_name": "Frankfurt-10G",
   "protocol": "vless",
-  "xray_version": "v26.10.31",
+  "xray_version": "v26.11.9",
   "rx_speed_bytes": 4823449,
   "tx_speed_bytes": 524288,
   "rx_speed_human": "4.6 MB/s",

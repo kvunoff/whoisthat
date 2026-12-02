@@ -12,11 +12,11 @@ release, verifies it, and exposes the binary to the proxy manager.
 
 ## Pin and layout
 
-The pin is `core/core/lib/xraymgr/version.go::PinnedVersion` (`v26.10.31` for
+The pin is `core/core/lib/xraymgr/version.go::PinnedVersion` (`v26.11.9` for
 this client release). The runtime lives under:
 
 ```text
-~/.local/share/whoisthat/runtimes/xray/v26.10.31/
+~/.local/share/whoisthat/runtimes/xray/v26.11.9/
 ```
 
 `Manager.Status` exposes `TargetVersion`, `Status`, `Version`, `Progress`,

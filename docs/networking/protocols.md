@@ -8,7 +8,7 @@ type: "explanation"
 # Supported Protocols & Transports
 
 WhoisThat parses share links into Xray configurations and runs them on the pinned
-**Xray-core v26.10.31**. Every protocol benefits from the same TUN, routing, DNS
+**Xray-core v26.11.9**. Every protocol benefits from the same TUN, routing, DNS
 and traffic-monitoring path.
 
 ## Protocol matrix

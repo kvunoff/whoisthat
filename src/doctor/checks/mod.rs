@@ -23,7 +23,7 @@ use polkit::check_polkit;
 use storage::check_config_and_storage;
 
 /// Must match `xraymgr.PinnedVersion` in core/core/lib/xraymgr/version.go.
-const PINNED_XRAY_VERSION: &str = "26.10.31";
+const PINNED_XRAY_VERSION: &str = "26.11.9";
 
 pub async fn run_doctor(include_logs: bool) -> DoctorReport {
     let cfg = config::load_config();

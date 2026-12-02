@@ -138,8 +138,8 @@ func ipcContractFixtures() map[string]any {
 		AutoTestOnSub:  true,
 	}
 	xrayStatus := XrayStatusInfo{
-		Version:         "v26.10.31",
-		TargetVersion:   "v26.10.31",
+		Version:         "v26.11.9",
+		TargetVersion:   "v26.11.9",
 		Status:          "ready",
 		Progress:        100,
 		BytesDownloaded: 1,

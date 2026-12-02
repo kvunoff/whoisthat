@@ -126,8 +126,8 @@
       "mode": "tun"
     },
     "xray_status": {
-      "version": "v26.10.31",
-      "target_version": "v26.10.31",
+      "version": "v26.11.9",
+      "target_version": "v26.11.9",
       "status": "ready",
       "progress": 100,
       "bytes_downloaded": 1,
