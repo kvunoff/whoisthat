@@ -14,7 +14,7 @@
 #   2. WhoisThat suite (prebuilt release assets):
 #        - whoisthat-core   (Go VPN daemon with ambient Linux capabilities)
 #        - whoisthat        (Ratatui Rust TUI client)
-#   3. Isolated Xray-core runtime (v26.10.31: ~/.local/share/whoisthat/runtimes/xray/)
+#   3. Isolated Xray-core runtime (v26.11.9: ~/.local/share/whoisthat/runtimes/xray/)
 #
 # --from-source additionally installs Go 1.26.10+ and Rust stable, then builds.
 # =============================================================================
@@ -33,7 +33,7 @@ set -euo pipefail
 # --- version constants -------------------------------------------------------
 GO_MIN_VERSION="1.26.11"
 GO_INSTALL_VERSION="1.26.11"
-XRAY_VERSION="v26.10.31"
+XRAY_VERSION="v26.11.9"
 
 # Canonical install location. /usr/local/bin is kept only as a legacy cleanup
 # target so upgrades stop being shadowed by an old copy.

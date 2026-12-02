@@ -57,7 +57,7 @@ The essential keys:
   [TUN Mode & Capabilities](/networking/tun-mode).
 - **One proxy engine.** VLESS (Reality, Vision, xHTTP, gRPC, WebSocket), VMess,
   Trojan, Shadowsocks (2022), SOCKS5 and Hysteria2 run on pinned Xray-core
-  `v26.10.31`. See [Protocols](/networking/protocols).
+  `v26.11.9`. See [Protocols](/networking/protocols).
 - **Per-application split tunneling.** `whoisthat run` places apps in a cgroup
   and routes them inside or outside the tunnel. Set Split Tunnel to `exclude` or
   `include` first; with the default `off`, the command changes no routing. See
