@@ -7,9 +7,45 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	statscmd "github.com/xtls/xray-core/app/stats/command"
+
+	"whoisthat-core/lib/traffic/statsproto"
 )
+
+func TestNarrowStatsWireCompatibility(t *testing.T) {
+	// Importing both packages registers both file descriptors. A duplicate
+	// file path would panic in protoimpl before this test runs.
+	request := &statsproto.QueryStatsRequest{Pattern: "outbound", Reset_: true}
+	raw, err := proto.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upstreamRequest statscmd.QueryStatsRequest
+	if err := proto.Unmarshal(raw, &upstreamRequest); err != nil {
+		t.Fatal(err)
+	}
+	if upstreamRequest.Pattern != "outbound" || !upstreamRequest.Reset_ {
+		t.Fatalf("upstream request = pattern %q, reset %v", upstreamRequest.Pattern, upstreamRequest.Reset_)
+	}
+
+	upstreamResponse := &statscmd.QueryStatsResponse{Stat: []*statscmd.Stat{{
+		Name:  "outbound>>>proxy>>>uplink",
+		Value: 42,
+	}}}
+	raw, err = proto.Marshal(upstreamResponse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response statsproto.QueryStatsResponse
+	if err := proto.Unmarshal(raw, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Stat) != 1 || response.Stat[0].Name != "outbound>>>proxy>>>uplink" || response.Stat[0].Value != 42 {
+		t.Fatalf("narrow response has %d stats", len(response.Stat))
+	}
+}
 
 func TestClassifyOutbounds(t *testing.T) {
 	config := []byte(`{"outbounds":[

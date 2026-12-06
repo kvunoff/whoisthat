@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	statscmd "github.com/xtls/xray-core/app/stats/command"
+	"whoisthat-core/lib/traffic/statsproto"
 )
 
 // Category classifies an outbound by what its bytes mean to the user.
@@ -59,9 +59,8 @@ type XraySource struct {
 	apiPort    int
 	categories map[string]Category
 
-	mu     sync.Mutex
-	conn   *grpc.ClientConn
-	client statscmd.StatsServiceClient
+	mu   sync.Mutex
+	conn *grpc.ClientConn
 }
 
 func NewXraySource(apiPort int, categories map[string]Category) *XraySource {
@@ -75,7 +74,6 @@ func (s *XraySource) Close() {
 	if s.conn != nil {
 		_ = s.conn.Close()
 		s.conn = nil
-		s.client = nil
 	}
 }
 
@@ -85,7 +83,7 @@ func (s *XraySource) Read(ctx context.Context) (Counters, error) {
 	}
 
 	s.mu.Lock()
-	if s.client == nil {
+	if s.conn == nil {
 		conn, err := grpc.NewClient(
 			fmt.Sprintf("127.0.0.1:%d", s.apiPort),
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -95,15 +93,20 @@ func (s *XraySource) Read(ctx context.Context) (Counters, error) {
 			return Counters{XrayOK: false, FirewallOK: false}, err
 		}
 		s.conn = conn
-		s.client = statscmd.NewStatsServiceClient(conn)
 	}
-	client := s.client
+	conn := s.conn
 	s.mu.Unlock()
 
 	// An empty pattern matches every counter (Xray uses strings.Contains).
 	// Inbound counters are intentionally ignored: under R3 totals are wire
 	// bytes measured at the outbound dispatcher.
-	resp, err := client.QueryStats(ctx, &statscmd.QueryStatsRequest{Pattern: "", Reset_: false})
+	resp := &statsproto.QueryStatsResponse{}
+	err := conn.Invoke(
+		ctx,
+		"/xray.app.stats.command.StatsService/QueryStats",
+		&statsproto.QueryStatsRequest{Pattern: "", Reset_: false},
+		resp,
+	)
 	if err != nil {
 		s.Close()
 		return Counters{XrayOK: false, FirewallOK: false}, err
