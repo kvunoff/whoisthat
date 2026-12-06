@@ -43,10 +43,10 @@ for IPT in iptables ip6tables; do
     -m conntrack --ctdir ORIGINAL -m connmark --mark 1 \
     -m comment --comment "wt-bypass-down" -j WT_BYPASS_DOWN
   "$IPT" -t mangle -A PREROUTING \
-    -m conntrack --ctdir REPLY -m connmark --mark 1 \
+    -m conntrack --ctdir REPLY -m connmark --mark 0x1/0x1 \
     -m comment --comment "wt-bypass-up" -j MARK --set-mark 1
   "$IPT" -t mangle -A OUTPUT \
-    -m conntrack --ctdir REPLY -m connmark --mark 1 \
+    -m conntrack --ctdir REPLY -m connmark --mark 0x1/0x1 \
     -m comment --comment "wt-bypass-up" -j MARK --set-mark 1
 done
 `, tun_name, def_iface)
@@ -106,9 +106,9 @@ nft add rule ip whoisthat_mangle prerouting \
 nft add rule ip whoisthat_mangle prerouting \
   ct mark 1 ct direction original counter comment "wt-bypass-down"
 nft add rule ip whoisthat_mangle prerouting \
-  ct mark 1 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
+  ct mark and 1 != 0 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
 nft add rule ip whoisthat_mangle output \
-  ct mark 1 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
+  ct mark and 1 != 0 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
 
 # ---- IPv6 ----
 nft add table ip6 whoisthat_mangle
@@ -120,9 +120,9 @@ nft add rule ip6 whoisthat_mangle prerouting \
 nft add rule ip6 whoisthat_mangle prerouting \
   ct mark 1 ct direction original counter comment "wt-bypass-down"
 nft add rule ip6 whoisthat_mangle prerouting \
-  ct mark 1 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
+  ct mark and 1 != 0 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
 nft add rule ip6 whoisthat_mangle output \
-  ct mark 1 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
+  ct mark and 1 != 0 ct direction reply meta mark set 1 counter comment "wt-bypass-up"
 `, tun_name, def_iface)
 	_, err := runScriptWithSh(script)
 	return err
@@ -159,6 +159,12 @@ for IPT in iptables ip6tables; do
     delete_all "$IPT" PREROUTING -i "$DEF_IFACE" \
       -m conntrack --ctdir ORIGINAL -m connmark --mark 1 \
       -m comment --comment "wt-bypass-down" -j WT_BYPASS_DOWN
+    delete_all "$IPT" PREROUTING \
+      -m conntrack --ctdir REPLY -m connmark --mark 0x1/0x1 \
+      -m comment --comment "wt-bypass-up" -j MARK --set-mark 1
+    delete_all "$IPT" OUTPUT \
+      -m conntrack --ctdir REPLY -m connmark --mark 0x1/0x1 \
+      -m comment --comment "wt-bypass-up" -j MARK --set-mark 1
     delete_all "$IPT" PREROUTING \
       -m conntrack --ctdir REPLY -m connmark --mark 1 \
       -m comment --comment "wt-bypass-up" -j MARK --set-mark 1

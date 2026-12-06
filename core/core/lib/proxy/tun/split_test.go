@@ -62,11 +62,17 @@ func TestSplitExcludeModeReusesTable100(t *testing.T) {
 		t.Errorf("exclude script missing cgroup rules: %s", script)
 	}
 	// Exclude-mode upload is counted and the conntrack entry is tagged so the
-	// reply direction can be counted in the input hook.
-	// comment must be the last expression in an nft rule: anything after it
-	// is a syntax error. Pin the ordering with the full tail.
-	if !strings.Contains(script, "ct mark set ct mark or 0x4 meta mark set 1 counter comment \"wt-bypass-up\"") {
+	// reply direction can be counted in the input hook. The counter is a
+	// separate rule so an inbound reply already counted by the mangle chain is
+	// not counted twice; comment must be the last expression in an nft rule.
+	if !strings.Contains(script, "ct mark and 1 == 0 counter comment \"wt-bypass-up\"") {
 		t.Errorf("exclude script missing bypass-up accounting (comment must be last): %s", script)
+	}
+	if !strings.Contains(script, "ct mark set ct mark or 0x4 meta mark set 1") {
+		t.Errorf("exclude script missing conntrack/meta marking: %s", script)
+	}
+	if strings.Contains(script, "or 0x4 meta mark set 1 counter") {
+		t.Errorf("marking rule must not carry the bypass counter: %s", script)
 	}
 	if !strings.Contains(script, "chain inet whoisthat_split input") ||
 		!strings.Contains(script, "counter comment \"wt-bypass-down\"") {
@@ -296,8 +302,8 @@ func TestSplitScriptRunsAgainstFakeCgroupRoot(t *testing.T) {
 			rules++
 		}
 	}
-	if rules != 3 {
-		t.Errorf("expected one cgroup rule per path (3), got %d:\n%s", rules, logged)
+	if rules != 6 {
+		t.Errorf("expected a counter and a marking rule per path (6), got %d:\n%s", rules, logged)
 	}
 }
 
