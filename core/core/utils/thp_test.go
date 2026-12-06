@@ -2,6 +2,9 @@ package utils
 
 import (
 	"errors"
+	"os/exec"
+	"runtime"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -44,5 +47,25 @@ func TestApplyTHPDisablePropagatesError(t *testing.T) {
 	prctl = func(int, uintptr, uintptr, uintptr, uintptr) error { return want }
 	if err := ApplyTHPDisable(true); !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
+	}
+}
+
+func TestApplyTHPDisableInheritedByChild(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("prctl is Linux-only")
+	}
+	if err := unix.Prctl(unix.PR_SET_THP_DISABLE, 1, 0, 0, 0); err != nil {
+		t.Skipf("PR_SET_THP_DISABLE unsupported: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = unix.Prctl(unix.PR_SET_THP_DISABLE, 0, 0, 0, 0)
+	})
+
+	out, err := exec.Command("sh", "-c", "grep THP_enabled /proc/self/status").CombinedOutput()
+	if err != nil {
+		t.Skipf("cannot inspect child status: %v: %s", err, out)
+	}
+	if !strings.Contains(string(out), "THP_enabled:\t0") {
+		t.Fatalf("child did not inherit THP disable: %s", out)
 	}
 }
