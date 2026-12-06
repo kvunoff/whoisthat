@@ -129,6 +129,7 @@ Auto-generated and synchronized by the Go core daemon:
   ],
   "tun-name": "whoisthattun",
   "tun-mtu": 1400,
+  "disable-transparent-huge-pages": false,
   "hwid-enabled": true,
   "hwid": "1fb1e0141ab3e35a",
   "user-agent": "whoisthat/v0.5.12",
@@ -175,6 +176,7 @@ Auto-generated and synchronized by the Go core daemon:
   * When the active Happ profile supplies DNS, its `RemoteDNS*` / `DomesticDNS*` servers take precedence; `dns-servers` are only used as a fallback. Happ DNS uses the reserved sink addresses `198.18.0.53` / `fd00::53` rather than the configured resolvers.
   * Changing `dns-servers` through `set-network-settings` takes effect on the next connect. Live reconciliation applies only to a Happ profile change or a split-tunnel mode change, not to this setting.
 * **`tun-mtu`**: MTU of the Xray native TUN inbound and the kernel `whoisthattun` interface. Default `1400`, allowed range `1280..1500` (1280 is the minimum IPv6 link MTU per RFC 8200; 1500 is Ethernet). Applies on the next connect; an active connection keeps its current MTU.
+* **`disable-transparent-huge-pages`**: When `true`, the daemon calls `prctl(PR_SET_THP_DISABLE)` at startup; the setting is inherited by Xray and other children. Default `false` means "do not touch", so an inherited THP setting is preserved. It is file-only: there is no IPC command or TUI row, and a change requires a daemon restart. The effect depends on the kernel THP mode; it does not change the system-wide policy.
 * **`test-port-range`**: Ephemeral port boundary leased dynamically for concurrent latency test instances.
 * **`split-tunnel.mode`**: Can be `"off"`, `"exclude"`, or `"include"`.
 * **`anti-dpi`**: Global fragment/noise masks. `fragment.packets` is

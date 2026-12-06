@@ -126,6 +126,10 @@ func main() {
 		return // exit 0: a non-zero code would loop under systemd Restart=on-failure
 	}
 
+	if err := utils.ApplyTHPDisable(appconfig.GetConfig().DisableTransparentHugePages); err != nil {
+		logger.Warnf("main: disable-transparent-huge-pages: %v", err)
+	}
+
 	stop_sig := make(chan bool, 1)
 	utils.RaiseAmbientCaps()
 
