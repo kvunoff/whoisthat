@@ -1,6 +1,13 @@
 package tunmode
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	appconfig "whoisthat-core/lib/AppConfig"
+)
 
 const nftFixture = `{"nftables": [
   {"metainfo": {"version": "1.1.7"}},
@@ -63,5 +70,117 @@ func TestParseIptablesCounters(t *testing.T) {
 	}
 	if down != 252 || up != 168 {
 		t.Errorf("up/down = %d/%d, want 168/252", up, down)
+	}
+}
+
+func TestFirewallPlan(t *testing.T) {
+	nftMangle := []firewallCommand{
+		{name: "nft", args: []string{"-j", "list", "table", "ip", "whoisthat_mangle"}, nft: true},
+		{name: "nft", args: []string{"-j", "list", "table", "ip6", "whoisthat_mangle"}, nft: true},
+	}
+	nftSplit := firewallCommand{name: "nft", args: []string{"-j", "list", "table", "inet", "whoisthat_split"}, nft: true}
+	var iptables []firewallCommand
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		for _, chain := range []string{"PREROUTING", "OUTPUT"} {
+			iptables = append(iptables, firewallCommand{
+				name: bin,
+				args: []string{"-t", "mangle", "-L", chain, "-n", "-v", "-x"},
+			})
+		}
+	}
+
+	tests := []struct {
+		name    string
+		mode    string
+		backend firewallBackend
+		want    []firewallCommand
+	}{
+		{name: "include skips everything", mode: "include", backend: firewallNftables},
+		{name: "off nft", mode: "off", backend: firewallNftables, want: nftMangle},
+		{name: "exclude nft", mode: "exclude", backend: firewallNftables, want: append(append([]firewallCommand{}, nftMangle...), nftSplit)},
+		{name: "off iptables", mode: "off", backend: firewallIptables, want: iptables},
+		{name: "exclude iptables", mode: "exclude", backend: firewallIptables, want: append(append([]firewallCommand{}, iptables...), nftSplit)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := firewallPlan(tt.mode, tt.backend)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("plan = %#v, want %#v", got, tt.want)
+			}
+			for _, command := range got {
+				for _, arg := range command.args {
+					if arg == "ruleset" {
+						t.Fatalf("plan must not read the whole ruleset: %#v", command)
+					}
+				}
+			}
+		})
+	}
+}
+
+func useSplitMode(t *testing.T, mode string) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	appconfig.LoadConfig()
+	if got := appconfig.SetSplitTunnelMode(mode); got != mode {
+		t.Fatalf("SetSplitTunnelMode(%q) = %q", mode, got)
+	}
+	t.Cleanup(func() { appconfig.SetSplitTunnelMode("off") })
+}
+
+func TestBypassCountersIncludeSkipsCommands(t *testing.T) {
+	useSplitMode(t, "include")
+	old := runFirewallCommand
+	t.Cleanup(func() { runFirewallCommand = old })
+	calls := 0
+	runFirewallCommand = func(context.Context, string, ...string) (string, error) {
+		calls++
+		return "", nil
+	}
+
+	_, _, ok, err := BypassCounters(context.Background())
+	if err != nil || ok {
+		t.Fatalf("include = ok %v, err %v; want ok=false, err=nil", ok, err)
+	}
+	if calls != 0 {
+		t.Fatalf("include ran %d firewall commands, want 0", calls)
+	}
+}
+
+func TestBypassCountersStopsAfterCancel(t *testing.T) {
+	useSplitMode(t, "off")
+	old := runFirewallCommand
+	t.Cleanup(func() { runFirewallCommand = old })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	runFirewallCommand = func(context.Context, string, ...string) (string, error) {
+		calls++
+		cancel()
+		return "", nil
+	}
+
+	_, _, ok, err := BypassCounters(ctx)
+	if err == nil || ok {
+		t.Fatalf("cancel = ok %v, err %v; want ok=false and an error", ok, err)
+	}
+	if calls != 1 {
+		t.Fatalf("cancel ran %d commands, want exactly 1", calls)
+	}
+}
+
+func TestBypassCountersReturnsErrorOnCommandFailure(t *testing.T) {
+	useSplitMode(t, "off")
+	old := runFirewallCommand
+	t.Cleanup(func() { runFirewallCommand = old })
+
+	want := errors.New("nft failed")
+	runFirewallCommand = func(context.Context, string, ...string) (string, error) {
+		return "", want
+	}
+
+	_, _, ok, err := BypassCounters(context.Background())
+	if ok || !errors.Is(err, want) {
+		t.Fatalf("failure = ok %v, err %v; want ok=false and %v", ok, err, want)
 	}
 }

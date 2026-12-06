@@ -99,12 +99,16 @@ loopback port; `XraySource` reads all per-outbound counters over one reused gRPC
 connection and classifies them by the protocol of the outbound in the config
 actually handed to Xray (`freedom` is direct, `dns`/`blackhole`/`api` are
 excluded). `tunmode.BypassCounters()` reads the byte counters of the firewall
-rules that mark split-`exclude` and conntrack-bypass traffic; `CompositeSource`
-merges the two.
+rules that mark split-`exclude` and conntrack-bypass traffic; it reads only the
+tables WhoisThat owns (`ip`/`ip6 whoisthat_mangle`, and `inet whoisthat_split`
+in `exclude`), never the whole ruleset, and skips the poll in `include`.
+`CompositeSource` merges the two.
 
 `Meter` keeps monotone session totals, computes rates over the real elapsed
 interval, resyncs on a counter rollback and emits a `traffic-sample` frame on
-every tick, including idle and degraded ticks. A separate atomic snapshot backs
+every tick, including idle and degraded ticks. Bypass keeps its own successful
+baseline and time, so a failed firewall poll neither resets the baseline nor
+adds already-counted bytes on recovery. A separate atomic snapshot backs
 `ProxyManager.GetTraffic()`, so `application-state` can serve a cold-start
 read without consuming a broadcast. The wire schema is owned by
 [IPC & Wire Protocol](/reference/protocol).

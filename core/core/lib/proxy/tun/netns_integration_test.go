@@ -3,6 +3,7 @@
 package tunmode
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -329,13 +330,20 @@ func TestNetnsBypassAccountingRules(t *testing.T) {
 	if err := setupConntrackRulesNftables("wittest0", "lo"); err != nil {
 		t.Fatalf("setupConntrackRulesNftables: %v", err)
 	}
-	out, err := runCommandWithCapsOutput("nft", "-j", "list", "ruleset")
-	if err != nil {
-		t.Fatalf("nft -j list ruleset: %v", err)
-	}
-	up, down, found, err := parseNftCounters(out)
-	if err != nil {
-		t.Fatalf("parseNftCounters: %v", err)
+	var up, down int64
+	found := false
+	for _, family := range []string{"ip", "ip6"} {
+		out, err := runCommandWithCapsOutput(context.Background(), "nft", "-j", "list", "table", family, "whoisthat_mangle")
+		if err != nil {
+			t.Fatalf("nft -j list table %s whoisthat_mangle: %v", family, err)
+		}
+		familyUp, familyDown, familyFound, err := parseNftCounters(out)
+		if err != nil {
+			t.Fatalf("parseNftCounters(%s): %v", family, err)
+		}
+		up += familyUp
+		down += familyDown
+		found = found || familyFound
 	}
 	if !found {
 		t.Fatal("no wt-bypass-* accounting rules were installed")

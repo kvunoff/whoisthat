@@ -29,6 +29,14 @@ type Meter struct {
 	prevAt  time.Time
 	cum     structs.TrafficSample
 	started bool
+
+	// Bypass counters advance only when the firewall read succeeds. Keeping
+	// this baseline separate prevents a failed/partial read from replacing it
+	// with zeros and double-counting the next successful sample.
+	bypassUp      int64
+	bypassDown    int64
+	bypassAt      time.Time
+	bypassStarted bool
 }
 
 // New builds a meter. store receives every snapshot for synchronous reads
@@ -111,23 +119,53 @@ func (m *Meter) emitAt(now time.Time, connected bool) {
 	}
 
 	source := "xray"
+	firewallOK := false
 	if err != nil {
 		// Keep the previous values: no movement, no negative deltas.
 		counters = m.prev
 		source = "unavailable"
-	} else if !counters.XrayOK {
-		source = "unavailable"
-	} else if !counters.FirewallOK {
-		source = "partial"
+	} else {
+		firewallOK = counters.FirewallOK
+		if !counters.XrayOK {
+			source = "unavailable"
+		} else if !firewallOK {
+			source = "partial"
+		}
 	}
 
 	dProxyUp, r1 := step(counters.ProxyUp, m.prev.ProxyUp)
 	dProxyDown, r2 := step(counters.ProxyDown, m.prev.ProxyDown)
 	dDirectUp, r3 := step(counters.DirectUp, m.prev.DirectUp)
 	dDirectDown, r4 := step(counters.DirectDown, m.prev.DirectDown)
-	dBypassUp, r5 := step(counters.BypassUp, m.prev.BypassUp)
-	dBypassDown, r6 := step(counters.BypassDown, m.prev.BypassDown)
-	if r1 || r2 || r3 || r4 || r5 || r6 {
+
+	// Bypass is a separate counter class with its own baseline and time, so a
+	// skipped firewall poll neither invents a rollback nor resets the window.
+	var dBypassUp, dBypassDown, bypassElapsedMs int64
+	if firewallOK {
+		if m.bypassStarted {
+			var r5, r6 bool
+			dBypassUp, r5 = step(counters.BypassUp, m.bypassUp)
+			dBypassDown, r6 = step(counters.BypassDown, m.bypassDown)
+			if r5 || r6 {
+				source = "resync"
+			}
+			bypassElapsedMs = now.Sub(m.bypassAt).Milliseconds()
+			if bypassElapsedMs < 0 {
+				bypassElapsedMs = 0
+			}
+		} else {
+			// First successful firewall read: keep the current semantics of a
+			// first sample from zero, with no rate yet.
+			dBypassUp = counters.BypassUp
+			dBypassDown = counters.BypassDown
+		}
+		m.bypassUp = counters.BypassUp
+		m.bypassDown = counters.BypassDown
+		m.bypassAt = now
+		m.bypassStarted = true
+	}
+
+	if r1 || r2 || r3 || r4 {
 		source = "resync"
 	}
 
@@ -138,9 +176,11 @@ func (m *Meter) emitAt(now time.Time, connected bool) {
 	m.cum.BypassUp += dBypassUp
 	m.cum.BypassDown += dBypassDown
 
-	rate := func(delta int64) int64 { return 0 }
-	if elapsedMs > 0 {
-		rate = func(delta int64) int64 { return delta * 1000 / elapsedMs }
+	rate := func(delta, elapsed int64) int64 {
+		if elapsed <= 0 {
+			return 0
+		}
+		return delta * 1000 / elapsed
 	}
 
 	sample := structs.TrafficSample{
@@ -155,12 +195,12 @@ func (m *Meter) emitAt(now time.Time, connected bool) {
 		DirectDown:     m.cum.DirectDown,
 		BypassUp:       m.cum.BypassUp,
 		BypassDown:     m.cum.BypassDown,
-		ProxyRateUp:    rate(dProxyUp),
-		ProxyRateDown:  rate(dProxyDown),
-		DirectRateUp:   rate(dDirectUp),
-		DirectRateDown: rate(dDirectDown),
-		BypassRateUp:   rate(dBypassUp),
-		BypassRateDown: rate(dBypassDown),
+		ProxyRateUp:    rate(dProxyUp, elapsedMs),
+		ProxyRateDown:  rate(dProxyDown, elapsedMs),
+		DirectRateUp:   rate(dDirectUp, elapsedMs),
+		DirectRateDown: rate(dDirectDown, elapsedMs),
+		BypassRateUp:   rate(dBypassUp, bypassElapsedMs),
+		BypassRateDown: rate(dBypassDown, bypassElapsedMs),
 	}
 
 	m.prev = counters
