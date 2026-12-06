@@ -68,7 +68,7 @@ docs/
 ├── networking/     tun-mode, dns, routing-rules, happ-routing,
 │                   json-subscriptions, protocols
 ├── integrations/   desktop-widgets, gnome-extension, deeplinks, hwid
-├── reference/      cli, configuration, status-json, protocol, happ-format,
+├── reference/      cli, configuration, memory, status-json, protocol, happ-format,
 │                   routing-precedence, doctor, troubleshooting, glossary
 ├── architecture/   overview, rust-client, go-core, ipc-flow,
 │                   data-and-encryption, networking, routing-engine,
@@ -86,6 +86,7 @@ remove copies elsewhere.
 | :--- | :--- |
 | CLI flags, commands, exit codes, CLI JSON output | `reference/cli.md` |
 | `config.toml`, `config.json`, keys, defaults, config/data paths | `reference/configuration.md` |
+| Memory footprint, PSS/RSS measurements | `reference/memory.md` |
 | `status --json` schema | `reference/status-json.md` |
 | IPC commands, notifications, warning/error keys | `reference/protocol.md` |
 | Happ URI and JSON format | `reference/happ-format.md` |
@@ -353,6 +354,7 @@ Keep a living table of areas, canonical pages, and owners in this guide:
 | CLI and config | `reference/cli.md`, `reference/configuration.md` | core |
 | anti-DPI | `networking/protocols.md`, `usage/settings.md`, `reference/configuration.md` | core |
 | traffic accounting | `usage/traffic.md`, `reference/protocol.md`, `architecture/go-core.md` | core |
+| memory footprint | `reference/memory.md` | core |
 
 Update the table in the same change that adds, removes, or moves a page. When
 there is more than one maintainer, add `CODEOWNERS` for these areas. Until then,

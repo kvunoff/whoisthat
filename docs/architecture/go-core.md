@@ -111,7 +111,8 @@ baseline and time, so a failed firewall poll neither resets the baseline nor
 adds already-counted bytes on recovery. A separate atomic snapshot backs
 `ProxyManager.GetTraffic()`, so `application-state` can serve a cold-start
 read without consuming a broadcast. The wire schema is owned by
-[IPC & Wire Protocol](/reference/protocol).
+[IPC & Wire Protocol](/reference/protocol). Measured process memory and the
+conditions behind it are in [Memory Footprint](/reference/memory).
 
 ## Warnings, errors, and logs
 
