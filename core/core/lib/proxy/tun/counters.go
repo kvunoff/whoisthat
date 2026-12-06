@@ -1,13 +1,16 @@
 package tunmode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -24,70 +27,159 @@ const (
 	bypassMarkBit     = "0x4"
 )
 
+const (
+	firewallStdoutLimit = 8 << 20
+	firewallStderrLimit = 64 << 10
+)
+
+type firewallCommand struct {
+	name string
+	args []string
+	nft  bool
+}
+
+// firewallPlan is the pure matrix from split mode/backend to read commands.
+// Each nft table is read separately: a batch of mixed-family tables via
+// `nft -j -f -` fails on the supported nft versions.
+func firewallPlan(mode string, backend firewallBackend) []firewallCommand {
+	if mode == "include" {
+		return nil
+	}
+	var plan []firewallCommand
+	if backend == firewallNftables {
+		plan = append(plan,
+			firewallCommand{name: "nft", args: []string{"-j", "list", "table", "ip", "whoisthat_mangle"}, nft: true},
+			firewallCommand{name: "nft", args: []string{"-j", "list", "table", "ip6", "whoisthat_mangle"}, nft: true},
+		)
+	} else {
+		for _, bin := range []string{"iptables", "ip6tables"} {
+			for _, chain := range []string{"PREROUTING", "OUTPUT"} {
+				plan = append(plan, firewallCommand{
+					name: bin,
+					args: []string{"-t", "mangle", "-L", chain, "-n", "-v", "-x"},
+				})
+			}
+		}
+	}
+	// Split rules are always nftables, even on the iptables conntrack backend.
+	if mode == "exclude" {
+		plan = append(plan, firewallCommand{
+			name: "nft",
+			args: []string{"-j", "list", "table", "inet", "whoisthat_split"},
+			nft:  true,
+		})
+	}
+	return plan
+}
+
+// runFirewallCommand is a seam for tests: production executes privileged
+// binaries with ambient capabilities, while unit tests inject a fake executor
+// without needing root.
+var runFirewallCommand = runCommandWithCapsOutput
+
 // runCommandWithCapsOutput mirrors runCommandWithCaps but keeps stdout clean:
 // nft -j output must not be mixed with stderr from a diagnostic.
-func runCommandWithCapsOutput(name string, args ...string) (string, error) {
+func runCommandWithCapsOutput(ctx context.Context, name string, args ...string) (string, error) {
 	resolved, err := resolvePrivileged(name)
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.Command(resolved, args...)
+	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = []string{"PATH=" + scriptPath(), "LC_ALL=C"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		AmbientCaps: []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW},
 	}
-	out, err := cmd.Output()
-	if err != nil {
+	cmd.WaitDelay = 2 * time.Second
+	var stdout cappedBuffer
+	stdout.limit = firewallStdoutLimit
+	var stderr cappedBuffer
+	stderr.limit = firewallStderrLimit
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.buf.String()); msg != "" {
+			return "", fmt.Errorf("%s: %w: %s", name, err, msg)
+		}
 		return "", fmt.Errorf("%s: %w", name, err)
 	}
-	return string(out), nil
+	return stdout.buf.String(), nil
+}
+
+// cappedBuffer accepts at most limit bytes and discards the rest, so a
+// pathological ruleset cannot make the poll allocate without bound.
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	room := b.limit - b.buf.Len()
+	if room <= 0 {
+		return n, nil
+	}
+	if len(p) > room {
+		p = p[:room]
+	}
+	_, _ = b.buf.Write(p)
+	return n, nil
+}
+
+var (
+	bypassLogMu   sync.Mutex
+	bypassLastLog time.Time
+)
+
+func logBypassError(err error) {
+	bypassLogMu.Lock()
+	defer bypassLogMu.Unlock()
+	now := time.Now()
+	if now.Sub(bypassLastLog) < 5*time.Second {
+		return
+	}
+	bypassLastLog = now
+	logger.Warn("bypass: cannot read firewall counters:", err)
 }
 
 // BypassCounters returns cumulative L3 bytes that left through the physical
 // gateway without Xray. ok=false means no accounting rules are installed
-// (proxy mode, include mode) or the backend could not be inspected; the caller
-// then marks the traffic sample as partial instead of claiming full coverage.
+// (proxy mode, include mode) or a required table could not be inspected; the
+// caller then marks the traffic sample as partial instead of claiming full
+// coverage.
 func BypassCounters(ctx context.Context) (up, down int64, ok bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, false, err
 	}
-	// In include mode the bypass class is the unmarked traffic, which no rule
-	// can identify. Report degraded instead of claiming complete coverage.
-	if appconfig.GetConfig().SplitTunnel.Mode == "include" {
+	plan := firewallPlan(appconfig.GetConfig().SplitTunnel.Mode, probeFirewall())
+	if len(plan) == 0 {
 		return 0, 0, false, nil
 	}
 
-	// Split rules always use nftables, regardless of the conntrack backend.
 	found := false
-	nftOut, nftErr := runCommandWithCapsOutput("nft", "-j", "list", "ruleset")
-	if nftErr != nil {
-		logger.Warn("bypass: cannot read nft counters:", nftErr)
-	} else {
-		nftUp, nftDown, nftFound, parseErr := parseNftCounters(nftOut)
-		if parseErr != nil {
-			return 0, 0, false, parseErr
+	for _, command := range plan {
+		if err := ctx.Err(); err != nil {
+			return up, down, false, err
 		}
-		up += nftUp
-		down += nftDown
-		found = found || nftFound
-	}
-
-	if probeFirewall() == firewallIptables {
-		for _, bin := range []string{"iptables", "ip6tables"} {
-			for _, chain := range []string{"PREROUTING", "OUTPUT"} {
-				out, runErr := runCommandWithCapsOutput(bin, "-t", "mangle", "-L", chain, "-n", "-v", "-x")
-				if runErr != nil {
-					logger.Warn("bypass: cannot read", bin, chain, ":", runErr)
-					continue
-				}
-				chainUp, chainDown, chainFound := parseIptablesCounters(out)
-				up += chainUp
-				down += chainDown
-				found = found || chainFound
+		out, runErr := runFirewallCommand(ctx, command.name, command.args...)
+		if runErr != nil {
+			logBypassError(runErr)
+			return up, down, false, runErr
+		}
+		if command.nft {
+			nftUp, nftDown, nftFound, parseErr := parseNftCounters(out)
+			if parseErr != nil {
+				return up, down, false, parseErr
 			}
+			up += nftUp
+			down += nftDown
+			found = found || nftFound
+			continue
 		}
+		chainUp, chainDown, chainFound := parseIptablesCounters(out)
+		up += chainUp
+		down += chainDown
+		found = found || chainFound
 	}
-
 	return up, down, found, nil
 }
 
@@ -103,7 +195,9 @@ type nftRule struct {
 
 // parseNftCounters sums counters referenced by wt-bypass-* rules. Both
 // anonymous counters (counter.bytes in expr) and named counter objects are
-// supported; the latter carry their bytes in a separate object.
+// supported; the latter carry their bytes in a separate object. The caller
+// passes the JSON of exactly one table, so a named counter cannot be resolved
+// against another table.
 func parseNftCounters(raw string) (up, down int64, found bool, err error) {
 	var payload struct {
 		Nftables []map[string]json.RawMessage `json:"nftables"`

@@ -37,7 +37,7 @@ Bandwidth Monitor (RX: Green, TX: Red)
 
 ### Live Throughput
 
-- **Current Download Rate** and **Current Upload Rate** are bytes per second computed by the core over the real elapsed interval, not a raw difference between ticks.
+- **Current Download Rate** and **Current Upload Rate** are bytes per second computed by the core over the real elapsed interval, not a raw difference between ticks. After a partial firewall read, the bypass rate covers the time since the last successful bypass read, while the normal interval stays the one-second tick.
 - **Peak Speeds** are the highest rates seen in the current connection session. They reset when the connection is re-established.
 
 ### Session Data Totals
