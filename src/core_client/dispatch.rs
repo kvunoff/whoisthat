@@ -95,8 +95,12 @@ pub fn spawn_read_loop(
     client: CoreClient,
     endpoint: Endpoint,
     log_level: String,
+    initial: Vec<CoreEvent>,
 ) -> mpsc::UnboundedReceiver<CoreEvent> {
     let (tx, rx) = mpsc::unbounded_channel();
+    for event in initial {
+        let _ = tx.send(event);
+    }
 
     tokio::spawn(async move {
         loop {

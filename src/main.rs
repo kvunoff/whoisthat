@@ -31,7 +31,7 @@ mod ui;
 mod update_check;
 
 use std::io::{self, IsTerminal};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture},
@@ -43,10 +43,12 @@ use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
 use crate::core_events::refresh_public_ip;
+use core_client::connection::{CoreReadHalf, CoreWriteHalf};
 use core_client::protocol::{
-    ApplicationState, DieData, EXPECTED_CORE_PROTOCOL_VERSION, GetApplicationStateData, TestConfig,
+    ApplicationState, DieData, EXPECTED_CORE_PROTOCOL_VERSION, GetApplicationStateData, TcpMessage,
+    TestConfig, Warning,
 };
-use core_client::{CoreClient, CoreConnection};
+use core_client::{CoreClient, CoreConnection, CoreEvent};
 use event_loop::{AppEvent, run_loop};
 use logger::{configure_logger, env_log_level, filter_name, init_logger, install_panic_hook};
 use net_info::check_sudo_env;
@@ -138,51 +140,52 @@ async fn main() -> io::Result<()> {
     let endpoint = cfg.endpoint();
     log::info!("Core IPC endpoint: {}", endpoint.describe());
 
+    let mut attach = attach_core(&endpoint).await;
     let mut core_alive = false;
-    match query_core_state(&endpoint).await {
-        Some(state) => {
-            if core_protocol_matches(state.protocol_version) {
-                log::info!(
-                    "Reattaching to core v{} (protocol {}), tui v{}",
-                    state.core_version,
-                    state.protocol_version,
-                    tui_version
-                );
-                if !state.core_version.is_empty() && cfg.core_version != state.core_version {
-                    cfg.core_version = state.core_version;
-                    config::save_config(&cfg);
-                }
-                core_alive = true;
-            } else {
-                log::info!(
-                    "Core protocol mismatch (got {}, expected {}), restarting core",
-                    state.protocol_version,
-                    EXPECTED_CORE_PROTOCOL_VERSION
-                );
-                if let Ok(mut conn) = CoreConnection::connect_endpoint(&endpoint).await {
-                    let _ = conn.send("die", &DieData {}).await;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                // systemd units restart only on failure; a clean `die` needs an
-                // explicit restart. The init wrapper restarts on core-restart.
-                match crate::lifecycle::effective_backend() {
-                    crate::lifecycle::Backend::Init => {
-                        if let Err(e) = crate::lifecycle::write_marker("core-restart") {
-                            log::warn!("cannot write core-restart: {e}");
-                        }
-                    }
-                    crate::lifecycle::Backend::Systemd if systemd_is_enabled() => {
-                        let _ = std::process::Command::new("systemctl")
-                            .args(["--user", "restart", "whoisthat-core.service"])
-                            .status();
-                    }
-                    _ => {}
-                }
+    if let Some(current) = attach.as_ref() {
+        if core_protocol_matches(current.state.protocol_version) {
+            log::info!(
+                "Reattaching to core v{} (protocol {}), tui v{}",
+                current.state.core_version,
+                current.state.protocol_version,
+                tui_version
+            );
+            if !current.state.core_version.is_empty()
+                && cfg.core_version != current.state.core_version
+            {
+                cfg.core_version = current.state.core_version.clone();
+                config::save_config(&cfg);
             }
+            core_alive = true;
+        } else {
+            log::info!(
+                "Core protocol mismatch (got {}, expected {}), restarting core",
+                current.state.protocol_version,
+                EXPECTED_CORE_PROTOCOL_VERSION
+            );
+            if let Ok(mut conn) = CoreConnection::connect_endpoint(&endpoint).await {
+                let _ = conn.send("die", &DieData {}).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            // systemd units restart only on failure; a clean `die` needs an
+            // explicit restart. The init wrapper restarts on core-restart.
+            match crate::lifecycle::effective_backend() {
+                crate::lifecycle::Backend::Init => {
+                    if let Err(e) = crate::lifecycle::write_marker("core-restart") {
+                        log::warn!("cannot write core-restart: {e}");
+                    }
+                }
+                crate::lifecycle::Backend::Systemd if systemd_is_enabled() => {
+                    let _ = std::process::Command::new("systemctl")
+                        .args(["--user", "restart", "whoisthat-core.service"])
+                        .status();
+                }
+                _ => {}
+            }
+            attach = None;
         }
-        None => {
-            log::info!("No reachable core, will spawn fresh");
-        }
+    } else {
+        log::info!("No reachable core, will spawn fresh");
     }
 
     if !core_alive {
@@ -202,34 +205,46 @@ async fn main() -> io::Result<()> {
             }
             tokio::time::sleep(Duration::from_millis(1000)).await;
         }
-        if let Some(state) = query_core_state(&endpoint).await
-            && !state.core_version.is_empty()
-        {
-            cfg.core_version = state.core_version;
-            config::save_config(&cfg);
+        attach = attach_core(&endpoint).await;
+        if let Some(current) = attach.as_ref() {
+            if !current.state.core_version.is_empty() {
+                cfg.core_version = current.state.core_version.clone();
+                config::save_config(&cfg);
+            }
+            if !core_protocol_matches(current.state.protocol_version) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "fresh core protocol mismatch (got {}, expected {})",
+                        current.state.protocol_version, EXPECTED_CORE_PROTOCOL_VERSION
+                    ),
+                ));
+            }
         }
     }
-    let (read_half, write_half) = CoreConnection::connect_split(&endpoint)
-        .await
-        .map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::ConnectionRefused,
-                format!("Failed to connect to core: {}", e),
-            )
-        })?;
 
-    let client = CoreClient::new(write_half);
+    let Some(mut attach) = attach else {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "Failed to connect to core",
+        ));
+    };
+    attach
+        .events
+        .push(CoreEvent::ApplicationState(Box::new(attach.state)));
+
+    let client = CoreClient::new(attach.write);
     // Best effort: an older core ignores the unknown message, and the level
     // still comes from WHOISTHAT_LOG_LEVEL at spawn time.
     let _ = client.set_log_level(&cfg.log_level).await;
 
     let mut core_rx = core_client::spawn_read_loop(
-        read_half,
+        attach.read,
         client.clone_ref(),
         endpoint.clone(),
         cfg.log_level.clone(),
+        attach.events,
     );
-    client.get_application_state().await?;
     let _ = client.get_routing(0).await;
 
     enable_raw_mode()?;
@@ -377,22 +392,89 @@ async fn main() -> io::Result<()> {
     }
 }
 
-/// Query a running core for its full application-state (one-shot).
-/// Returns None when no core is reachable or the handshake times out.
-/// Used at startup to check `protocol_version` before deciding to reattach.
-async fn query_core_state(
-    endpoint: &core_client::connection::Endpoint,
-) -> Option<ApplicationState> {
-    let (mut read_half, mut write_half) = CoreConnection::connect_split(endpoint).await.ok()?;
-    write_half
-        .send("get-application-state", &GetApplicationStateData {})
+/// A core connection that already delivered the initial snapshot on the same
+/// socket the TUI will keep reading. Warnings seen before the reply are kept in
+/// order, and the snapshot is appended by the caller after the version check.
+struct CoreAttach {
+    read: CoreReadHalf,
+    write: CoreWriteHalf,
+    state: ApplicationState,
+    events: Vec<CoreEvent>,
+}
+
+/// Attach once: send `get-application-state` with a correlation id and read
+/// until the matching reply, keeping warn/error frames that belong to this
+/// request or the connection-wide preflight. Returns None when no core is
+/// reachable or the handshake fails; `recv_until` is not cancel-safe, so a
+/// timeout drops the whole connection.
+async fn attach_core(endpoint: &core_client::connection::Endpoint) -> Option<CoreAttach> {
+    let (mut read, mut write) = CoreConnection::connect_split(endpoint).await.ok()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let id = format!("tui-attach-{}-{}", std::process::id(), now.as_nanos());
+    write
+        .send_with_id(&id, "get-application-state", &GetApplicationStateData {})
         .await
         .ok()?;
-    let msg = read_half
-        .recv_until(Duration::from_secs(2), |m| m.msg == "application-state")
-        .await
-        .ok()?;
-    serde_json::from_value(msg.data).ok()
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut events = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            log::warn!("timed out waiting for application-state");
+            return None;
+        }
+        let msg = match tokio::time::timeout(left, read.recv()).await {
+            Ok(Ok(msg)) => msg,
+            Ok(Err(e)) => {
+                log::warn!("core attach read failed: {e}");
+                return None;
+            }
+            Err(_) => {
+                log::warn!("timed out waiting for application-state");
+                return None;
+            }
+        };
+
+        let TcpMessage {
+            msg,
+            data,
+            id: msg_id,
+        } = msg;
+        // A broadcast snapshot from another client has a different id; an
+        // id-less frame is a legacy reply and may still confirm a mismatch.
+        let ours = msg_id.as_deref().is_none() || msg_id.as_deref() == Some(id.as_str());
+        match msg.as_str() {
+            "application-state" if ours => match serde_json::from_value::<ApplicationState>(data) {
+                Ok(state) => {
+                    return Some(CoreAttach {
+                        read,
+                        write,
+                        state,
+                        events,
+                    });
+                }
+                Err(e) => {
+                    log::warn!("invalid application-state: {e}");
+                    return None;
+                }
+            },
+            "warn" if ours => {
+                if let Ok(warning) = serde_json::from_value::<Warning>(data) {
+                    events.push(CoreEvent::Warning {
+                        key: warning.key,
+                        content: warning.content,
+                    });
+                }
+            }
+            "error" if ours => {
+                if let Ok(warning) = serde_json::from_value::<Warning>(data) {
+                    events.push(CoreEvent::Error(warning.content));
+                }
+            }
+            _ => log::debug!("ignoring IPC frame '{}' while attaching", msg),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -406,5 +488,102 @@ mod tests {
         assert!(!core_protocol_matches(EXPECTED_CORE_PROTOCOL_VERSION - 1));
         // An old core that predates the field reports 0 and must be replaced.
         assert!(!core_protocol_matches(0));
+    }
+
+    #[tokio::test]
+    async fn attach_keeps_warnings_and_ignores_other_clients() {
+        let path = std::env::temp_dir().join(format!(
+            "whoisthat-attach-{}-{}.sock",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut read, mut write) = CoreConnection::from_unix(stream).into_split();
+            let request = read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            let id = request.id.expect("attach request must carry an id");
+
+            // Connection-wide preflight warning (no id).
+            write
+                .send(
+                    "warn",
+                    &Warning {
+                        key: "preflight".into(),
+                        content: "missing binary".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            // Another client's snapshot must not be taken as our reply.
+            write
+                .send_with_id(
+                    "other-client",
+                    "application-state",
+                    &serde_json::json!({"groups": [], "connection-status": {"connection": "disconnected"}}),
+                )
+                .await
+                .unwrap();
+            // Request-scoped warning and error must survive.
+            write
+                .send_with_id(
+                    &id,
+                    "warn",
+                    &Warning {
+                        key: "read-groups-failed".into(),
+                        content: "failed to read groups".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            write
+                .send_with_id(
+                    &id,
+                    "error",
+                    &Warning {
+                        key: "x".into(),
+                        content: "boom".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            write
+                .send_with_id(
+                    &id,
+                    "application-state",
+                    &serde_json::json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected"},
+                        "protocol_version": EXPECTED_CORE_PROTOCOL_VERSION
+                    }),
+                )
+                .await
+                .unwrap();
+            id
+        });
+
+        let endpoint = core_client::connection::Endpoint::Unix(path.to_string_lossy().into_owned());
+        let attach = attach_core(&endpoint).await.expect("attach");
+        assert!(core_protocol_matches(attach.state.protocol_version));
+        assert_eq!(attach.events.len(), 3);
+        match &attach.events[0] {
+            CoreEvent::Warning { key, .. } => assert_eq!(key, "preflight"),
+            _ => panic!("expected preflight warning"),
+        }
+        match &attach.events[1] {
+            CoreEvent::Warning { key, .. } => assert_eq!(key, "read-groups-failed"),
+            _ => panic!("expected read-groups-failed warning"),
+        }
+        match &attach.events[2] {
+            CoreEvent::Error(content) => assert_eq!(content, "boom"),
+            _ => panic!("expected error"),
+        }
+        assert!(!server.await.unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
     }
 }
