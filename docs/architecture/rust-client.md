@@ -21,7 +21,10 @@ side renders, collects input, and translates commands and events over IPC.
 3. Privilege-wrapper checks reject `sudo`/`pkexec` launches.
 4. `config::load_config` loads `config.toml`; `terminal::relaunch` re-execs in a
    terminal when the desktop entry starts without a tty.
-5. The core is attached or spawned, and the TUI enters `event_loop::run_loop`.
+5. The core is attached or spawned with one correlated
+   `get-application-state` on the socket the TUI keeps; preflight warnings and
+   the snapshot are queued before live events, and the TUI enters
+   `event_loop::run_loop`.
 
 The CLI and TUI share `core_client`; they differ in who owns the terminal and
 whether they keep a long-lived event stream.

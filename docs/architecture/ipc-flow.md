@@ -34,13 +34,15 @@ token.
 ## Attach sequence
 
 1. The client connects to the UDS or TCP endpoint.
-2. On attach it sends `get-application-state`.
-3. The core replies with `application-state` and starts broadcasting live
-   events to that connection. The reply carries the current `traffic` snapshot,
-   so a fresh client renders rates immediately instead of waiting for the next
-   tick.
-4. The TUI applies the snapshot, then keeps the read loop open for
-   `CoreEvent`s.
+2. On attach it sends `get-application-state` with a unique `id` on the same
+   socket it will keep reading.
+3. The core may emit connection-wide `warn`/`error` frames before the reply; the
+   client keeps them, ignores snapshots carrying another client's `id`, and
+   applies the matching `application-state` once.
+4. The reply carries the current `traffic` snapshot, so a fresh client renders
+   rates immediately instead of waiting for the next tick.
+5. The TUI applies the snapshot, then keeps the read loop open for `CoreEvent`s.
+   It does not send a second immediate `get-application-state`.
 
 Read-only CLI commands do not spawn a core. Mutating commands call
 `open_or_spawn`, which starts a local core only for the default endpoint;
