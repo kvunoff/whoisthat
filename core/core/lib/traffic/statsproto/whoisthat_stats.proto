@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+// Narrow wire view of xray.app.stats.command.StatsService. Field numbers match
+// upstream; the unique file path keeps this descriptor from colliding with the
+// original app/stats/command/command.proto when tests import both.
+package whoisthat.stats.v1;
+
+option go_package = "whoisthat-core/lib/traffic/statsproto;statsproto";
+
+message QueryStatsRequest {
+  string pattern = 1;
+  bool reset = 2;
+}
+
+message Stat {
+  string name = 1;
+  int64 value = 2;
+}
+
+message QueryStatsResponse {
+  repeated Stat stat = 1;
+}
