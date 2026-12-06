@@ -235,17 +235,25 @@ async fn handle_mouse_left_click(
                     && row < details_area.bottom();
 
                 if in_tree {
-                    app.focus = Focus::LeftPanel;
-                    let inner_x = tree_area.x + 1;
-                    let inner_y = tree_area.y + 1;
-                    let inner_w = tree_area.width.saturating_sub(2);
-                    let inner_h = tree_area.height.saturating_sub(2);
-                    if col >= inner_x
-                        && col < inner_x + inner_w
-                        && row >= inner_y
-                        && row < inner_y + inner_h
+                    if app.layout.profiles_mode
+                        == crate::ui::layout::ProfilesLayoutMode::SinglePanel
+                        && app.focus != Focus::LeftPanel
                     {
-                        let row_offset = (row - inner_y) as usize;
+                        // The same rectangle shows details while the right panel
+                        // is focused; switch to the tree without selecting a row.
+                        app.focus = Focus::LeftPanel;
+                        return false;
+                    }
+                    app.focus = Focus::LeftPanel;
+                    let list = app.tree_list_rect();
+                    if list.width > 0
+                        && list.height > 0
+                        && col >= list.x
+                        && col < list.right()
+                        && row >= list.y
+                        && row < list.bottom()
+                    {
+                        let row_offset = (row - list.y) as usize;
                         let target_idx = app.tree_scroll + row_offset;
                         if target_idx < app.tree_len() {
                             if app.cursor == target_idx {

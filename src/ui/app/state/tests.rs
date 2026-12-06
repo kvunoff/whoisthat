@@ -120,6 +120,65 @@ fn test_mark_pending_unknown_profile_is_noop() {
     assert_eq!(app.groups[0].profiles[0].test_result, 100);
 }
 
+fn make_app_with_profiles(count: usize) -> App {
+    let mut app = make_app_with_profile();
+    app.groups[0].profiles = (0..count)
+        .map(|i| Profile {
+            id: i as i32,
+            group_id: 1,
+            name: format!("Profile {i}"),
+            ..Default::default()
+        })
+        .collect();
+    app
+}
+
+#[test]
+fn test_visible_tree_range_tracks_cursor_and_window() {
+    let mut app = make_app_with_profiles(500);
+    assert_eq!(app.tree_len(), 501); // one group + 500 profiles
+    assert_eq!(app.visible_tree_range(10), (0, 10));
+
+    app.cursor = 250;
+    let (start, end) = app.visible_tree_range(10);
+    assert!(start <= 250 && 250 < end);
+    assert!(end - start <= 10);
+
+    app.cursor = 500;
+    let (start, end) = app.visible_tree_range(10);
+    assert_eq!((start, end), (491, 501));
+}
+
+#[test]
+fn test_visible_tree_range_respects_collapsed_groups() {
+    let mut app = make_app_with_profiles(500);
+    app.collapse_group(1);
+    assert_eq!(app.tree_len(), 1);
+    assert_eq!(app.visible_tree_range(10), (0, 1));
+}
+
+#[test]
+fn test_visible_tree_range_in_search() {
+    let mut app = make_app_with_profiles(500);
+    app.search_query = Some("Profile".into());
+    app.cursor = 250;
+    let (start, end) = app.visible_tree_range(10);
+    assert!(start <= 250 && 250 < end);
+    assert!(end - start <= 10);
+    assert_eq!(app.tree_len(), 500);
+}
+
+#[test]
+fn test_tree_list_rect_removes_search_input_row() {
+    let mut app = make_app_with_profile();
+    app.layout.tree_area = ratatui::layout::Rect::new(0, 0, 80, 20);
+    app.search_query = Some("x".into());
+    app.search_mode = true;
+    assert_eq!(app.tree_list_rect().height, 17);
+    app.search_mode = false;
+    assert_eq!(app.tree_list_rect().height, 18);
+}
+
 #[test]
 fn apply_state_strips_terminal_escapes() {
     let mut app = make_app_with_profile();

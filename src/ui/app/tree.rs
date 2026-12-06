@@ -10,6 +10,49 @@ use crate::ui::theme::*;
 use crate::ui::uri::{self};
 
 impl App {
+    /// The rectangle occupied by list rows: the panel interior minus the
+    /// bottom search input while the user is typing. Rendering, scrolling and
+    /// mouse hit-testing must all use this one rect.
+    pub(crate) fn tree_list_rect(&self) -> Rect {
+        let block = Block::default().borders(Borders::ALL);
+        let inner = block.inner(self.layout.tree_area);
+        if self.search_query.is_some() && self.search_mode {
+            Rect {
+                height: inner.height.saturating_sub(1),
+                ..inner
+            }
+        } else {
+            inner
+        }
+    }
+
+    /// Keep the absolute cursor inside a window with up to five rows of
+    /// padding. The absolute tree_scroll remains authoritative; Ratatui only
+    /// receives a local selected index with offset 0.
+    fn sync_tree_scroll(&mut self, visible: usize) {
+        let len = self.tree_len();
+        if len == 0 || visible == 0 {
+            self.tree_scroll = 0;
+            return;
+        }
+        self.clamp_cursor();
+        let padding = 5.min(visible.saturating_sub(1) / 2);
+        if self.cursor < self.tree_scroll + padding {
+            self.tree_scroll = self.cursor.saturating_sub(padding);
+        } else if self.cursor + padding >= self.tree_scroll + visible {
+            self.tree_scroll = (self.cursor + padding + 1).saturating_sub(visible);
+        }
+        self.tree_scroll = self.tree_scroll.min(len.saturating_sub(visible));
+    }
+
+    /// Absolute half-open range of rows this frame may materialize.
+    pub(crate) fn visible_tree_range(&mut self, visible: usize) -> (usize, usize) {
+        self.sync_tree_scroll(visible);
+        let len = self.tree_len();
+        let start = self.tree_scroll.min(len);
+        (start, (start + visible).min(len))
+    }
+
     pub(super) fn render_tree(&mut self, f: &mut Frame, area: Rect) {
         let left_focus = self.focus == Focus::LeftPanel;
         let border_color = if left_focus {
@@ -74,17 +117,37 @@ impl App {
             .map(|q| q.to_lowercase())
             .unwrap_or_default();
 
-        let mut items: Vec<ListItem> = Vec::new();
-        let mut cursor_pos_in_list = 0;
-        let mut pos = 0;
+        let len = self.tree_len();
+        let visible = inner.height as usize;
+        if len == 0 || visible == 0 {
+            if len == 0 {
+                f.render_widget(
+                    Paragraph::new(format!(
+                        "No matches for \"{}\"",
+                        self.search_query.as_deref().unwrap_or("")
+                    ))
+                    .style(s_dim())
+                    .alignment(Alignment::Center),
+                    inner,
+                );
+            }
+            return;
+        }
+        let (start, end) = self.visible_tree_range(visible);
 
+        let mut items: Vec<ListItem> = Vec::new();
+        let mut pos = 0;
         for g in self.groups.iter() {
             for p in g.profiles.iter() {
                 if !self.profile_matches(&ql, p) {
                     continue;
                 }
-                if pos == self.cursor {
-                    cursor_pos_in_list = items.len();
+                if pos >= end {
+                    break;
+                }
+                if pos < start {
+                    pos += 1;
+                    continue;
                 }
                 pos += 1;
 
@@ -134,88 +197,86 @@ impl App {
                     test,
                 ])));
             }
+            if pos >= end {
+                break;
+            }
         }
 
         if items.is_empty() {
-            f.render_widget(
-                Paragraph::new(format!(
-                    "No matches for \"{}\"",
-                    self.search_query.as_deref().unwrap_or("")
-                ))
-                .style(s_dim())
-                .alignment(Alignment::Center),
-                inner,
-            );
             return;
         }
-
-        let visible = inner.height.saturating_sub(1) as usize;
-        if cursor_pos_in_list < self.tree_scroll {
-            self.tree_scroll = cursor_pos_in_list;
-        } else if visible > 0 && cursor_pos_in_list >= self.tree_scroll + visible {
-            self.tree_scroll = cursor_pos_in_list.saturating_sub(visible).saturating_add(1);
-        }
-
+        let selected = self
+            .cursor
+            .saturating_sub(start)
+            .min(items.len().saturating_sub(1));
         let mut list_state = ListState::default()
-            .with_selected(Some(cursor_pos_in_list))
-            .with_offset(self.tree_scroll);
-
-        let list = List::new(items)
-            .highlight_style(if left_focus {
-                Style::default().bg(surface())
-            } else {
-                Style::default()
-            })
-            .scroll_padding(5);
+            .with_selected(Some(selected))
+            .with_offset(0);
+        let list = List::new(items).highlight_style(if left_focus {
+            Style::default().bg(surface())
+        } else {
+            Style::default()
+        });
         f.render_stateful_widget(list, inner, &mut list_state);
     }
 
     fn render_tree_normal(&mut self, f: &mut Frame, inner: Rect, left_focus: bool) {
         let (gid, pid) = self.connected_id().unwrap_or((-1, -1));
-        let mut items: Vec<ListItem> = Vec::new();
-        let mut cursor_pos_in_list = 0;
-        let mut pos = 0;
+        let len = self.tree_len();
+        let visible = inner.height as usize;
+        if len == 0 || visible == 0 {
+            self.sync_tree_scroll(visible);
+            return;
+        }
+        let (start, end) = self.visible_tree_range(visible);
 
+        let mut items: Vec<ListItem> = Vec::new();
+        let mut pos = 0;
         for g in self.groups.iter() {
-            if pos == self.cursor {
-                cursor_pos_in_list = items.len();
+            if pos >= end {
+                break;
+            }
+            if pos >= start {
+                let is_collapsed = self.is_group_collapsed(g.group.id);
+                let has_sub = !g.group.subscription_url.is_empty();
+                let marker = if has_sub { " ↻" } else { "" };
+                let has_conn = g.profiles.iter().any(|p| p.group_id == gid && p.id == pid);
+                let fold_icon = if is_collapsed { "▸" } else { "▾" };
+                let group_style = if pos == self.cursor && left_focus {
+                    s_accent_bold()
+                } else {
+                    s_accent()
+                };
+                let json_marker = if g.group.subscription_format == "json" {
+                    " [JSON]"
+                } else {
+                    ""
+                };
+                let mut spans = vec![
+                    Span::styled(format!("{}{}", fold_icon, marker), group_style),
+                    Span::styled(
+                        format!(" {}{} ({})", g.group.name, json_marker, g.profiles.len()),
+                        s_text(),
+                    ),
+                ];
+                if has_conn {
+                    spans.push(Span::styled(" ●", s_success()));
+                }
+                items.push(ListItem::new(Line::from(spans)));
             }
             pos += 1;
 
-            let is_collapsed = self.is_group_collapsed(g.group.id);
-            let has_sub = !g.group.subscription_url.is_empty();
-            let marker = if has_sub { " ↻" } else { "" };
-            let has_conn = g.profiles.iter().any(|p| p.group_id == gid && p.id == pid);
-            let fold_icon = if is_collapsed { "▸" } else { "▾" };
-            let group_style = if pos - 1 == self.cursor && left_focus {
-                s_accent_bold()
-            } else {
-                s_accent()
-            };
-            let json_marker = if g.group.subscription_format == "json" {
-                " [JSON]"
-            } else {
-                ""
-            };
-            let mut spans = vec![
-                Span::styled(format!("{}{}", fold_icon, marker), group_style),
-                Span::styled(
-                    format!(" {}{} ({})", g.group.name, json_marker, g.profiles.len()),
-                    s_text(),
-                ),
-            ];
-            if has_conn {
-                spans.push(Span::styled(" ●", s_success()));
-            }
-            items.push(ListItem::new(Line::from(spans)));
-
-            if is_collapsed {
+            if self.is_group_collapsed(g.group.id) {
                 continue;
             }
 
             for p in g.profiles.iter() {
-                if pos == self.cursor {
-                    cursor_pos_in_list = items.len();
+                if pos >= end {
+                    break;
+                }
+                if pos < start {
+                    pos += 1;
+                    continue;
                 }
                 pos += 1;
 
@@ -282,25 +343,21 @@ impl App {
             }
         }
 
-        // Keep cursor visible by adjusting scroll
-        let visible = inner.height.saturating_sub(1) as usize;
-        if cursor_pos_in_list < self.tree_scroll {
-            self.tree_scroll = cursor_pos_in_list;
-        } else if visible > 0 && cursor_pos_in_list >= self.tree_scroll + visible {
-            self.tree_scroll = cursor_pos_in_list.saturating_sub(visible).saturating_add(1);
+        if items.is_empty() {
+            return;
         }
-
+        let selected = self
+            .cursor
+            .saturating_sub(start)
+            .min(items.len().saturating_sub(1));
         let mut list_state = ListState::default()
-            .with_selected(Some(cursor_pos_in_list))
-            .with_offset(self.tree_scroll);
-
-        let list = List::new(items)
-            .highlight_style(if left_focus {
-                Style::default().bg(surface())
-            } else {
-                Style::default()
-            })
-            .scroll_padding(5);
+            .with_selected(Some(selected))
+            .with_offset(0);
+        let list = List::new(items).highlight_style(if left_focus {
+            Style::default().bg(surface())
+        } else {
+            Style::default()
+        });
 
         f.render_stateful_widget(list, inner, &mut list_state);
     }
