@@ -131,7 +131,12 @@ func buildSplitSetupScript(mode string, uid int, tunName, physIface, physGateway
 			// Only exclude-mode traffic bypasses Xray. Tag its conntrack entry
 			// with a dedicated bit (never ct mark 1, which whoisthat_mangle
 			// overwrites with set) so the reply direction can be counted.
-			fmt.Fprintf(&b, "[ -d \"$root/%s\" ] && nft 'add rule inet whoisthat_split output socket cgroupv2 level %d \"%s\" ct mark set ct mark or %s meta mark set %d counter comment \"%s\"'\n", rel, level, rel, bypassMarkBit, mark, bypassUpComment)
+			// The counter is a separate rule without the inline counter on the
+			// marking rule: an inbound reply already counted by the mangle
+			// chain must not be counted here, while split-originated traffic
+			// still needs exactly one counter.
+			fmt.Fprintf(&b, "[ -d \"$root/%s\" ] && nft 'add rule inet whoisthat_split output socket cgroupv2 level %d \"%s\" ct mark and 1 == 0 counter comment \"%s\"'\n", rel, level, rel, bypassUpComment)
+			fmt.Fprintf(&b, "[ -d \"$root/%s\" ] && nft 'add rule inet whoisthat_split output socket cgroupv2 level %d \"%s\" ct mark set ct mark or %s meta mark set %d'\n", rel, level, rel, bypassMarkBit, mark)
 		} else {
 			// Include-mode apps go through the TUN and are already counted by
 			// Xray; adding a counter here would double-count them.
