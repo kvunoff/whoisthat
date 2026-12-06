@@ -515,3 +515,40 @@ func TestSetNetworkSettingsKeepsBothFields(t *testing.T) {
 		t.Errorf("DnsServers changed unexpectedly: %+v", application_configuration.DnsServers)
 	}
 }
+
+func TestDisableTransparentHugePagesDefaultsFalse(t *testing.T) {
+	if defaultConfig().DisableTransparentHugePages {
+		t.Error("DisableTransparentHugePages should default to false")
+	}
+}
+
+func TestParseConfigDisableTransparentHugePages(t *testing.T) {
+	cfg, status := parseConfig([]byte(`{"disable-transparent-huge-pages":true}`))
+	if status.State != "ok" {
+		t.Fatalf("status = %q, want ok", status.State)
+	}
+	if !cfg.DisableTransparentHugePages {
+		t.Fatal("disable-transparent-huge-pages=true was not applied")
+	}
+
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	round, status := parseConfig(raw)
+	if status.State != "ok" || !round.DisableTransparentHugePages {
+		t.Fatalf("round trip = %q, %v", status.State, round.DisableTransparentHugePages)
+	}
+
+	// A bad neighbor must not drop the valid boolean.
+	broken, status := parseConfig([]byte(`{"disable-transparent-huge-pages":true,"tun-mtu":"bad"}`))
+	if status.State != "corrupt" {
+		t.Fatalf("status = %q, want corrupt", status.State)
+	}
+	if !broken.DisableTransparentHugePages {
+		t.Error("valid boolean was dropped next to a corrupt field")
+	}
+	if broken.TunMTU != defaultConfig().TunMTU {
+		t.Errorf("TunMTU = %d, want default %d", broken.TunMTU, defaultConfig().TunMTU)
+	}
+}

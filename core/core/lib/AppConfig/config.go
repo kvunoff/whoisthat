@@ -29,23 +29,27 @@ const (
 )
 
 type AppConfig struct {
-	SocksPort            int                   `json:"socks-port"`
-	HttpPort             int                   `json:"http-port"`
-	CoreTCPPort          int                   `json:"core-tcp-port"`
-	TestPortRange        PortRange             `json:"test-port-range"`
-	DnsServers           []string              `json:"dns-servers"`
-	TunName              string                `json:"tun-name"`
-	TunMTU               int                   `json:"tun-mtu"`
-	HwidEnabled          bool                  `json:"hwid-enabled"`
-	Hwid                 string                `json:"hwid"`
-	UserAgent            string                `json:"user-agent"`
-	KillSwitchEnabled    bool                  `json:"kill-switch-enabled"`
-	AutoconnectEnabled   bool                  `json:"autoconnect-enabled"`
-	AutoconnectGroupId   int                   `json:"autoconnect-group-id"`
-	AutoconnectProfileId int                   `json:"autoconnect-profile-id"`
-	AutoconnectMode      string                `json:"autoconnect-mode"`
-	TestConfig           TestConfig            `json:"test-config"`
-	AntiDPI              structs.AntiDPIConfig `json:"anti-dpi"`
+	SocksPort     int       `json:"socks-port"`
+	HttpPort      int       `json:"http-port"`
+	CoreTCPPort   int       `json:"core-tcp-port"`
+	TestPortRange PortRange `json:"test-port-range"`
+	DnsServers    []string  `json:"dns-servers"`
+	TunName       string    `json:"tun-name"`
+	TunMTU        int       `json:"tun-mtu"`
+	// DisableTransparentHugePages sets PR_SET_THP_DISABLE for the core and its
+	// children at startup. False means "do not touch": an inherited setting is
+	// preserved. It is file-only and has no IPC command.
+	DisableTransparentHugePages bool                  `json:"disable-transparent-huge-pages"`
+	HwidEnabled                 bool                  `json:"hwid-enabled"`
+	Hwid                        string                `json:"hwid"`
+	UserAgent                   string                `json:"user-agent"`
+	KillSwitchEnabled           bool                  `json:"kill-switch-enabled"`
+	AutoconnectEnabled          bool                  `json:"autoconnect-enabled"`
+	AutoconnectGroupId          int                   `json:"autoconnect-group-id"`
+	AutoconnectProfileId        int                   `json:"autoconnect-profile-id"`
+	AutoconnectMode             string                `json:"autoconnect-mode"`
+	TestConfig                  TestConfig            `json:"test-config"`
+	AntiDPI                     structs.AntiDPIConfig `json:"anti-dpi"`
 	// IPCSocketPath is the Unix domain socket the core listens on. Empty means
 	// "derive the default from XDG_RUNTIME_DIR at runtime" (see SocketPath()).
 	IPCSocketPath string `json:"ipc-socket-path,omitempty"`
