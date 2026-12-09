@@ -63,6 +63,23 @@ Legacy unencrypted files are detected and migrated on startup. The migration
 keeps the old key handling compatible and never overwrites a file that cannot be
 read.
 
+## Bulk group updates
+
+A subscription refresh or a large manual import does not rewrite the live group
+file by file. The core writes the new profile files, Xray configs and
+`group_config.json` into `groups/.new-<gid>-…`, then calls one `syncfs` and
+swaps the directory with `renameat2(RENAME_EXCHANGE)`. Filesystems without
+exchange fall back to two renames; a failed second rename is rolled back in
+process and, if that also fails, recovered at the next start.
+
+The exchange is the commit point. Before it, an error leaves the old group
+readable. After it, the new group is live, so a failed parent `fsync` or cleanup
+is a warning rather than a rollback. Staging directories are invisible to
+`application-state`, the daily snapshot and the legacy encryption migration;
+startup recovery removes leftovers and restores a group left in the fallback
+`.old-*` directory. A single daily snapshot still copies the live tree; staging
+is never part of it.
+
 ## Read-only degradation
 
 If a file cannot be decrypted, `db.markDegraded` switches the database to
@@ -105,6 +122,7 @@ The user-facing procedure is in
 | Database and key | `core/core/db/{db,init}.go` |
 | Snapshots and restore | `core/core/db/snapshot.go` |
 | Groups, profiles, routing | `core/core/db/{groups,profiles,routing,group_sync}.go` |
+| Group staging and bulk add | `core/core/db/{staging,bulk}.go` |
 | AES-256-GCM | `core/core/lib/crypto/` |
 | Atomic writes and modes | `core/core/utils/fs.go` |
 | Path resolution | `core/core/utils/paths.go`, `lib/AppConfig/storage.go` |

@@ -81,6 +81,25 @@ The Details panel dynamically displays:
 
 ---
 
+## Large subscriptions and imports
+
+A subscription body may be up to 64 MiB. A larger body is rejected with an
+explicit error; the previous profile list is left untouched, and the warning
+does not include the subscription URL or its token.
+
+Profile imports are staged: the new profile files, Xray configs and group
+config are written to a temporary directory, synced once, and swapped with the
+live group atomically. The active profile and the current connection survive a
+refresh when the profile is still present. On a typical btrfs system 50,000
+normal URI profiles import in seconds; the core uses roughly 124 MiB and the
+TUI roughly 84 MiB in the 50k test. `application-state` still reads every
+profile, so CLI polling on such a group costs about a second of CPU per request.
+
+Manual pastes of large URI lists use the same staged path. JSON subscriptions
+that carry a full Xray config per profile are still read as one body, so the
+64 MiB limit covers about 2,800 fat profiles of 22.7 KiB; streaming import is a
+separate follow-up.
+
 ## Latency Testing Engine
 
 WhoisThat includes a high-precision multi-sample latency testing subsystem:
@@ -100,3 +119,9 @@ groups larger than 50 profiles are skipped.
 
 The test pipeline, methods and warning throttling are described in
 [Testing](/developers/testing#latency-tester-internals).
+
+## See also
+
+- [Data & Encryption](/architecture/data-and-encryption)
+- [Memory Footprint](/reference/memory)
+- [Troubleshooting & FAQ](/reference/troubleshooting)
