@@ -29,9 +29,12 @@ func (db *DB) Initialize() {
 	}
 	db.loadOrCreateKey()
 	db.ensureDBConfigExistance()
+	// Restore a group left in fallback staging and remove every other staging
+	// artifact before a snapshot can copy it.
+	recovered := db.recoverGroupStaging() == nil
 	// Keep a daily copy before anything can rewrite the files. Never snapshot a
 	// database the current key cannot open: that copy would be useless.
-	if db.KeyPath != "" {
+	if recovered && db.KeyPath != "" {
 		if matches, checked := db.keyMatchesDatabase(db.key); !checked || matches {
 			db.snapshotDaily()
 		}

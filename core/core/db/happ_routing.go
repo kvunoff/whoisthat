@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"whoisthat-core/lib/happdns"
 	"whoisthat-core/lib/logger"
 	"whoisthat-core/structs"
@@ -26,6 +27,71 @@ func (db *DB) GetRoutingGeoDir(groupID int, profileID string) string {
 
 func (db *DB) GetRoutingProfileFilePath(groupID int, id string) string {
 	return filepath.Join(db.GetRoutingProfilesDir(groupID), id+".json")
+}
+
+// NewGeoStagingDir creates a download directory outside the live group so a
+// geo install never races the group exchange.
+func (db *DB) NewGeoStagingDir(groupID int) (string, error) {
+	dir := filepath.Join(db.GetGroupsDirPath(), fmt.Sprintf(".geo-staging-%d-%d", groupID, time.Now().UnixNano()))
+	return dir, os.MkdirAll(dir, 0700)
+}
+
+// InstallGeoDir promotes a downloaded geo directory into the live group under
+// db.mu, then updates the routing profile and prunes old versions. It returns
+// found=false when the profile was deleted while downloading.
+func (db *DB) InstallGeoDir(groupID int, profileID, stagingDir, destDirRel string, updatedAt int64) (structs.RoutingProfile, bool, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+
+	latest, err := db.loadRoutingProfile(groupID, profileID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			_ = os.RemoveAll(stagingDir)
+			return latest, false, nil
+		}
+		return latest, false, err
+	}
+
+	destDirAbs := filepath.Join(db.Path, destDirRel)
+	if err := os.MkdirAll(filepath.Dir(destDirAbs), 0700); err != nil {
+		return latest, false, err
+	}
+	if err := os.Rename(stagingDir, destDirAbs); err != nil {
+		return latest, false, fmt.Errorf("commit geo dir: %w", err)
+	}
+
+	latest.GeoDir = destDirRel
+	latest.GeoUpdatedAt = updatedAt
+	latest.State = "ready"
+	latest.LastError = ""
+	if err := db.saveRoutingProfile(latest); err != nil {
+		_ = os.RemoveAll(destDirAbs)
+		return latest, false, fmt.Errorf("save routing profile after geo update: %w", err)
+	}
+	pruneOldGeoDirs(db.GetRoutingGeoDir(groupID, profileID), filepath.Base(destDirRel))
+	return latest, true, nil
+}
+
+func pruneOldGeoDirs(parentDir string, currentVersion string) {
+	entries, err := os.ReadDir(parentDir)
+	if err != nil {
+		return
+	}
+
+	var versions []string
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != currentVersion && !strings.HasSuffix(entry.Name(), ".tmp") {
+			versions = append(versions, entry.Name())
+		}
+	}
+
+	sort.Strings(versions)
+	// Keep 1 previous version for safety, delete older.
+	if len(versions) > 1 {
+		for _, v := range versions[:len(versions)-1] {
+			_ = os.RemoveAll(filepath.Join(parentDir, v))
+		}
+	}
 }
 
 // dnsForProfile returns the stored DNS config, lazily decoding RawJSON for

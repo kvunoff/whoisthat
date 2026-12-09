@@ -287,6 +287,33 @@ func (db *DB) writeEncryptedJSON(path string, data any) error {
 	return utils.AtomicWriteFile(path, wrapperJSON, 0600)
 }
 
+// writeEncryptedJSONNoSync is writeEncryptedJSON without the per-file fsync.
+// Group staging relies on a single syncfs before the exchange; the degraded
+// check and the encryption path are identical.
+func (db *DB) writeEncryptedJSONNoSync(path string, data any) error {
+	if db.degraded.Load() {
+		return fmt.Errorf("database is read-only: %s could not be decrypted", path)
+	}
+	jsonData, err := json.MarshalIndent(data, "", " ")
+	if err != nil {
+		return err
+	}
+
+	encoded, err := crypto.EncryptToBase64(jsonData, db.key)
+	if err != nil {
+		return fmt.Errorf("encrypt: %w", err)
+	}
+
+	wrapperJSON, err := json.Marshal(struct {
+		Ciphertext string `json:"ciphertext"`
+	}{encoded})
+	if err != nil {
+		return err
+	}
+
+	return utils.WriteFileNoSync(path, wrapperJSON, 0600)
+}
+
 func (db *DB) GetDBConfigFile() string {
 	return filepath.Join(db.Path, "config.json")
 }

@@ -1,24 +1,42 @@
 package db
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"whoisthat-core/lib/logger"
 	"whoisthat-core/structs"
 )
 
+// UpdateGroupAndProfiles replaces a subscription group as one atomic swap: the
+// new profiles, xray configs and group config are written to a staging
+// directory, synced once, exchanged with the live directory and only then
+// cleaned up.
 func (db *DB) UpdateGroupAndProfiles(group_id int, profiles []structs.DBAddProfileData, keep_profile_id int) ([]structs.Profile, error) {
 	db.mu.Lock()
-	defer db.mu.Unlock()
+	profiles_added, cleanup, err := db.updateGroupAndProfilesLocked(group_id, profiles, keep_profile_id)
+	db.mu.Unlock()
 
+	if cleanup != "" {
+		if rmErr := os.RemoveAll(cleanup); rmErr != nil {
+			logger.Warnf("db: cannot remove old group %s: %v", cleanup, rmErr)
+		}
+	}
+	return profiles_added, err
+}
+
+func (db *DB) updateGroupAndProfilesLocked(group_id int, profiles []structs.DBAddProfileData, keep_profile_id int) (profiles_added []structs.Profile, cleanup string, err error) {
 	group, err := db.getGroupDataAndProfiles(group_id)
 	if err != nil {
-		return nil, fmt.Errorf("error getting group: %w", err)
+		return nil, "", fmt.Errorf("error getting group: %w", err)
 	}
 	group_config := group.Group
 
-	profiles_added := []structs.Profile{}
+	profiles_added = []structs.Profile{}
 	byID := make(map[int]structs.Profile, len(group.Profiles))
 	// byURI keeps every known id per URI in ProfileOrder, so duplicate URIs
 	// inside one subscription get a stable id per occurrence instead of a new
@@ -26,6 +44,7 @@ func (db *DB) UpdateGroupAndProfiles(group_id int, profiles []structs.DBAddProfi
 	// matched by ProviderKey instead.
 	byURI := make(map[string][]int, len(group.Profiles))
 	byKey := make(map[string][]int, len(group.Profiles))
+	newConfigByKey := make(map[string]json.RawMessage, len(profiles))
 	lastID := group_config.LastId
 	for _, p := range group.Profiles {
 		byID[p.Id] = p
@@ -39,27 +58,63 @@ func (db *DB) UpdateGroupAndProfiles(group_id int, profiles []structs.DBAddProfi
 			lastID = p.Id
 		}
 	}
+	for _, data := range profiles {
+		if data.Managed && len(data.Config) > 0 {
+			if _, ok := newConfigByKey[data.ProviderKey]; !ok {
+				newConfigByKey[data.ProviderKey] = data.Config
+			}
+		}
+	}
 
 	keepURI := ""
 	keepKey := ""
+	var keptProfile structs.Profile
+	var keptRaw json.RawMessage
+	haveKept := false
 	if keep_profile_id != 0 {
 		if kept, ok := byID[keep_profile_id]; ok {
 			if kept.Managed {
 				keepKey = kept.ProviderKey
+				keptRaw, _ = db.readProfileXrayConfig(group_id, keep_profile_id)
+				if len(keptRaw) == 0 {
+					keptRaw = newConfigByKey[keepKey]
+				}
+				if len(keptRaw) == 0 {
+					logger.Warnf("db: kept managed profile %d has no xray config; dropping it", keep_profile_id)
+					keep_profile_id = 0
+				}
 			} else {
 				keepURI = normalizeProfileURI(kept.Uri)
 			}
-			profiles_added = append(profiles_added, kept)
+			if keep_profile_id != 0 {
+				keptProfile = kept
+				haveKept = true
+			}
 		} else {
 			keep_profile_id = 0
 		}
 	}
 
+	staging, err := db.newGroupStaging(group_id)
+	if err != nil {
+		return nil, "", fmt.Errorf("create group staging: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			db.removeStagingPath(staging)
+		}
+	}()
+
 	usedIDs := make(map[int]bool, len(profiles)+1)
 	newOrder := make([]int, 0, len(profiles)+1)
-	if keep_profile_id != 0 {
-		usedIDs[keep_profile_id] = true
-		newOrder = append(newOrder, keep_profile_id)
+	if haveKept {
+		if err := db.writeProfileToDir(staging, keptProfile, keptRaw); err != nil {
+			return profiles_added, "", fmt.Errorf("failed to write kept profile %d: %w", keptProfile.Id, err)
+		}
+		profiles_added = append(profiles_added, keptProfile)
+		usedIDs[keptProfile.Id] = true
+		newOrder = append(newOrder, keptProfile.Id)
 	}
 
 	// nextID indexes into byURI/byKey: occurrences of the same identity in the
@@ -131,15 +186,12 @@ func (db *DB) UpdateGroupAndProfiles(group_id int, profiles []structs.DBAddProfi
 			profile.JitterMs = old.JitterMs
 		}
 
-		if err := db.writeEncryptedJSON(db.GetProfileFilePath(group_id, id), profile); err != nil {
-			return profiles_added, fmt.Errorf("failed to write profile %d: %w", id, err)
-		}
+		var raw json.RawMessage
 		if profile.Managed {
-			if err := db.saveProfileXrayConfig(group_id, id, data.Config); err != nil {
-				return profiles_added, fmt.Errorf("failed to write xray config %d: %w", id, err)
-			}
-		} else {
-			db.deleteProfileXrayConfig(group_id, id)
+			raw = data.Config
+		}
+		if err := db.writeProfileToDir(staging, profile, raw); err != nil {
+			return profiles_added, "", fmt.Errorf("failed to write profile %d: %w", id, err)
 		}
 		newOrder = append(newOrder, id)
 		profiles_added = append(profiles_added, profile)
@@ -147,19 +199,48 @@ func (db *DB) UpdateGroupAndProfiles(group_id int, profiles []structs.DBAddProfi
 
 	group_config.LastId = lastID
 	group_config.ProfileOrder = newOrder
-	if err := db.saveGroupConfig(group_config); err != nil {
-		return profiles_added, err
+	if err := db.writeEncryptedJSONNoSync(filepath.Join(staging, "group_config.json"), group_config); err != nil {
+		return profiles_added, "", fmt.Errorf("failed to write group config: %w", err)
 	}
 
-	// Only remove stale profile files after the new group config is durable.
-	// If anything failed above, the previous subscription remains readable.
-	for _, p := range group.Profiles {
-		if !usedIDs[p.Id] {
-			_ = os.Remove(db.GetProfileFilePath(group_id, p.Id))
-			db.deleteProfileXrayConfig(group_id, p.Id)
+	if err := linkOrCopyTree(filepath.Join(db.GetGroupDirPath(group_id), "routing"), filepath.Join(staging, "routing")); err != nil {
+		return profiles_added, "", fmt.Errorf("failed to link routing: %w", err)
+	}
+
+	cleanup, err = commitGroupStaging(db.GetGroupsDirPath(), db.GetGroupDirPath(group_id), staging)
+	if err != nil {
+		if errors.Is(err, errRecoveryRequired) {
+			committed = true
+		}
+		return profiles_added, "", err
+	}
+	committed = true
+	return profiles_added, cleanup, nil
+}
+
+func (db *DB) newGroupStaging(groupID int) (string, error) {
+	return newGroupStagingDir(db.GetGroupsDirPath(), groupID)
+}
+
+func (db *DB) readProfileXrayConfig(groupID, profileID int) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := db.readEncryptedJSON(db.GetProfileXrayConfigPath(groupID, profileID), &raw)
+	return raw, err
+}
+
+func (db *DB) writeProfileToDir(dir string, p structs.Profile, raw json.RawMessage) error {
+	if err := db.writeEncryptedJSONNoSync(filepath.Join(dir, fmt.Sprintf("%d.json", p.Id)), p); err != nil {
+		return err
+	}
+	if p.Managed {
+		if len(raw) == 0 {
+			return fmt.Errorf("managed profile %d has no xray config", p.Id)
+		}
+		if err := db.writeEncryptedJSONNoSync(filepath.Join(dir, "xray", fmt.Sprintf("%d.json", p.Id)), raw); err != nil {
+			return err
 		}
 	}
-	return profiles_added, nil
+	return nil
 }
 
 func normalizeProfileURI(uri string) string {

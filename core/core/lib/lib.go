@@ -13,8 +13,13 @@ import (
 	"whoisthat-core/structs"
 )
 
-func AddProfiles(DB *db.DB, data structs.AddProfilesData) structs.ProfilesAdded {
+func AddProfiles(DB *db.DB, data structs.AddProfilesData) (structs.ProfilesAdded, error) {
 	profiles_data := GetDBAddProfileDatasFromStr(data.Uris, data.GroupId)
+	if len(profiles_data) > 8 {
+		profiles, err := DB.AddProfilesBulk(profiles_data)
+		return structs.ProfilesAdded{Profiles: profiles}, err
+	}
+
 	var profiles []structs.Profile
 	for _, profile_data := range profiles_data {
 		profile_added, err := DB.AddProfile(profile_data)
@@ -24,7 +29,7 @@ func AddProfiles(DB *db.DB, data structs.AddProfilesData) structs.ProfilesAdded 
 	}
 	return structs.ProfilesAdded{
 		Profiles: profiles,
-	}
+	}, nil
 }
 
 func GetDBAddProfileDatasFromStr(str string, group_id int) []structs.DBAddProfileData {
@@ -33,7 +38,7 @@ func GetDBAddProfileDatasFromStr(str string, group_id int) []structs.DBAddProfil
 	// JSON subscriptions carry one full Xray config per server instead of
 	// share links. They must be detected before the URI parsers see the body.
 	if configs, err := xrayjson.Parse([]byte(str)); err == nil && len(configs) > 0 {
-		return configProfilesToDBData(configs, group_id)
+		return ConfigProfilesToDBData(configs, group_id)
 	}
 
 	if profiles, err := getDBAddProfileDatasFromStrBatch(str, group_id); err == nil && len(profiles) > 0 {
@@ -52,7 +57,7 @@ func GetDBAddProfileDatasFromStr(str string, group_id int) []structs.DBAddProfil
 	return profiles
 }
 
-func configProfilesToDBData(configs []xrayjson.Profile, group_id int) []structs.DBAddProfileData {
+func ConfigProfilesToDBData(configs []xrayjson.Profile, group_id int) []structs.DBAddProfileData {
 	profiles := make([]structs.DBAddProfileData, 0, len(configs))
 	for _, config := range configs {
 		profiles = append(profiles, structs.DBAddProfileData{
