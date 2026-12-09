@@ -23,15 +23,19 @@ func (db *DB) AddProfilesBulk(profiles []structs.DBAddProfileData) ([]structs.Pr
 	}
 	groupID := profiles[0].GroupId
 
+	unlockMaintenance := db.lockMaintenance()
+	unlockGroup := db.lockGroup(groupID)
 	db.mu.Lock()
 	added, cleanup, err := db.addProfilesBulkLocked(groupID, profiles)
 	db.mu.Unlock()
+	unlockGroup()
 
 	if cleanup != "" {
 		if rmErr := os.RemoveAll(cleanup); rmErr != nil {
 			logger.Warnf("db: cannot remove old group %s: %v", cleanup, rmErr)
 		}
 	}
+	unlockMaintenance()
 	return added, err
 }
 

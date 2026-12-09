@@ -40,6 +40,8 @@ func (db *DB) NewGeoStagingDir(groupID int) (string, error) {
 // db.mu, then updates the routing profile and prunes old versions. It returns
 // found=false when the profile was deleted while downloading.
 func (db *DB) InstallGeoDir(groupID int, profileID, stagingDir, destDirRel string, updatedAt int64) (structs.RoutingProfile, bool, error) {
+	unlock := db.lockGroup(groupID)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -118,6 +120,8 @@ func (db *DB) saveRoutingProfile(p structs.RoutingProfile) error {
 }
 
 func (db *DB) SaveRoutingProfile(p structs.RoutingProfile) error {
+	unlock := db.lockGroup(p.GroupId)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.saveRoutingProfile(p)
@@ -315,6 +319,8 @@ func (db *DB) deleteRoutingProfile(groupID int, id string) error {
 }
 
 func (db *DB) DeleteRoutingProfile(groupID int, id string) error {
+	unlock := db.lockGroup(groupID)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.deleteRoutingProfile(groupID, id)
@@ -354,6 +360,8 @@ func (db *DB) setActiveRoutingProfile(groupID int, id string) error {
 }
 
 func (db *DB) SetActiveRoutingProfile(groupID int, id string) error {
+	unlock := db.lockGroup(groupID)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.setActiveRoutingProfile(groupID, id)
@@ -375,6 +383,8 @@ func (db *DB) setGroupRoutingMode(groupID int, mode string) error {
 }
 
 func (db *DB) SetGroupRoutingMode(groupID int, mode string) error {
+	unlock := db.lockGroup(groupID)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.setGroupRoutingMode(groupID, mode)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -108,6 +109,46 @@ func Parse(body []byte) ([]Profile, error) {
 		return nil, errors.New("no usable xray configurations in JSON body")
 	}
 	return profiles, nil
+}
+
+// DecodeEach streams a JSON subscription array (or a single configuration
+// object) one entry at a time. The caller must have sniffed the first byte to
+// choose array=true for `[`.
+func DecodeEach(r io.Reader, array bool, fn func(json.RawMessage, int) error) error {
+	dec := json.NewDecoder(r)
+	if !array {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return err
+		}
+		return fn(raw, 0)
+	}
+
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '[' {
+		return errors.New("JSON subscription does not start with an array")
+	}
+	index := 0
+	for dec.More() {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return err
+		}
+		if err := fn(raw, index); err != nil {
+			return err
+		}
+		index++
+	}
+	_, err = dec.Token()
+	return err
+}
+
+// ParseOne exposes one entry to the streaming importer.
+func ParseOne(raw json.RawMessage, index int) (Profile, error) {
+	return parseOne(raw, index)
 }
 
 func parseOne(raw json.RawMessage, index int) (Profile, error) {

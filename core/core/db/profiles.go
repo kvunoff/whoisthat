@@ -39,6 +39,8 @@ func (db *DB) deleteProfileXrayConfig(groupID, profileID int) {
 }
 
 func (db *DB) RenameProfile(profile structs.ProfileID, name string) (structs.Profile, error) {
+	unlock := db.lockGroup(profile.GroupId)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -55,6 +57,13 @@ func (db *DB) RenameProfile(profile structs.ProfileID, name string) (structs.Pro
 }
 
 func (db *DB) UpdateProfile(profile structs.Profile) error {
+	unlock, ok := db.tryLockGroup(profile.GroupId)
+	if !ok {
+		// Test results are ephemeral; do not block a streaming import for them.
+		logger.Debugf("db: group %d is importing; dropping test result for profile %d", profile.GroupId, profile.Id)
+		return nil
+	}
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.updateProfile(profile)
@@ -83,6 +92,8 @@ func (db *DB) GetProfile(group_id int, id int) (structs.Profile, error) {
 }
 
 func (db *DB) DeleteProfile(group_id int, id int) error {
+	unlock := db.lockGroup(group_id)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.deleteProfile(group_id, id)
@@ -114,6 +125,8 @@ func (db *DB) deleteProfile(group_id int, id int) error {
 }
 
 func (db *DB) AddProfile(data structs.DBAddProfileData) (structs.Profile, error) {
+	unlock := db.lockGroup(data.GroupId)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.addProfile(data)

@@ -67,7 +67,7 @@ func ConfigProfilesToDBData(configs []xrayjson.Profile, group_id int) []structs.
 			Host:        config.Host,
 			Port:        config.Port,
 			GroupId:     group_id,
-			NanoID:      generateNanoID(),
+			NanoID:      GenerateNanoID(),
 			Config:      config.Raw,
 			ProviderKey: config.ProviderKey,
 			Managed:     true,
@@ -99,7 +99,7 @@ func getDBAddProfileDatasFromStrBatch(str string, group_id int) ([]structs.DBAdd
 			Host:     host,
 			Uri:      item.URI,
 			GroupId:  group_id,
-			NanoID:   generateNanoID(),
+			NanoID:   GenerateNanoID(),
 		})
 	}
 	return profiles, nil
@@ -127,7 +127,7 @@ func getDBAddProfileDataFromURI(uri string, group_id int) (structs.DBAddProfileD
 		Host:     host,
 		Uri:      uri,
 		GroupId:  group_id,
-		NanoID:   generateNanoID(),
+		NanoID:   GenerateNanoID(),
 	}
 	return profile_data, nil
 }
@@ -179,6 +179,6 @@ func decode64(str string) string {
 	return str
 }
 
-func generateNanoID() string {
+func GenerateNanoID() string {
 	return gonanoid.Must()
 }

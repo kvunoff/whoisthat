@@ -198,6 +198,9 @@
       "bypass_rate_down": 125
     }
   },
+  "cancel_subscription_request": {
+    "group_id": 3
+  },
   "connect_request": {
     "profile": {
       "id": 7,
@@ -380,6 +383,14 @@
     "connected_at": 1712345678,
     "reason": "none"
   },
+  "subscription_progress": {
+    "group_id": 3,
+    "bytes_read": 4096,
+    "total_bytes": 8192,
+    "profiles": 7,
+    "skipped": 1,
+    "phase": "writing"
+  },
   "subscription_updated": {
     "group_id": 3,
     "group": {
@@ -444,7 +455,8 @@
       }
     ],
     "auto": true,
-    "unchanged": true
+    "unchanged": true,
+    "cancelled": true
   },
   "test_config_updated": {
     "config": {
@@ -480,5 +492,9 @@
     "subscription_url": "https://provider.test/sub/token",
     "auto_update": true,
     "update_interval": 21600
+  },
+  "update_subscription_request": {
+    "group_id": 3,
+    "progress": true
   }
 }

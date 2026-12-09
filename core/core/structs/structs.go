@@ -169,6 +169,22 @@ type DBStatus struct {
 
 type UpdateSubscriptionData struct {
 	GroupId int `json:"group_id"`
+	// Progress opts in to subscription-progress frames. Old clients never send
+	// it, so they never see an unknown notification.
+	Progress bool `json:"progress,omitzero"`
+}
+
+type CancelSubscriptionData struct {
+	GroupId int `json:"group_id"`
+}
+
+type SubscriptionProgress struct {
+	GroupId    int    `json:"group_id"`
+	BytesRead  int64  `json:"bytes_read"`
+	TotalBytes int64  `json:"total_bytes,omitzero"`
+	Profiles   int    `json:"profiles"`
+	Skipped    int    `json:"skipped,omitzero"`
+	Phase      string `json:"phase"`
 }
 
 type SubscriptionUpdated struct {
@@ -182,6 +198,8 @@ type SubscriptionUpdated struct {
 	// Unchanged marks a 304 response: group metadata may have changed, but the
 	// profile list is the previous one.
 	Unchanged bool `json:"unchanged,omitzero"`
+	// Cancelled marks a user cancellation; profiles are the previous list.
+	Cancelled bool `json:"cancelled,omitzero"`
 }
 
 type Warning struct {

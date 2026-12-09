@@ -613,3 +613,39 @@ func TestStreamDetailsAreSanitized(t *testing.T) {
 		t.Fatal("credential leaked into profile details")
 	}
 }
+
+func TestDecodeEachArray(t *testing.T) {
+	body := `[{"remarks":"a","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"a.example","port":443}]}}]},{"remarks":"b","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"b.example","port":443}]}}]}]`
+	var names []string
+	err := DecodeEach(strings.NewReader(body), true, func(raw json.RawMessage, index int) error {
+		p, err := ParseOne(raw, index)
+		if err != nil {
+			return err
+		}
+		names = append(names, p.Name)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("DecodeEach: %v", err)
+	}
+	if len(names) != 2 || names[0] != "a" || names[1] != "b" {
+		t.Fatalf("names = %v, want [a b]", names)
+	}
+}
+
+func TestDecodeEachObject(t *testing.T) {
+	body := `{"remarks":"one","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"one.example","port":443}]}}]}`
+	count := 0
+	if err := DecodeEach(strings.NewReader(body), false, func(raw json.RawMessage, index int) error {
+		if _, err := ParseOne(raw, index); err != nil {
+			return err
+		}
+		count++
+		return nil
+	}); err != nil {
+		t.Fatalf("DecodeEach: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("count = %d, want 1", count)
+	}
+}
