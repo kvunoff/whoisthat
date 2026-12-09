@@ -82,6 +82,12 @@ supports it (with a copy fallback); because every database write replaces a file
 by rename, later updates never mutate the snapshot. Restore still copies the
 snapshot back, so the restored database does not share inodes with the backup.
 
+A JSON subscription is decoded one configuration at a time into staging. A
+per-group writer lock serialises group mutations for the duration of the import
+without blocking readers; `RestoreSnapshot` takes the maintenance lock and
+waits for streaming imports. Progress frames are opt-in, and cancelling an
+import aborts staging and leaves the previous group in place.
+
 ## Read-only degradation
 
 If a file cannot be decrypted, `db.markDegraded` switches the database to

@@ -32,6 +32,7 @@ Groups allow you to categorize profiles (e.g. by provider, protocol, or geograph
 | **Reset Group Name** | <kbd>Ctrl+R</kbd> (in Edit Group) | Restores the provider's name. Manual renames are never overwritten by subscription refreshes. |
 | **Delete Group** | <kbd>X</kbd> | Prompts confirmation to delete the entire group and all contained profiles. |
 | **Refresh Group** | <kbd>u</kbd> / <kbd>r</kbd> | Fetches the latest server list from the subscription provider, updating metadata and profiles. |
+| **Cancel Import** | <kbd>Ctrl+X</kbd> | Stops an active subscription import and keeps the previous profile list. |
 | **Move Group** | <kbd>J</kbd> / <kbd>K</kbd> | Move group up or down in the tree. Order is saved persistently to disk. |
 | **Fold / Unfold** | <kbd>Space</kbd> / <kbd>Enter</kbd> | Toggle collapsing or expanding the group tree node (<kbd>h</kbd> to collapse, <kbd>l</kbd> to expand). |
 
@@ -85,22 +86,30 @@ The Details panel dynamically displays:
 
 ## Large subscriptions and imports
 
-A subscription body may be up to 64 MiB. A larger body is rejected with an
-explicit error; the previous profile list is left untouched, and the warning
-does not include the subscription URL or its token.
+A non-JSON subscription body may be up to 64 MiB. A larger body is rejected
+with an explicit error; the previous profile list is left untouched, and the
+warning does not include the subscription URL or its token.
 
-Profile imports are staged: the new profile files, Xray configs and group
-config are written to a temporary directory, synced once, and swapped with the
-live group atomically. The active profile and the current connection survive a
-refresh when the profile is still present. On a typical btrfs system 50,000
-normal URI profiles import in seconds; the core uses roughly 124 MiB and the
-TUI roughly 84 MiB in the 50k test. `application-state` still reads every
-profile, so CLI polling on such a group costs about a second of CPU per request.
+JSON subscriptions are streamed one configuration at a time. The import accepts
+up to 2 GiB of decoded body, 50,000 profiles and 4 MiB per profile; an oversized
+single config is skipped with a warning, while exceeding the body or profile
+limit aborts the import. The previous group stays readable until the staged
+directory is swapped in, and the active profile and connection survive a refresh
+when the profile is still present.
 
-Manual pastes of large URI lists use the same staged path. JSON subscriptions
-that carry a full Xray config per profile are still read as one body, so the
-64 MiB limit covers about 2,800 fat profiles of 22.7 KiB; streaming import is a
-separate follow-up.
+Profile imports are staged: the new profile files, Xray configs and group config
+are written to a temporary directory, synced once, and swapped with the live
+group atomically. On a typical btrfs system 50,000 normal URI profiles import in
+seconds; the core uses roughly 124 MiB and the TUI roughly 84 MiB in the 50k
+test. Streaming a fat JSON subscription keeps only one raw config in memory;
+disk use is still the provider's profile size. `application-state` still reads
+every profile, so CLI polling on such a group costs about a second of CPU per
+request.
+
+`whoisthat sub refresh` prints progress phases and byte/profile counters when
+the core emits them; `whoisthat sub cancel <group>` stops an import and keeps
+the previous profile list. Background refreshes do not emit progress unless a
+client opts in.
 
 ## Latency Testing Engine
 

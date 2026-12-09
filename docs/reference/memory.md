@@ -56,8 +56,8 @@ core is a separate process and is not counted there.
 - **Large subscriptions.** In the 50k normal-URI test (test mode, no Xray) the
   core was about 124 MiB and the TUI about 84 MiB; `application-state` was
   15.5 MB. A staged import adds one copy of the profile metadata and body
-  buffers. JSON subscriptions that carry full Xray configs are still parsed as
-  one body, so their peak scales with the subscription size.
+  buffers. JSON subscriptions are streamed one configuration at a time, so the
+  peak holds one raw config plus indexes, not the full 2 GiB body.
 - **One core per host.** TUN, kill-switch and DNS are system-wide; starting a
   second core is refused by the host-wide lock. Two clients attach to the same
   core instead of doubling daemon memory.
