@@ -32,6 +32,13 @@ func effectiveUpdateInterval(g structs.Group) time.Duration {
 	return time.Duration(g.SubUpdateInterval) * time.Second
 }
 
+func lastSubscriptionCheck(g structs.Group) int64 {
+	if g.SubLastChecked > g.SubLastUpdated {
+		return g.SubLastChecked
+	}
+	return g.SubLastUpdated
+}
+
 func subscriptionDue(g structs.Group, now time.Time) bool {
 	if g.SubscriptionUrl == "" || g.SubAutoUpdateDisabled {
 		return false
@@ -40,10 +47,11 @@ func subscriptionDue(g structs.Group, now time.Time) bool {
 	if interval <= 0 {
 		return false
 	}
-	if g.SubLastUpdated <= 0 {
+	last := lastSubscriptionCheck(g)
+	if last <= 0 {
 		return true
 	}
-	return now.Sub(time.Unix(g.SubLastUpdated, 0)) >= interval
+	return now.Sub(time.Unix(last, 0)) >= interval
 }
 
 func backoffDuration(failures int) time.Duration {
@@ -82,7 +90,7 @@ func planAutoUpdate(groups []structs.Group, now time.Time, probes map[int]bool, 
 		}
 		// Unknown interval: probe once per core start. A group that has never
 		// refreshed successfully is retried until it produces a response.
-		if probes[g.Id] || g.SubLastUpdated == 0 {
+		if probes[g.Id] || lastSubscriptionCheck(g) == 0 {
 			probes[g.Id] = true
 			if !retryPending(retry[g.Id], now) {
 				targets = append(targets, updateTarget{groupID: g.Id, probe: true})

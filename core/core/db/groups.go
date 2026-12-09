@@ -399,6 +399,11 @@ func (db *DB) UpdateGroupConfig(group_id int, name string, subscription_url stri
 		if host := utils.SubscriptionHost(subscription_url); host != "" {
 			group.SubName = host
 		}
+		if group.SubscriptionUrl != subscription_url {
+			group.SubETag = ""
+			group.SubLastModified = ""
+			group.SubValidatorURL = ""
+		}
 		group.SubscriptionUrl = subscription_url
 	}
 	switch {

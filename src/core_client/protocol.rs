@@ -129,6 +129,10 @@ pub struct Group {
     pub last_id: i32,
     #[serde(default)]
     pub sub_last_updated: i64,
+    /// Last successful HTTP check (200 or 304); scheduling uses the newer of
+    /// this and `sub_last_updated`.
+    #[serde(default)]
+    pub sub_last_checked: i64,
     #[serde(default)]
     pub sub_expires: i64,
     #[serde(default)]
@@ -160,6 +164,13 @@ pub struct Group {
     /// "json" for per-server Xray-config subscriptions, "uri" for share links.
     #[serde(default)]
     pub subscription_format: String,
+    /// Conditional-GET state, stored with the URL that produced it.
+    #[serde(default)]
+    pub sub_etag: String,
+    #[serde(default)]
+    pub sub_last_modified: String,
+    #[serde(default)]
+    pub sub_validator_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -595,6 +606,9 @@ pub struct SubscriptionUpdated {
     /// True for background auto-refreshes: apply data, but do not toast.
     #[serde(default)]
     pub auto: bool,
+    /// True for a 304: metadata may have changed, profiles did not.
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -32,6 +32,7 @@
           "name": "Premium",
           "last_id": 7,
           "sub_last_updated": 1712345678,
+          "sub_last_checked": 1712345999,
           "sub_expires": 1720000000,
           "sub_upload": 1048576,
           "sub_download": 52428800,
@@ -46,7 +47,10 @@
           "manual_routing_mode": "custom",
           "active_routing_profile_id": "rp-1",
           "pending_active_routing_profile_id": "rp-2",
-          "subscription_format": "json"
+          "subscription_format": "json",
+          "sub_etag": "\"abc123\"",
+          "sub_last_modified": "Wed, 09 Dec 2026 15:00:00 GMT",
+          "sub_validator_url": "https://provider.test/sub/token/json"
         },
         "profiles": [
           {
@@ -384,6 +388,7 @@
       "name": "Premium",
       "last_id": 7,
       "sub_last_updated": 1712345678,
+      "sub_last_checked": 1712345999,
       "sub_expires": 1720000000,
       "sub_upload": 1048576,
       "sub_download": 52428800,
@@ -398,7 +403,10 @@
       "manual_routing_mode": "custom",
       "active_routing_profile_id": "rp-1",
       "pending_active_routing_profile_id": "rp-2",
-      "subscription_format": "json"
+      "subscription_format": "json",
+      "sub_etag": "\"abc123\"",
+      "sub_last_modified": "Wed, 09 Dec 2026 15:00:00 GMT",
+      "sub_validator_url": "https://provider.test/sub/token/json"
     },
     "profiles": [
       {
@@ -435,7 +443,8 @@
         "geo_updated_at": 1712345678
       }
     ],
-    "auto": true
+    "auto": true,
+    "unchanged": true
   },
   "test_config_updated": {
     "config": {

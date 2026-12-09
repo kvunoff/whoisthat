@@ -77,8 +77,10 @@ readable. After it, the new group is live, so a failed parent `fsync` or cleanup
 is a warning rather than a rollback. Staging directories are invisible to
 `application-state`, the daily snapshot and the legacy encryption migration;
 startup recovery removes leftovers and restores a group left in the fallback
-`.old-*` directory. A single daily snapshot still copies the live tree; staging
-is never part of it.
+`.old-*` directory. Daily snapshots hardlink regular files when the filesystem
+supports it (with a copy fallback); because every database write replaces a file
+by rename, later updates never mutate the snapshot. Restore still copies the
+snapshot back, so the restored database does not share inodes with the backup.
 
 ## Read-only degradation
 

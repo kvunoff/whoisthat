@@ -58,6 +58,8 @@ A manual value always wins over the provider value. If the provider stops sendin
 
 The daemon checks subscriptions every 10 minutes. On startup, after autoconnect, it performs one probe for groups whose interval is not known yet, so missed updates after a long shutdown are picked up automatically. Background refreshes download and store new profiles but do not run latency tests or reconfigure a live DNS/routing/TUN session; the new configuration applies on the next connect or a manual refresh (<kbd>u</kbd>). A failed background refresh keeps the old profiles and retries with exponential backoff (30m → 1h → 2h → 4h → 6h).
 
+When the provider supports `ETag` or `Last-Modified`, the daemon asks conditionally. A `304 Not Modified` response refreshes subscription headers and the last-checked timestamp without touching the profile list.
+
 The Details panel dynamically displays:
 * **Used Bandwidth**: Total data consumed (Upload + Download) formatted in human-readable units (e.g., `51.0 MB`).
 * **Data Limit**: Total quota allocated to the account (e.g., `100.0 GB`).

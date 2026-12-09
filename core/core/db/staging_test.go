@@ -316,3 +316,25 @@ func TestCopyTreeSkipsStaging(t *testing.T) {
 		t.Fatalf("regular file not copied: %v", err)
 	}
 }
+
+func TestUpdateGroupConfigClearsConditionalValidators(t *testing.T) {
+	db := newTestDB(t)
+	group := structs.Group{
+		Id:              1,
+		Name:            "g",
+		SubscriptionUrl: "https://old.example/sub",
+		SubETag:         `"v1"`,
+		SubLastModified: "yesterday",
+		SubValidatorURL: "https://old.example/sub",
+	}
+	if err := db.SaveGroup(group); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+	updated, err := db.UpdateGroupConfig(1, "", "https://new.example/sub", nil, nil)
+	if err != nil {
+		t.Fatalf("UpdateGroupConfig: %v", err)
+	}
+	if updated.SubETag != "" || updated.SubLastModified != "" || updated.SubValidatorURL != "" {
+		t.Fatalf("validators survived URL change: %+v", updated)
+	}
+}

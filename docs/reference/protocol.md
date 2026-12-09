@@ -244,17 +244,23 @@ accounts bypass traffic from firewall counters.
   "subscription_url": "https://provider.com/sub/token",
   "last_id": 48,
   "sub_last_updated": 1712345678,
+  "sub_last_checked": 1712345999,
   "sub_expires": 1720000000,
   "sub_upload": 1048576,
   "sub_download": 52428800,
   "sub_total": 107374182400,
   "sub_update_interval": 21600,
   "sub_update_interval_override": 0,
-  "sub_auto_update_disabled": false
+  "sub_auto_update_disabled": false,
+  "sub_etag": "\"abc123\"",
+  "sub_last_modified": "Wed, 09 Dec 2026 15:00:00 GMT",
+  "sub_validator_url": "https://provider.com/sub/token/json"
 }
 ```
 
-Subscription metadata (`sub_*`) is automatically populated from the standard `subscription-userinfo` HTTP response header. `sub_update_interval` is the provider's `profile-update-interval` value in seconds; `sub_update_interval_override` is a user-set value in seconds that wins over it; `sub_auto_update_disabled` defaults to `false` (auto-update enabled).
+Subscription metadata (`sub_*`) is automatically populated from the standard `subscription-userinfo` HTTP response header. `sub_update_interval` is the provider's `profile-update-interval` value in seconds; `sub_update_interval_override` is a user-set value in seconds that wins over it; `sub_auto_update_disabled` defaults to `false` (auto-update enabled). `sub_last_updated` is the last successful profile merge; `sub_last_checked` is the last successful HTTP check, including a 304, and the scheduler uses the newer of the two.
+
+`sub_etag`, `sub_last_modified` and `sub_validator_url` are conditional-GET state. The client sends `If-None-Match`/`If-Modified-Since` only to the URL that produced them. A 304 ends as a normal `subscription-updated` with `"unchanged": true`; the profile list is unchanged and the response headers still update `subscription-userinfo`, `profile-title` and `profile-update-interval`.
 
 Group naming: `add-group` with an empty `name` uses the subscription group's name, taken from the `profile-title` HTTP response header (base64-prefixed values are decoded) or, when absent, the subscription URL host. Both are stored in `sub_name`. `name` follows `sub_name` while the two are equal, so a manual rename survives later subscription refreshes. `update-group` with an empty `name` resets the group to `sub_name`.
 

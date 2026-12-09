@@ -120,6 +120,19 @@ func TestSubscriptionDue(t *testing.T) {
 	if !subscriptionDue(override, now) {
 		t.Error("manual override must win over provider interval")
 	}
+
+	checkedFresh := base
+	checkedFresh.SubLastUpdated = now.Unix() - 7200
+	checkedFresh.SubLastChecked = now.Unix() - 1800
+	if subscriptionDue(checkedFresh, now) {
+		t.Error("a recent 304 check must keep the group not due")
+	}
+	checkedDue := base
+	checkedDue.SubLastUpdated = now.Unix() - 7200
+	checkedDue.SubLastChecked = now.Unix() - 7200
+	if !subscriptionDue(checkedDue, now) {
+		t.Error("an old check must make the group due")
+	}
 }
 
 func TestBackoffDuration(t *testing.T) {
@@ -177,6 +190,14 @@ func TestPlanAutoUpdate(t *testing.T) {
 	targets = planAutoUpdate([]structs.Group{{Id: 9, SubscriptionUrl: "u", SubLastUpdated: now.Unix()}}, now, probes, map[int]retryState{})
 	if len(targets) != 0 {
 		t.Errorf("unknown interval after a successful probe must not re-probe, got %v", targets)
+	}
+
+	// A 304 moves SubLastChecked, not SubLastUpdated; it must also stop the
+	// interval-0 probe loop.
+	probes = map[int]bool{}
+	targets = planAutoUpdate([]structs.Group{{Id: 9, SubscriptionUrl: "u", SubLastChecked: now.Unix()}}, now, probes, map[int]retryState{})
+	if len(targets) != 0 {
+		t.Errorf("a 304 check must not re-probe an unknown-interval group, got %v", targets)
 	}
 }
 
@@ -349,5 +370,52 @@ func TestSubscriptionHeaderFromBody(t *testing.T) {
 	}
 	if _, ok := lib.SubscriptionHeader("no headers here", "profile-update-interval"); ok {
 		t.Error("missing header must not be found")
+	}
+}
+
+func TestUpdateSubscriptionNotModified(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+	const validator = `"v1"`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("If-None-Match"); got != validator {
+			t.Errorf("If-None-Match = %q, want %q", got, validator)
+		}
+		w.Header().Set("subscription-userinfo", "upload=11; download=22; total=33; expire=44")
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	defer ts.Close()
+
+	group := structs.Group{
+		Id:              1,
+		Name:            "conditional",
+		SubscriptionUrl: ts.URL + "/json",
+		SubValidatorURL: ts.URL + "/json",
+		SubETag:         validator,
+		SubLastUpdated:  100,
+	}
+	if err := cmd.DB.SaveGroup(group); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+
+	cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1}, pm)
+	raw := waitForMessage(t, msgChan, "subscription-updated", 2*time.Second)
+	var envelope struct {
+		Data structs.SubscriptionUpdated `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("decode subscription-updated: %v", err)
+	}
+	updated := envelope.Data
+	if !updated.Unchanged {
+		t.Fatal("304 did not mark subscription-updated unchanged")
+	}
+	if updated.Group.SubLastChecked == 0 {
+		t.Fatal("304 did not move SubLastChecked")
+	}
+	if updated.Group.SubLastUpdated != 100 {
+		t.Fatalf("304 changed SubLastUpdated: %d", updated.Group.SubLastUpdated)
+	}
+	if updated.Group.SubUpload != 11 || updated.Group.SubDownload != 22 {
+		t.Fatalf("304 headers not merged: %+v", updated.Group)
 	}
 }

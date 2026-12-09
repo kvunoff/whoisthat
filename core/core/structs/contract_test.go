@@ -101,6 +101,7 @@ func ipcContractFixtures() map[string]any {
 		Name:                          "Premium",
 		LastId:                        7,
 		SubLastUpdated:                1712345678,
+		SubLastChecked:                1712345999,
 		SubExpires:                    1720000000,
 		SubUpload:                     1048576,
 		SubDownload:                   52428800,
@@ -114,6 +115,9 @@ func ipcContractFixtures() map[string]any {
 		ActiveRoutingProfileId:        "rp-1",
 		PendingActiveRoutingProfileId: "rp-2",
 		SubscriptionFormat:            "json",
+		SubETag:                       `"abc123"`,
+		SubLastModified:               "Wed, 09 Dec 2026 15:00:00 GMT",
+		SubValidatorURL:               "https://provider.test/sub/token/json",
 	}
 	routingProfile := RoutingProfileInfo{
 		Id:             "rp-1",
@@ -238,7 +242,7 @@ func ipcContractFixtures() map[string]any {
 		"operation_result":             OperationResult{Operation: "enable-tun", ConnectionStatus: proxyStatus, Error: &Warning{Key: "enable-tun-failed", Content: "test failure"}},
 		"application_state":            applicationState,
 		"profile_updated":              ProfileUpdated{Profile: profile},
-		"subscription_updated":         SubscriptionUpdated{GroupId: 3, Group: group, Profiles: []Profile{profile}, RoutingProfiles: []RoutingProfileInfo{routingProfile}, Auto: true},
+		"subscription_updated":         SubscriptionUpdated{GroupId: 3, Group: group, Profiles: []Profile{profile}, RoutingProfiles: []RoutingProfileInfo{routingProfile}, Auto: true, Unchanged: true},
 		"routing_updated":              RoutingUpdated{GroupId: 3, Config: routingConfig, Source: "happ", Custom: &routingConfig},
 		"status_changed":               proxyStatus,
 		"connect_request":              ConnectData{Profile: ProfileID{Id: 7, GroupId: 3}},
