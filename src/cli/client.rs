@@ -167,10 +167,39 @@ impl Session {
         id: &str,
         reply: Reply<'_>,
     ) -> Result<T, CliError> {
+        self.wait_impl(id, reply, None).await
+    }
+
+    pub async fn wait_with_progress<T: DeserializeOwned>(
+        &mut self,
+        id: &str,
+        reply: Reply<'_>,
+        on_progress: &mut dyn FnMut(&SubscriptionProgress),
+    ) -> Result<T, CliError> {
+        self.wait_impl(id, reply, Some(on_progress)).await
+    }
+
+    async fn wait_impl<T: DeserializeOwned>(
+        &mut self,
+        id: &str,
+        reply: Reply<'_>,
+        mut on_progress: Option<&mut dyn FnMut(&SubscriptionProgress)>,
+    ) -> Result<T, CliError> {
         loop {
             let msg = tokio::time::timeout(self.timeout, self.read.recv())
                 .await
                 .map_err(|_| CliError::Timeout(format!("waiting for reply to '{id}'")))??;
+
+            if msg.msg == "subscription-progress" {
+                if msg.id.as_deref() == Some(id)
+                    && let Some(callback) = on_progress.as_mut()
+                    && let Ok(progress) =
+                        serde_json::from_value::<SubscriptionProgress>(msg.data.clone())
+                {
+                    callback(&progress);
+                }
+                continue;
+            }
 
             if msg.msg == "warn" {
                 if msg.id.as_deref() == Some(id)

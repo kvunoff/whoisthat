@@ -57,6 +57,7 @@ fn resolve_profiles_tree(key: &KeyEvent) -> AppAction {
         return match key.code {
             KeyCode::Char('d') => AppAction::PageDown,
             KeyCode::Char('u') => AppAction::PageUp,
+            KeyCode::Char('x') => AppAction::CancelSubscription,
             _ => AppAction::None,
         };
     }
@@ -110,6 +111,7 @@ fn resolve_profiles_details(key: &KeyEvent) -> AppAction {
         return match key.code {
             KeyCode::Char('d') => AppAction::PageDown,
             KeyCode::Char('u') => AppAction::PageUp,
+            KeyCode::Char('x') => AppAction::CancelSubscription,
             _ => AppAction::None,
         };
     }

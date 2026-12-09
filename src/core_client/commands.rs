@@ -283,7 +283,21 @@ impl CoreClient {
         self.writer
             .lock()
             .await
-            .send("update-subscription", &UpdateSubscriptionData { group_id })
+            .send(
+                "update-subscription",
+                &UpdateSubscriptionData {
+                    group_id,
+                    progress: true,
+                },
+            )
+            .await
+    }
+
+    pub async fn cancel_subscription(&self, group_id: i32) -> std::io::Result<()> {
+        self.writer
+            .lock()
+            .await
+            .send("cancel-subscription", &CancelSubscriptionData { group_id })
             .await
     }
 

@@ -86,6 +86,13 @@ pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient
             }
             false
         }
+        AppAction::CancelSubscription => {
+            if let Some(g) = app.current_group() {
+                let _ = client.cancel_subscription(g.group.id).await;
+                app.msg("Cancelling subscription import...");
+            }
+            false
+        }
         AppAction::EditItem => {
             if app.on_group() {
                 if let Some(g) = app.current_group() {

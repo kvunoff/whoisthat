@@ -302,7 +302,10 @@ pub async fn refresh(
         let id = session
             .send(
                 "update-subscription",
-                &UpdateSubscriptionData { group_id: group.id },
+                &UpdateSubscriptionData {
+                    group_id: group.id,
+                    progress: true,
+                },
             )
             .await?;
         if no_wait {
@@ -313,17 +316,42 @@ pub async fn refresh(
             continue;
         }
         session.set_timeout(g.timeout.unwrap_or(60));
+        let mut last_phase = String::new();
         let updated: SubscriptionUpdated = session
-            .wait(
+            .wait_with_progress(
                 &id,
                 Reply::Id {
                     expect: &["subscription-updated"],
                     fatal_warns: &["update-subscription-failed", "command-ignored"],
                 },
+                &mut |p| {
+                    if g.quiet {
+                        return;
+                    }
+                    if p.phase != last_phase {
+                        eprintln!("{}…", p.phase);
+                        last_phase = p.phase.clone();
+                    }
+                    eprintln!(
+                        "  {} profiles, {} bytes read{}",
+                        p.profiles,
+                        p.bytes_read,
+                        if p.skipped > 0 {
+                            format!(", {} skipped", p.skipped)
+                        } else {
+                            String::new()
+                        }
+                    );
+                },
             )
             .await?;
         out.ok(
-            if updated.unchanged {
+            if updated.cancelled {
+                format!(
+                    "Subscription '{}' (#{}) refresh cancelled.",
+                    group.name, group.id
+                )
+            } else if updated.unchanged {
                 format!(
                     "Subscription '{}' (#{}) is not modified.",
                     group.name, group.id
@@ -336,9 +364,30 @@ pub async fn refresh(
                     updated.profiles.len()
                 )
             },
-            json!({"group_id": updated.group_id, "profiles": updated.profiles.len(), "unchanged": updated.unchanged}),
+            json!({"group_id": updated.group_id, "profiles": updated.profiles.len(), "unchanged": updated.unchanged, "cancelled": updated.cancelled}),
         );
     }
+    Ok(())
+}
+
+pub async fn cancel(g: &GlobalArgs, selector: &str) -> Result<(), CliError> {
+    let out = Out::new(g);
+    let mut session = Session::open_or_spawn(g).await?;
+    let state = session.state().await?;
+    let group = resolve::find_group(&state.groups, selector)?;
+    session
+        .send(
+            "cancel-subscription",
+            &CancelSubscriptionData { group_id: group.id },
+        )
+        .await?;
+    out.ok(
+        format!(
+            "Cancellation requested for '{}' (#{}).",
+            group.name, group.id
+        ),
+        json!({"group_id": group.id, "cancelling": true}),
+    );
     Ok(())
 }
 
