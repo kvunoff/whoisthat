@@ -77,6 +77,10 @@ func openSubscriptionURL(ctx context.Context, group structs.Group, rawURL string
 	if isJSON {
 		return &subscriptionSource{Resp: resp, URL: rawURL, JSON: true, Array: isArray, body: body, reader: reader}, nil
 	}
+	if resp.ContentLength > maxSubBytes {
+		_ = body.Close()
+		return nil, fmt.Errorf("subscription body exceeds %d MiB", maxSubBytes>>20)
+	}
 
 	whole, err := readLimitedBody(reader, maxSubBytes)
 	_ = body.Close()
