@@ -125,6 +125,7 @@ whoisthat sub add 'https://provider/sub/token' "Provider"   # legacy positional 
 whoisthat sub refresh 12
 whoisthat sub refresh --all
 whoisthat sub refresh 12 --no-wait
+whoisthat sub cancel 12               # stop an active import, keep the old list
 whoisthat sub rename 12 "New name"
 whoisthat sub rename 12               # reset to the provider name
 whoisthat sub url 12
@@ -138,7 +139,7 @@ whoisthat sub interval 12 none         # clear the override, use the provider va
 ```
 
 Subscription URLs are masked in output (`https://provider/…`); `--reveal` prints the token.
-`sub add`/`sub refresh` wait for `subscription-updated` unless `--no-wait` is given.
+`sub add`/`sub refresh` wait for `subscription-updated` unless `--no-wait` is given. `sub refresh` asks the core for `subscription-progress` frames and prints phase, byte and profile counters; `sub cancel` stops the active import and the waiting refresh returns with the previous profile list.
 `sub list` includes an `AUTO` column (`on 6h`, `on —`, `off`); `sub show --json` exposes
 `auto_update`, `update_interval`, `update_interval_override` and `update_interval_provider`.
 `sub auto`/`sub interval` go through `update-group` and preserve the current name and URL.

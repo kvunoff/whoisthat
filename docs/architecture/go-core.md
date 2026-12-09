@@ -77,7 +77,8 @@ connection changes so two clients cannot race the Xray/TUN transition.
 - `db` owns the encrypted files, group/profile/routing persistence, snapshots
   and the degraded read-only state. Subscription refreshes and large manual
   imports stage the whole group and swap it in with one `syncfs` and an atomic
-  directory exchange; single profile edits stay per-file.
+  directory exchange; JSON subscriptions stream one config at a time under a
+  per-group writer lock, and single profile edits stay per-file.
 - `ProxyManager` resolves routing, builds Xray JSON in memory, preflights it,
   starts/stops Xray and publishes stats. Global anti-DPI settings are compiled
   into `streamSettings.finalmask` for URI and managed JSON profiles; provider

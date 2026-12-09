@@ -38,6 +38,7 @@ without an id.
 | :--- | :--- | :---: |
 | Direct command replies | `application-state`, `profile-details`, `group-added`, `group-updated`, `profiles-added`, `subscription-updated`, `routing-updated`, `kill-switch-updated`, `split-tunnel-updated`, `tun-name-updated`, `hwid-updated`, `test-config-updated`, `anti-dpi-updated`, `network-settings-updated`, `is-root-answer` | yes |
 | Request-scoped warnings | `warn` with keys such as `connect-failed`, `update-subscription-failed`, `test-group-failed`, `set-anti-dpi-failed`, `set-network-settings-failed` | yes |
+| Opt-in progress | `subscription-progress` (only after `update-subscription` with `progress: true`) | yes |
 | Background/broadcast events | `status-changed`, `tun-status-changed`, `traffic-sample`, `test-progress` (after the first frame), `profile-updated` (test results), `xray-progress`, `warn died` | no |
 | Commands without a reply | `die`, `cancel-tests`, `set-log-level` | — |
 
@@ -116,7 +117,8 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | `update-group` | `{"id": int, "name": "string", "subscription_url": "string", "auto_update": bool?, "update_interval": int?}` | `group-updated` |
 | `add-group` | `{"name": "string", "subscription_url": "string"}` | `group-added` |
 | `delete-group` | `{"id": int}` | `group-deleted` |
-| `update-subscription` | `{"group_id": int}` | `subscription-updated` |
+| `update-subscription` | `{"group_id": int, "progress": bool?}` | `subscription-updated` (+ optional `subscription-progress` when `progress: true`) |
+| `cancel-subscription` | `{"group_id": int}` | The active import ends with `subscription-updated` `{"cancelled": true}`; no active import emits `warn` with key `cancel-subscription-failed` |
 | `set-tun-name` | `{"tun_name": "string"}` | `tun-name-updated` |
 | `set-hwid` | `{"enabled": bool, "user_agent": "string", "reset": bool}` | `hwid-updated` |
 | `get-routing` | `{"group_id": int}` (`0` = Global) | `routing-updated` |
@@ -156,7 +158,8 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | `group-added` | `{"id": int, "name": "string", "subscription_url": "string"}` | Fired when a new group is created. |
 | `group-deleted` | `{"id": int}` | Fired when a group is deleted. |
 | `group-updated` | Full `Group` structure (no embedded profiles or routing profiles) | Fired when a group's name, URL, routing mode or active routing profile changes. |
-| `subscription-updated` | `{"group_id": int, "group": { ... }, "profiles": [ ... ], "routing_profiles": [ ... ], "auto": bool?}` | Fired when a subscription finishes downloading and parsing, or when Happ routing profiles/geo assets change. `auto: true` marks a background refresh; the TUI applies the data without showing the manual `u` toast. |
+| `subscription-updated` | `{"group_id": int, "group": { ... }, "profiles": [ ... ], "routing_profiles": [ ... ], "auto": bool?, "unchanged": bool?, "cancelled": bool?}` | Fired when a subscription finishes downloading and parsing, or when Happ routing profiles/geo assets change. `auto: true` marks a background refresh; `unchanged: true` is a 304; `cancelled: true` is a user cancellation and carries the previous profile list. |
+| `subscription-progress` | `{"group_id": int, "bytes_read": int, "total_bytes": int?, "profiles": int, "skipped": int?, "phase": "connecting" \| "downloading" \| "parsing" \| "writing" \| "committing"}` | Sent only when the matching `update-subscription` request has `"progress": true`; it echoes the request id. |
 | `tun-status-changed` | `{"is_enabled": bool}` | Fired when TUN mode is toggled. |
 | `tun-name-updated` | `{"tun_name": "string"}` | Fired when the TUN interface name changes. |
 | `is-root-answer` | `{"IsRoot": bool}` | Result of `CanTun()`: whether the daemon can create a TUN device (root **or** `CAP_NET_ADMIN`), not literally euid 0. |
