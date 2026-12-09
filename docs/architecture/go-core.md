@@ -34,7 +34,10 @@ IPC server. The Rust client only sends commands and renders events.
 10. If no core is live, run `tunmode.ReconcileOrphanedRules()` and re-arm the
     kill-switch when `kill-switch-enabled` is set.
 11. Ensure geo assets (`geoip.dat`, `geosite.dat`).
-12. Initialize the encrypted database and load the master key.
+12. Initialize the encrypted database and load the master key. Before the
+    daily snapshot, recover a group left in fallback staging, remove
+    `.new-*`/`.del-*`/`.geo-staging-*` leftovers, and only then run the legacy
+    encryption migration.
 13. Initialize `ProxyManager`, its pre-start kill-switch handler, and the
     persisted test config.
 14. Initialize `TunModeManager`.
@@ -72,7 +75,9 @@ connection changes so two clients cannot race the Xray/TUN transition.
 ## State and subsystems
 
 - `db` owns the encrypted files, group/profile/routing persistence, snapshots
-  and the degraded read-only state.
+  and the degraded read-only state. Subscription refreshes and large manual
+  imports stage the whole group and swap it in with one `syncfs` and an atomic
+  directory exchange; single profile edits stay per-file.
 - `ProxyManager` resolves routing, builds Xray JSON in memory, preflights it,
   starts/stops Xray and publishes stats. Global anti-DPI settings are compiled
   into `streamSettings.finalmask` for URI and managed JSON profiles; provider
@@ -149,6 +154,7 @@ it if the intent is still enabled).
 | IPC server and dispatch | `core/core/lib/TCPServer/` |
 | Command handlers | `core/core/commands/` |
 | Database | `core/core/db/` |
+| Group staging and bulk add | `core/core/db/{staging,bulk}.go` |
 | Proxy, routing, tester | `core/core/lib/proxy/mainproxy/` |
 | Traffic accounting | `core/core/lib/traffic/`, `core/core/lib/proxy/tun/counters.go` |
 | TUN and kernel networking | `core/core/lib/proxy/tun/` |
