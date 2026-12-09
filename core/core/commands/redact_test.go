@@ -16,3 +16,11 @@ func TestRedactSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactSubscriptionURLHidesPath(t *testing.T) {
+	in := "https://example.com/sub/secret-token?x=1"
+	want := "https://example.com/...?…"
+	if got := redactSubscriptionURL(in); got != want {
+		t.Fatalf("redactSubscriptionURL(%q) = %q, want %q", in, got, want)
+	}
+}

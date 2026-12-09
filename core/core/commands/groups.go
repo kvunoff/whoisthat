@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +38,19 @@ var (
 func redactSecret(s string) string {
 	s = userinfoRe.ReplaceAllString(s, "://…@")
 	return queryRe.ReplaceAllString(s, "?…")
+}
+
+// redactSubscriptionURL also hides the path, where providers often put the
+// subscription token.
+func redactSubscriptionURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return redactSecret(s)
+	}
+	if u.Path != "" && u.Path != "/" {
+		u.Path = "/..."
+	}
+	return redactSecret(u.String())
 }
 
 // UpdateSubscription is the manual/foreground refresh path. It blocks on the
@@ -84,27 +98,35 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 		return false
 	}
 
-	subscription_content, resp, isJSON, err := fetchSubscription(group)
+	fetched, err := fetchSubscription(group)
 	if err != nil {
-		logger.Warnf("update-subscription: failed to GET %s: %s", redactSecret(group.SubscriptionUrl), redactSecret(err.Error()))
-		cmd.warn("update-subscription-failed", "Failed to get subscription")
+		logger.Warnf("update-subscription: failed to GET %s: %s", redactSubscriptionURL(group.SubscriptionUrl), err)
+		cmd.warn("update-subscription-failed", err.Error())
 		return false
 	}
+	subscription_content := fetched.Body
+	resp := fetched.Resp
 
 	// Extract Happ routing links from response headers and body. A JSON
 	// subscription still uses its routing header for custom geo assets.
 	happLinks := happ.ExtractLinksFromResponse(resp)
 	happLinks = append(happLinks, happ.ExtractLinks([]byte(subscription_content))...)
 
-	db_profiles := lib.GetDBAddProfileDatasFromStr(subscription_content, data.GroupId)
-	format := "uri"
-	if isJSON {
-		format = "json"
+	var db_profiles []structs.DBAddProfileData
+	if fetched.JSONProfiles != nil {
+		db_profiles = lib.ConfigProfilesToDBData(fetched.JSONProfiles, data.GroupId)
+	} else {
+		db_profiles = lib.GetDBAddProfileDatasFromStr(subscription_content, data.GroupId)
 	}
-	for _, profile := range db_profiles {
-		if profile.Managed {
-			format = "json"
-			break
+	format := "uri"
+	if fetched.JSONProfiles != nil {
+		format = "json"
+	} else {
+		for _, profile := range db_profiles {
+			if profile.Managed {
+				format = "json"
+				break
+			}
 		}
 	}
 
@@ -252,31 +274,83 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 }
 
 // maxSubBytes caps how much we'll read from a subscription endpoint. A
-// legit subscription is a few hundred KB of base64 URIs; 16 MB is way
-// beyond any reasonable subscription and protects the core from OOM via
-// a hostile/misconfigured server.
-const maxSubBytes = 16 * 1024 * 1024
+// legit subscription is a few hundred KB of base64 URIs; 64 MiB leaves room
+// for large share-link lists and protects the core from OOM via a hostile or
+// misconfigured server.
+const (
+	maxSubBytes      = 64 * 1024 * 1024
+	subHeaderTimeout = 30 * time.Second
+	subIdleTimeout   = 60 * time.Second
+	subTotalTimeout  = 10 * time.Minute
+)
 
-// subClient is a dedicated HTTP client with a sane timeout so a hung or
-// slow subscription server can't leak a goroutine forever.
-var subClient = &http.Client{Timeout: 30 * time.Second, Transport: netmark.Transport()}
+func newSubClient() *http.Client {
+	transport := netmark.Transport()
+	transport.ResponseHeaderTimeout = subHeaderTimeout
+	return &http.Client{Transport: transport}
+}
+
+// subClient has no total Client.Timeout: a 64 MiB body on a slow link is
+// legitimate. Headers are bounded by ResponseHeaderTimeout, the body by an
+// idle watchdog and a generous overall deadline.
+var subClient = newSubClient()
+
+// fetchedSubscription carries a body that was already classified once, so a
+// JSON subscription is not parsed twice (sniff + import).
+type fetchedSubscription struct {
+	Body         string
+	Resp         *http.Response
+	JSONProfiles []xrayjson.Profile
+}
+
+type idleTimeoutReader struct {
+	body    io.ReadCloser
+	timeout time.Duration
+	timer   *time.Timer
+}
+
+func newIdleTimeoutReader(body io.ReadCloser, timeout time.Duration) *idleTimeoutReader {
+	r := &idleTimeoutReader{body: body, timeout: timeout}
+	r.timer = time.AfterFunc(timeout, func() { _ = body.Close() })
+	return r
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	if n > 0 {
+		r.timer.Reset(r.timeout)
+	}
+	return n, err
+}
+
+func (r *idleTimeoutReader) Close() error {
+	r.timer.Stop()
+	return r.body.Close()
+}
 
 // fetchSubscription prefers the provider's JSON form (<url>/json) so each
 // server keeps its own provider-owned routing. When that endpoint is missing or
-// does not return Xray configurations, the regular share-link list is used.
-func fetchSubscription(group structs.Group) (string, *http.Response, bool, error) {
+// does not return usable Xray configurations, the regular share-link list is
+// used.
+func fetchSubscription(group structs.Group) (fetchedSubscription, error) {
 	if jsonURL, ok := subscriptionJSONURL(group.SubscriptionUrl); ok {
-		if body, resp, err := fetchSubscriptionURL(jsonURL); err == nil && xrayjson.IsConfigBody([]byte(body)) {
-			logger.Debugf("update-subscription: using JSON format %s", redactSecret(jsonURL))
-			return body, resp, true, nil
+		if body, resp, err := fetchSubscriptionURL(jsonURL); err == nil {
+			if profiles, parseErr := xrayjson.Parse([]byte(body)); parseErr == nil && len(profiles) > 0 {
+				logger.Debugf("update-subscription: using JSON format %s", redactSubscriptionURL(jsonURL))
+				return fetchedSubscription{Body: body, Resp: resp, JSONProfiles: profiles}, nil
+			}
 		}
 	}
 
 	body, resp, err := fetchSubscriptionURL(group.SubscriptionUrl)
 	if err != nil {
-		return "", nil, false, err
+		return fetchedSubscription{}, err
 	}
-	return body, resp, xrayjson.IsConfigBody([]byte(body)), nil
+	var profiles []xrayjson.Profile
+	if parsed, parseErr := xrayjson.Parse([]byte(body)); parseErr == nil && len(parsed) > 0 {
+		profiles = parsed
+	}
+	return fetchedSubscription{Body: body, Resp: resp, JSONProfiles: profiles}, nil
 }
 
 // subscriptionJSONURL appends /json to a subscription URL unless it already
@@ -293,6 +367,14 @@ func subscriptionJSONURL(raw string) (string, bool) {
 	return u.String(), true
 }
 
+func sanitizeTransportError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err
+	}
+	return err
+}
+
 func fetchSubscriptionURL(subscriptionURL string) (string, *http.Response, error) {
 	// Reject non-http(s) schemes to avoid protocol-smuggling surprises
 	// (e.g. file:// reads from local disk).
@@ -301,9 +383,12 @@ func fetchSubscriptionURL(subscriptionURL string) (string, *http.Response, error
 		return "", nil, fmt.Errorf("invalid subscription URL scheme")
 	}
 
-	req, err := http.NewRequest("GET", subscriptionURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), subTotalTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "GET", subscriptionURL, nil)
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("invalid subscription URL")
 	}
 
 	cfg := appconfig.GetConfig()
@@ -317,22 +402,39 @@ func fetchSubscriptionURL(subscriptionURL string) (string, *http.Response, error
 
 	resp, err := subClient.Do(req)
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("subscription request failed: %w", sanitizeTransportError(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
 		return "", nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxSubBytes {
+		return "", nil, fmt.Errorf("subscription body exceeds %d MiB", maxSubBytes>>20)
+	}
 
-	// LimitReader caps the body so a hostile server can't OOM the core
-	// with a multi-GB response.
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxSubBytes))
+	body := newIdleTimeoutReader(resp.Body, subIdleTimeout)
+	defer body.Close()
+
+	// Read one extra byte so "exactly the limit" is accepted and "over the
+	// limit" is a visible error instead of a silently truncated profile list.
+	bodyBytes, err := readLimitedBody(body, maxSubBytes)
 	if err != nil {
 		return "", nil, err
 	}
 
 	return string(bodyBytes), resp, nil
+}
+
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read subscription body: %w", err)
+	}
+	if int64(len(bodyBytes)) > limit {
+		return nil, fmt.Errorf("subscription body exceeds %d MiB", limit>>20)
+	}
+	return bodyBytes, nil
 }
 
 const (
