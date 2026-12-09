@@ -2,7 +2,61 @@
  * Graphite (Black-Gray-White) Custom Theme for WhoisThat Docs
  */
 
+/* Instrument Serif: display face for headings and hero copy (SIL OFL 1.1). */
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/instrument-serif-italic-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/instrument-serif-italic.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/instrument-serif-regular-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/instrument-serif-regular.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Agave Nerd Font Mono: code blocks. The subset keeps the base glyphs and
+ * drops the thousands of Nerd Font icons, which code blocks never use. */
+@font-face {
+  font-family: 'Agave Nerd Font Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/agave-nerd-mono-regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Agave Nerd Font Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/agave-nerd-mono-bold.woff2') format('woff2');
+}
+
 :root {
+  --wit-font-display: 'Instrument Serif', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+  --wit-font-code: 'Agave Nerd Font Mono', ui-monospace, 'Menlo', 'Monaco', 'Consolas', monospace;
+
   /* Light theme: Crisp monochrome & platinum */
   --vp-c-brand-1: #18181b;
   --vp-c-brand-2: #27272a;
@@ -107,6 +161,30 @@
   /* Navigation & Sidebar */
   --vp-nav-bg-color: rgba(15, 15, 17, 0.85);
   --vp-sidebar-bg-color: #0f0f11;
+}
+
+/* Display serif: page headings, hero copy, card/callout titles and table heads.
+ * Instrument Serif ships only weight 400, so do not let the browser fake bold. */
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3,
+.vp-doc h4,
+.vp-doc h5,
+.vp-doc h6,
+.vp-doc th,
+.VPNavBarTitle .title,
+.VPHero .name,
+.VPHero .text,
+.VPFeature .title,
+.custom-block-title {
+  font-family: var(--wit-font-display);
+  font-weight: 400;
+}
+
+/* Agave only inside fenced code blocks; inline code keeps the default mono. */
+.vp-doc pre,
+.vp-doc pre code {
+  font-family: var(--wit-font-code);
 }
 
 /* Feature cards graphite styling */
