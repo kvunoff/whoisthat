@@ -9,12 +9,16 @@ import (
 type SubscriptionFields struct {
 	ProviderInterval *int64
 	LastUpdated      *int64
+	LastChecked      *int64
 	Title            *string
 	Upload           *int64
 	Download         *int64
 	Total            *int64
 	Expires          *int64
 	Format           *string
+	ETag             *string
+	LastModified     *string
+	ValidatorURL     *string
 }
 
 func (db *DB) MergeSubscriptionFields(group_id int, f SubscriptionFields) (structs.Group, error) {
@@ -31,6 +35,9 @@ func (db *DB) MergeSubscriptionFields(group_id int, f SubscriptionFields) (struc
 	if f.LastUpdated != nil {
 		group.SubLastUpdated = *f.LastUpdated
 	}
+	if f.LastChecked != nil {
+		group.SubLastChecked = *f.LastChecked
+	}
 	if f.Upload != nil {
 		group.SubUpload = *f.Upload
 	}
@@ -45,6 +52,15 @@ func (db *DB) MergeSubscriptionFields(group_id int, f SubscriptionFields) (struc
 	}
 	if f.Format != nil {
 		group.SubscriptionFormat = *f.Format
+	}
+	if f.ETag != nil {
+		group.SubETag = *f.ETag
+	}
+	if f.LastModified != nil {
+		group.SubLastModified = *f.LastModified
+	}
+	if f.ValidatorURL != nil {
+		group.SubValidatorURL = *f.ValidatorURL
 	}
 	if f.Title != nil {
 		title := strings.TrimSpace(*f.Title)

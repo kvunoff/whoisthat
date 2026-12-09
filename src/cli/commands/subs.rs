@@ -182,14 +182,23 @@ pub async fn add(
         )
         .await
     {
-        Ok(updated) => out.ok(
-            format!(
-                "Subscription '{}' added ({} profiles imported).",
-                updated.group.name,
-                updated.profiles.len()
-            ),
-            json!({"group_id": updated.group_id, "profiles": updated.profiles.len()}),
-        ),
+        Ok(updated) => {
+            if updated.unchanged {
+                out.ok(
+                    format!("Subscription '{}' is not modified.", updated.group.name),
+                    json!({"group_id": updated.group_id, "unchanged": true}),
+                );
+            } else {
+                out.ok(
+                    format!(
+                        "Subscription '{}' added ({} profiles imported).",
+                        updated.group.name,
+                        updated.profiles.len()
+                    ),
+                    json!({"group_id": updated.group_id, "profiles": updated.profiles.len()}),
+                );
+            }
+        }
         Err(CliError::Core(msg)) => {
             out.ok(
                 format!(
@@ -314,13 +323,20 @@ pub async fn refresh(
             )
             .await?;
         out.ok(
-            format!(
-                "Refreshed '{}' (#{}): {} profiles.",
-                group.name,
-                group.id,
-                updated.profiles.len()
-            ),
-            json!({"group_id": updated.group_id, "profiles": updated.profiles.len()}),
+            if updated.unchanged {
+                format!(
+                    "Subscription '{}' (#{}) is not modified.",
+                    group.name, group.id
+                )
+            } else {
+                format!(
+                    "Refreshed '{}' (#{}): {} profiles.",
+                    group.name,
+                    group.id,
+                    updated.profiles.len()
+                )
+            },
+            json!({"group_id": updated.group_id, "profiles": updated.profiles.len(), "unchanged": updated.unchanged}),
         );
     }
     Ok(())

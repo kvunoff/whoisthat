@@ -104,6 +104,9 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 		cmd.warn("update-subscription-failed", err.Error())
 		return false
 	}
+	if fetched.NotModified {
+		return cmd.applyNotModified(data, group, fetched.Resp, background)
+	}
 	subscription_content := fetched.Body
 	resp := fetched.Resp
 
@@ -166,10 +169,13 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 		return false
 	}
 
-	// The timestamp means "last successful profile merge", so it moves only
-	// after the profiles are durable.
+	// The timestamps mean "last successful profile merge" and "last successful
+	// check"; both move only after the profiles are durable. The validators
+	// are stored with the URL that produced them.
 	now := time.Now().Unix()
-	group, err = cmd.DB.MergeSubscriptionFields(data.GroupId, db.SubscriptionFields{LastUpdated: &now})
+	fields = db.SubscriptionFields{LastUpdated: &now, LastChecked: &now}
+	applyValidatorFields(&fields, fetched.Resp, fetched.URL)
+	group, err = cmd.DB.MergeSubscriptionFields(data.GroupId, fields)
 	if err != nil {
 		logger.Warn("update-subscription: failed to save last-updated timestamp:", err)
 		cmd.warn("update-subscription-failed", "Failed to save subscription metadata")
@@ -273,6 +279,99 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 	return true
 }
 
+// applyNotModified finishes a conditional-GET refresh: metadata headers are
+// merged, the profile list stays as it is, and the request ends with the usual
+// subscription-updated frame so CLI and deeplink callers do not wait for a
+// timeout.
+func (cmd *Cmd) applyNotModified(data structs.UpdateSubscriptionData, group structs.Group, resp *http.Response, background bool) bool {
+	now := time.Now().Unix()
+	fields := subscriptionHeaderFields(resp)
+	fields.LastChecked = &now
+	merged, err := cmd.DB.MergeSubscriptionFields(data.GroupId, fields)
+	if err != nil {
+		logger.Warn("update-subscription: failed to save 304 metadata:", err)
+		cmd.warn("update-subscription-failed", "Failed to save subscription metadata")
+		return false
+	}
+	groupWithProfiles, err := cmd.DB.GetGroupDataAndProfiles(data.GroupId)
+	if err != nil {
+		logger.Warn("update-subscription: failed to read group after 304:", err)
+		cmd.warn("update-subscription-failed", "Failed to read subscription profiles")
+		return false
+	}
+	logger.Debugf("update-subscription: %s not modified", redactSubscriptionURL(group.SubscriptionUrl))
+	cmd.send("subscription-updated", structs.SubscriptionUpdated{
+		GroupId:         data.GroupId,
+		Group:           merged,
+		Profiles:        groupWithProfiles.Profiles,
+		RoutingProfiles: groupWithProfiles.RoutingProfiles,
+		Auto:            background,
+		Unchanged:       true,
+	})
+	return true
+}
+
+func applyValidatorFields(fields *db.SubscriptionFields, resp *http.Response, usedURL string) {
+	etag := ""
+	lastModified := ""
+	if resp != nil {
+		etag = resp.Header.Get("ETag")
+		lastModified = resp.Header.Get("Last-Modified")
+	}
+	fields.ETag = &etag
+	fields.LastModified = &lastModified
+	if (etag != "" || lastModified != "") && usedURL != "" {
+		fields.ValidatorURL = &usedURL
+		return
+	}
+	empty := ""
+	fields.ValidatorURL = &empty
+}
+
+func subscriptionHeaderFields(resp *http.Response) db.SubscriptionFields {
+	fields := subscriptionUserInfoFields(resp)
+	if resp == nil {
+		return fields
+	}
+	if title := decodeProfileTitle(resp.Header.Get("profile-title")); title != "" {
+		fields.Title = &title
+	}
+	if raw := strings.TrimSpace(resp.Header.Get("profile-update-interval")); raw != "" {
+		if seconds, action := parseUpdateIntervalValue(raw); action != updateIntervalKeep {
+			fields.ProviderInterval = &seconds
+		}
+	}
+	return fields
+}
+
+func subscriptionUserInfoFields(resp *http.Response) db.SubscriptionFields {
+	fields := db.SubscriptionFields{}
+	if resp == nil {
+		return fields
+	}
+	for _, part := range strings.Split(resp.Header.Get("subscription-userinfo"), ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		val, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(kv[0]) {
+		case "upload":
+			fields.Upload = &val
+		case "download":
+			fields.Download = &val
+		case "total":
+			fields.Total = &val
+		case "expire":
+			fields.Expires = &val
+		}
+	}
+	return fields
+}
+
 // maxSubBytes caps how much we'll read from a subscription endpoint. A
 // legit subscription is a few hundred KB of base64 URIs; 64 MiB leaves room
 // for large share-link lists and protects the core from OOM via a hostile or
@@ -296,12 +395,17 @@ func newSubClient() *http.Client {
 var subClient = newSubClient()
 
 // fetchedSubscription carries a body that was already classified once, so a
-// JSON subscription is not parsed twice (sniff + import).
+// JSON subscription is not parsed twice (sniff + import). NotModified is a 304
+// response: the group exists, but the provider body is unchanged.
 type fetchedSubscription struct {
 	Body         string
 	Resp         *http.Response
+	URL          string
 	JSONProfiles []xrayjson.Profile
+	NotModified  bool
 }
+
+var errNotModified = errors.New("subscription not modified")
 
 type idleTimeoutReader struct {
 	body    io.ReadCloser
@@ -333,24 +437,40 @@ func (r *idleTimeoutReader) Close() error {
 // does not return usable Xray configurations, the regular share-link list is
 // used.
 func fetchSubscription(group structs.Group) (fetchedSubscription, error) {
+	fetchOne := func(rawURL string) (fetchedSubscription, error) {
+		etag := ""
+		lastModified := ""
+		if group.SubValidatorURL != "" && rawURL == group.SubValidatorURL {
+			etag = group.SubETag
+			lastModified = group.SubLastModified
+		}
+		body, resp, err := fetchSubscriptionURL(rawURL, etag, lastModified)
+		if errors.Is(err, errNotModified) {
+			return fetchedSubscription{Resp: resp, URL: rawURL, NotModified: true}, nil
+		}
+		if err != nil {
+			return fetchedSubscription{}, err
+		}
+		var profiles []xrayjson.Profile
+		if parsed, parseErr := xrayjson.Parse([]byte(body)); parseErr == nil && len(parsed) > 0 {
+			profiles = parsed
+		}
+		return fetchedSubscription{Body: body, Resp: resp, URL: rawURL, JSONProfiles: profiles}, nil
+	}
+
 	if jsonURL, ok := subscriptionJSONURL(group.SubscriptionUrl); ok {
-		if body, resp, err := fetchSubscriptionURL(jsonURL); err == nil {
-			if profiles, parseErr := xrayjson.Parse([]byte(body)); parseErr == nil && len(profiles) > 0 {
-				logger.Debugf("update-subscription: using JSON format %s", redactSubscriptionURL(jsonURL))
-				return fetchedSubscription{Body: body, Resp: resp, JSONProfiles: profiles}, nil
+		fetched, err := fetchOne(jsonURL)
+		if err == nil {
+			if fetched.NotModified || len(fetched.JSONProfiles) > 0 {
+				if !fetched.NotModified {
+					logger.Debugf("update-subscription: using JSON format %s", redactSubscriptionURL(jsonURL))
+				}
+				return fetched, nil
 			}
 		}
 	}
 
-	body, resp, err := fetchSubscriptionURL(group.SubscriptionUrl)
-	if err != nil {
-		return fetchedSubscription{}, err
-	}
-	var profiles []xrayjson.Profile
-	if parsed, parseErr := xrayjson.Parse([]byte(body)); parseErr == nil && len(parsed) > 0 {
-		profiles = parsed
-	}
-	return fetchedSubscription{Body: body, Resp: resp, JSONProfiles: profiles}, nil
+	return fetchOne(group.SubscriptionUrl)
 }
 
 // subscriptionJSONURL appends /json to a subscription URL unless it already
@@ -375,7 +495,7 @@ func sanitizeTransportError(err error) error {
 	return err
 }
 
-func fetchSubscriptionURL(subscriptionURL string) (string, *http.Response, error) {
+func fetchSubscriptionURL(subscriptionURL, etag, lastModified string) (string, *http.Response, error) {
 	// Reject non-http(s) schemes to avoid protocol-smuggling surprises
 	// (e.g. file:// reads from local disk).
 	if !strings.HasPrefix(subscriptionURL, "http://") &&
@@ -389,6 +509,12 @@ func fetchSubscriptionURL(subscriptionURL string) (string, *http.Response, error
 	req, err := http.NewRequestWithContext(ctx, "GET", subscriptionURL, nil)
 	if err != nil {
 		return "", nil, fmt.Errorf("invalid subscription URL")
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	if lastModified != "" {
+		req.Header.Set("If-Modified-Since", lastModified)
 	}
 
 	cfg := appconfig.GetConfig()
@@ -406,6 +532,9 @@ func fetchSubscriptionURL(subscriptionURL string) (string, *http.Response, error
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified {
+		return "", resp, errNotModified
+	}
 	if resp.StatusCode != 200 {
 		return "", nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -502,28 +631,11 @@ func subscriptionFieldsFromResponse(resp *http.Response, body, subscriptionURL, 
 	if title := subscriptionTitle(resp, subscriptionURL); title != "" {
 		fields.Title = &title
 	}
-	if resp != nil {
-		for _, part := range strings.Split(resp.Header.Get("subscription-userinfo"), ";") {
-			kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
-			if len(kv) != 2 {
-				continue
-			}
-			val, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
-			if err != nil {
-				continue
-			}
-			switch strings.TrimSpace(kv[0]) {
-			case "upload":
-				fields.Upload = &val
-			case "download":
-				fields.Download = &val
-			case "total":
-				fields.Total = &val
-			case "expire":
-				fields.Expires = &val
-			}
-		}
-	}
+	userinfo := subscriptionUserInfoFields(resp)
+	fields.Upload = userinfo.Upload
+	fields.Download = userinfo.Download
+	fields.Total = userinfo.Total
+	fields.Expires = userinfo.Expires
 	if seconds, action := parseProfileUpdateInterval(resp, body); action != updateIntervalKeep {
 		fields.ProviderInterval = &seconds
 	}

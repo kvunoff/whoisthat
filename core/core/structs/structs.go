@@ -179,6 +179,9 @@ type SubscriptionUpdated struct {
 	// Auto marks a background refresh so the TUI can update data without
 	// showing the same "Subscription updated" toast as a manual refresh.
 	Auto bool `json:"auto,omitzero"`
+	// Unchanged marks a 304 response: group metadata may have changed, but the
+	// profile list is the previous one.
+	Unchanged bool `json:"unchanged,omitzero"`
 }
 
 type Warning struct {
@@ -305,6 +308,7 @@ type Group struct {
 	Name            string `json:"name"`
 	LastId          int    `json:"last_id"`
 	SubLastUpdated  int64  `json:"sub_last_updated,omitzero"`
+	SubLastChecked  int64  `json:"sub_last_checked,omitzero"`
 	SubExpires      int64  `json:"sub_expires,omitzero"`
 	SubUpload       int64  `json:"sub_upload,omitzero"`
 	SubDownload     int64  `json:"sub_download,omitzero"`
@@ -330,6 +334,11 @@ type Group struct {
 	// SubscriptionFormat is "json" when the provider serves per-server Xray
 	// configurations, "uri" for a normal share-link list.
 	SubscriptionFormat string `json:"subscription_format,omitzero"`
+	// Conditional GET state. ValidatorURL is the endpoint that produced the
+	// validator, so /json and the main URL never share an ETag.
+	SubETag         string `json:"sub_etag,omitzero"`
+	SubLastModified string `json:"sub_last_modified,omitzero"`
+	SubValidatorURL string `json:"sub_validator_url,omitzero"`
 }
 
 type Profile struct {
