@@ -61,6 +61,7 @@ Tab Switcher. For the full CLI surface see the [CLI Reference](/reference/cli).
 | <kbd>K</kbd> / <kbd>Alt+↑</kbd> / <kbd>Shift+↑</kbd> | Profile / Group | **Move Up**: Reorder profile or group upwards (instant & persistent) |
 | <kbd>A</kbd> / <kbd>n</kbd> | Profiles Tab | **Add Group**: Create a new group from a subscription URL (name comes from the provider or URL host) |
 | <kbd>u</kbd> / <kbd>r</kbd> | Group (tree or Details) | **Update Subscription**: Fetch fresh profiles from subscription URL |
+| <kbd>Ctrl+X</kbd> | Profile/Group Tree or Details | **Cancel Import**: Stop an active subscription import and keep the previous profile list. See [Profiles & Subscription Groups](/usage/profiles#large-subscriptions-and-imports). |
 | <kbd>a</kbd> | Profiles Tab | **Import Profile**: imports clipboard text immediately when it contains a URI; otherwise opens the paste popup (`vless://`, `hysteria2://`, `trojan://`, etc.) |
 | <kbd>e</kbd> | Profile / Group (tree or Details) | **Edit / Rename**: Modify group URL/name or rename selected profile |
 | <kbd>x</kbd> | Profile (tree or Details) | **Delete Profile**: Delete selected server profile |
@@ -127,3 +128,10 @@ shown as one list; <kbd>Tab</kbd> does nothing there.
 * **Bottom Status Bar**: Clicking the `TUN`/mode area toggles TUN mode on or off.
 * **Top Bar Right Side**: Opens the Tab Switcher; the far-right help and quit areas open Help or exit.
 * **Tab Switcher / Presets Modals**: Clickable list items. Other form popups are keyboard-only (Tab to move between fields).
+
+## See also
+
+- [Profiles & Subscription Groups](/usage/profiles)
+- [CLI Reference](/reference/cli)
+- [Logs](/usage/logs)
+- [Traffic Monitoring](/usage/traffic)

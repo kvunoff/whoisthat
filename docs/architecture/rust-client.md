@@ -65,7 +65,13 @@ out of `application-state`.
 - `NetworkSettingsUpdated` applies the persisted TUN MTU and DNS servers, or is
   absent when the running core predates the optional `network_settings` block;
 - `Warning` and `Error` become notices;
-- `SubscriptionUpdated` replaces a group and its profiles.
+- `SubscriptionUpdated` replaces a group and its profiles. The core also sends
+  `unchanged` (304) and `cancelled` (user cancel); the current TUI drops both
+  and shows a generic “Subscription updated” notice for manual refreshes, while
+  other clients can distinguish them;
+- `SubscriptionProgress` updates the status line with the phase, profile and
+  byte counters. The TUI does not filter these broadcasts by request id or
+  group, so an import started by another client can appear in its status line.
 
 The state machine lives in `src/ui/app/state/`; rendering is split into
 `render.rs`, `tree.rs`, `details.rs`, and `popups.rs`. Input dispatch lives in
@@ -97,9 +103,16 @@ lose its handler.
 
 The TUI uses `CoreClient` and a broadcast channel. The CLI uses
 `cli/client.rs::Session`, which adds request-id correlation: a request can wait
-for a frame carrying its `id`, while background broadcasts are ignored. The same
-file implements the spawn policy (`open_or_spawn`) and the per-command reply
-timeouts.
+for a frame carrying its `id`, while background broadcasts are ignored.
+`Session::wait_with_progress` additionally filters `subscription-progress`
+frames by request id before printing them. The same file implements the spawn
+policy (`open_or_spawn`) and the per-command reply timeouts. `sub cancel` uses
+`send` rather than `wait`: it requests cancellation and exits without waiting
+for the refresh to unwind.
+
+In the profiles tree and details pane, <kbd>Ctrl+X</kbd> resolves to
+`AppAction::CancelSubscription`; it sends `cancel-subscription` for the current
+group.
 
 If the core protocol version does not match
 `EXPECTED_CORE_PROTOCOL_VERSION`, the TUI does not attach: it stops a mismatched

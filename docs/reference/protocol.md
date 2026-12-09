@@ -38,9 +38,11 @@ without an id.
 | :--- | :--- | :---: |
 | Direct command replies | `application-state`, `profile-details`, `group-added`, `group-updated`, `profiles-added`, `subscription-updated`, `routing-updated`, `kill-switch-updated`, `split-tunnel-updated`, `tun-name-updated`, `hwid-updated`, `test-config-updated`, `anti-dpi-updated`, `network-settings-updated`, `is-root-answer` | yes |
 | Request-scoped warnings | `warn` with keys such as `connect-failed`, `update-subscription-failed`, `test-group-failed`, `set-anti-dpi-failed`, `set-network-settings-failed` | yes |
-| Opt-in progress | `subscription-progress` (only after `update-subscription` with `progress: true`) | yes |
+| Opt-in progress | `subscription-progress` (broadcast to all clients; echoes the request id when the request had one) | yes, if requested with an id |
 | Background/broadcast events | `status-changed`, `tun-status-changed`, `traffic-sample`, `test-progress` (after the first frame), `profile-updated` (test results), `xray-progress`, `warn died` | no |
 | Commands without a reply | `die`, `cancel-tests`, `set-log-level` | — |
+
+`subscription-progress` is broadcast to every connected client; the id only correlates it with the request. The TUI sends `update-subscription` without an id, so its progress frames are id-less.
 
 Some commands emit **two** id-carrying frames. Wait for the terminal one, not the first:
 
@@ -158,8 +160,8 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | `group-added` | `{"id": int, "name": "string", "subscription_url": "string"}` | Fired when a new group is created. |
 | `group-deleted` | `{"id": int}` | Fired when a group is deleted. |
 | `group-updated` | Full `Group` structure (no embedded profiles or routing profiles) | Fired when a group's name, URL, routing mode or active routing profile changes. |
-| `subscription-updated` | `{"group_id": int, "group": { ... }, "profiles": [ ... ], "routing_profiles": [ ... ], "auto": bool?, "unchanged": bool?, "cancelled": bool?}` | Fired when a subscription finishes downloading and parsing, or when Happ routing profiles/geo assets change. `auto: true` marks a background refresh; `unchanged: true` is a 304; `cancelled: true` is a user cancellation and carries the previous profile list. |
-| `subscription-progress` | `{"group_id": int, "bytes_read": int, "total_bytes": int?, "profiles": int, "skipped": int?, "phase": "connecting" \| "downloading" \| "parsing" \| "writing" \| "committing"}` | Sent only when the matching `update-subscription` request has `"progress": true`; it echoes the request id. |
+| `subscription-updated` | `{"group_id": int, "group": { ... }, "profiles": [ ... ], "routing_profiles": [ ... ], "auto": bool?, "unchanged": bool?, "cancelled": bool?}` | Fired when a subscription finishes downloading and parsing, or when Happ routing profiles/geo assets change. `auto: true` marks a background refresh; `unchanged: true` is a 304; `cancelled: true` is a user cancellation and carries the previous profile list. A manual refresh carries the request id; a scheduler refresh is broadcast without an id. |
+| `subscription-progress` | `{"group_id": int, "bytes_read": int, "total_bytes": int?, "profiles": int, "skipped": int?, "phase": "connecting" \| "downloading" \| "parsing" \| "writing" \| "committing"}` | Broadcast to all clients when the matching `update-subscription` request has `"progress": true`. It echoes the request id when the request had one. `total_bytes` is `-1` when `Content-Length` is unknown; zero-valued `total_bytes`/`skipped` are omitted. |
 | `tun-status-changed` | `{"is_enabled": bool}` | Fired when TUN mode is toggled. |
 | `tun-name-updated` | `{"tun_name": "string"}` | Fired when the TUN interface name changes. |
 | `is-root-answer` | `{"IsRoot": bool}` | Result of `CanTun()`: whether the daemon can create a TUN device (root **or** `CAP_NET_ADMIN`), not literally euid 0. |
@@ -176,6 +178,23 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | `anti-dpi-updated` | `{"config": { ...AntiDPIConfig }}` | Fired after `set-anti-dpi`; carries the sanitized global fragment/noise settings. |
 | `network-settings-updated` | `{"config": {"tun_mtu": int, "dns_servers": ["str"]}}` | Fired after `set-network-settings`; carries the persisted TUN MTU and DNS servers. |
 | `xray-progress` | `{"status": "downloading" \| ..., "version": "str", "progress": int, "bytes_downloaded": int?, "total_bytes": int?, "error": "str"?}` | Streamed while the pinned Xray runtime is downloading or failing. |
+
+### Subscription progress and cancellation
+
+`subscription-progress` is emitted on a phase change, after every 1 MiB read,
+and every 100 added profiles. `bytes_read` is cumulative body bytes;
+`total_bytes` is the response `Content-Length` when known (`-1` otherwise);
+`profiles` counts added profiles; `skipped` counts configs rejected by the
+per-config limit or parser. For URI subscriptions the byte/profile counters may
+stay at zero. The core enforces fixed import limits; the values and the
+skip-versus-abort rules are owned by
+[Profiles & Subscription Groups](/usage/profiles#large-subscriptions-and-imports).
+
+`cancel-subscription` has no direct reply. The active import ends with
+`subscription-updated` carrying `cancelled: true` and the previous profile list;
+that frame carries the id of the refresh request, not the cancel request. When
+no import is active, the cancel request receives `warn` with key
+`cancel-subscription-failed`.
 
 ::: warning Removed in protocol 6
 `traffic-stats` was removed without a deprecation window: this is a hard
@@ -263,7 +282,7 @@ accounts bypass traffic from firewall counters.
 
 Subscription metadata (`sub_*`) is automatically populated from the standard `subscription-userinfo` HTTP response header. `sub_update_interval` is the provider's `profile-update-interval` value in seconds; `sub_update_interval_override` is a user-set value in seconds that wins over it; `sub_auto_update_disabled` defaults to `false` (auto-update enabled). `sub_last_updated` is the last successful profile merge; `sub_last_checked` is the last successful HTTP check, including a 304, and the scheduler uses the newer of the two.
 
-`sub_etag`, `sub_last_modified` and `sub_validator_url` are conditional-GET state. The client sends `If-None-Match`/`If-Modified-Since` only to the URL that produced them. A 304 ends as a normal `subscription-updated` with `"unchanged": true`; the profile list is unchanged and the response headers still update `subscription-userinfo`, `profile-title` and `profile-update-interval`.
+`sub_etag`, `sub_last_modified` and `sub_validator_url` are conditional-GET state. The client sends `If-None-Match`/`If-Modified-Since` only to the URL that produced them; changing `subscription_url` clears all three. A 304 ends as a normal `subscription-updated` with `"unchanged": true`; the profile list is unchanged, `sub_last_checked` moves, and the response headers still update `subscription-userinfo`, `profile-title` and `profile-update-interval` when present. The `routing` header is not re-read on a 304, and a missing `profile-update-interval` does not clear the stored interval.
 
 Group naming: `add-group` with an empty `name` uses the subscription group's name, taken from the `profile-title` HTTP response header (base64-prefixed values are decoded) or, when absent, the subscription URL host. Both are stored in `sub_name`. `name` follows `sub_name` while the two are equal, so a manual rename survives later subscription refreshes. `update-group` with an empty `name` resets the group to `sub_name`.
 

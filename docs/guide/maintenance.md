@@ -189,9 +189,23 @@ the daemon instead of attaching to it.
 | `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Encrypted database snapshot | Last three days |
 | `~/.config/whoisthat/db.key` | AES-256-GCM master key | **Not** backed up automatically |
 
-Snapshots are encrypted copies of the database, not plaintext exports. They can
-only be restored with the same `db.key`. A snapshot is skipped when the current
-key cannot open the database, so it cannot silently become a useless copy.
+Snapshots are point-in-time copies of the database, created when the core
+starts, at most once per day; the last three are kept. On filesystems that
+support hardlinks, regular files are hardlinked; otherwise the core falls back
+to copying. Because database writes replace files by rename, later updates do
+not mutate an existing snapshot. Restore copies the snapshot back, so the live
+database and the backup do not share inodes.
+
+For an encrypted database the snapshot files stay encrypted and can only be
+restored with the same `db.key`. A snapshot is skipped when the current key
+cannot open the database, so it cannot silently become a useless copy. A
+database from a pre-encryption release may be snapshotted before the startup
+migration; that snapshot can remain plaintext even after the live database is
+migrated, so treat `backups/` as sensitive in that upgrade case.
+
+If an import is running, restore waits for it to finish. Cancel the import with
+`whoisthat sub cancel <group>` or <kbd>Ctrl+X</kbd> if the repair prompt does not
+complete.
 
 ## The Repair WhoisThat prompt
 

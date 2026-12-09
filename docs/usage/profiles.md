@@ -59,7 +59,7 @@ A manual value always wins over the provider value. If the provider stops sendin
 
 The daemon checks subscriptions every 10 minutes. On startup, after autoconnect, it performs one probe for groups whose interval is not known yet, so missed updates after a long shutdown are picked up automatically. Background refreshes download and store new profiles but do not run latency tests or reconfigure a live DNS/routing/TUN session; the new configuration applies on the next connect or a manual refresh (<kbd>u</kbd>). A failed background refresh keeps the old profiles and retries with exponential backoff (30m → 1h → 2h → 4h → 6h).
 
-When the provider supports `ETag` or `Last-Modified`, the daemon asks conditionally. A `304 Not Modified` response refreshes subscription headers and the last-checked timestamp without touching the profile list.
+When the provider supports `ETag` or `Last-Modified`, the daemon asks conditionally. A `304 Not Modified` response refreshes `subscription-userinfo`, `profile-title` and `profile-update-interval` (when present) plus the last-checked timestamp, but leaves the profile list alone. **Last Updated** tracks the last profile merge, not the last check, so a 304 does not move it. Changing the subscription URL clears the stored validators. For the JSON endpoint's 304 behavior, see [JSON Subscriptions](/networking/json-subscriptions#delivery).
 
 The Details panel dynamically displays:
 * **Used Bandwidth**: Total data consumed (Upload + Download) formatted in human-readable units (e.g., `51.0 MB`).
@@ -91,25 +91,35 @@ with an explicit error; the previous profile list is left untouched, and the
 warning does not include the subscription URL or its token.
 
 JSON subscriptions are streamed one configuration at a time. The import accepts
-up to 2 GiB of decoded body, 50,000 profiles and 4 MiB per profile; an oversized
-single config is skipped with a warning, while exceeding the body or profile
-limit aborts the import. The previous group stays readable until the staged
-directory is swapped in, and the active profile and connection survive a refresh
-when the profile is still present.
+up to 2 GiB of decoded body, 50,000 profiles and 4 MiB per profile. A single
+config larger than 4 MiB is skipped with a warning; a config that cannot be
+parsed is skipped and logged at `debug`. Exceeding the 2 GiB or 50,000-profile
+limit on the final URL aborts the import. If the `/json` endpoint fails, returns
+no usable profiles, or hits a limit, the core retries the main subscription URL
+before giving up. The previous group stays readable until the staged directory
+is swapped in, and the active profile and connection survive a refresh when the
+profile is still present.
 
 Profile imports are staged: the new profile files, Xray configs and group config
 are written to a temporary directory, synced once, and swapped with the live
-group atomically. On a typical btrfs system 50,000 normal URI profiles import in
-seconds; the core uses roughly 124 MiB and the TUI roughly 84 MiB in the 50k
-test. Streaming a fat JSON subscription keeps only one raw config in memory;
-disk use is still the provider's profile size. `application-state` still reads
-every profile, so CLI polling on such a group costs about a second of CPU per
-request.
+group atomically. On a typical btrfs system, 50,000 normal URI profiles import
+in seconds. Streaming a fat JSON subscription keeps only one raw config in
+memory; disk use is still the provider's profile size. `application-state` still
+reads every profile, so CLI polling on such a group costs about a second of wall
+time per request. See [Data & Encryption](/architecture/data-and-encryption) for
+the storage internals and [Memory Footprint](/reference/memory) for measured
+values and their environments.
 
-`whoisthat sub refresh` prints progress phases and byte/profile counters when
-the core emits them; `whoisthat sub cancel <group>` stops an import and keeps
-the previous profile list. Background refreshes do not emit progress unless a
-client opts in.
+`whoisthat sub refresh` prints progress phases and byte/profile counters to
+stderr; `--quiet` suppresses them. `--json` keeps stdout clean because progress
+stays on stderr. For URI subscriptions the byte/profile counters can stay at
+zero; the phases still show progress. The TUI shows the same progress in the
+status line. Background refreshes do not emit progress unless a client opts in.
+
+`whoisthat sub cancel <group>` sends a cancellation request and exits; it does
+not wait for the import to unwind. The active `sub refresh` ends with
+`cancelled: true` and the previous profile list. In the TUI, <kbd>Ctrl+X</kbd>
+does the same.
 
 ## Latency Testing Engine
 
@@ -133,6 +143,8 @@ The test pipeline, methods and warning throttling are described in
 
 ## See also
 
-- [Data & Encryption](/architecture/data-and-encryption)
+- [JSON Subscriptions](/networking/json-subscriptions)
+- [IPC & Wire Protocol](/reference/protocol)
+- [Maintenance, Upgrading & Recovery](/guide/maintenance)
 - [Memory Footprint](/reference/memory)
 - [Troubleshooting & FAQ](/reference/troubleshooting)

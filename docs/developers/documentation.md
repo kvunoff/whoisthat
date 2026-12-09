@@ -89,6 +89,8 @@ remove copies elsewhere.
 | Memory footprint, PSS/RSS measurements | `reference/memory.md` |
 | `status --json` schema | `reference/status-json.md` |
 | IPC commands, notifications, warning/error keys | `reference/protocol.md` |
+| JSON subscription format and delivery | `networking/json-subscriptions.md` |
+| Subscription import limits, refresh, progress, and cancellation | `usage/profiles.md` |
 | Happ URI and JSON format | `reference/happ-format.md` |
 | Routing first-match order | `reference/routing-precedence.md` |
 | Doctor categories and JSON report | `reference/doctor.md` |
@@ -106,6 +108,7 @@ remove copies elsewhere.
 | User-facing split-tunnel behavior and launch backends | `usage/split-tunnel.md` |
 | User-facing kill-switch behavior | `usage/kill-switch.md` |
 | Kernel networking internals | `architecture/networking.md` |
+| Snapshot, staging, and hardlink internals | `architecture/data-and-encryption.md` |
 | Routing compilation, Happ/JSON, and reload | `architecture/routing-engine.md` |
 | Security model and threat model | `architecture/security.md` |
 | Rust client internals | `architecture/rust-client.md` |
@@ -352,6 +355,8 @@ Keep a living table of areas, canonical pages, and owners in this guide:
 | split tunnel | `usage/split-tunnel.md`, `architecture/networking.md` | networking |
 | routing | `usage/routing.md`, `networking/routing-rules.md`, `reference/routing-precedence.md`, `architecture/routing-engine.md` | routing |
 | CLI and config | `reference/cli.md`, `reference/configuration.md` | core |
+| subscriptions and imports | `usage/profiles.md`, `networking/json-subscriptions.md`, `reference/protocol.md`, `reference/memory.md` | core |
+| database snapshots | `guide/maintenance.md`, `architecture/data-and-encryption.md` | core |
 | anti-DPI | `networking/protocols.md`, `usage/settings.md`, `reference/configuration.md` | core |
 | traffic accounting | `usage/traffic.md`, `reference/protocol.md`, `architecture/go-core.md` | core |
 | memory footprint | `reference/memory.md` | core |

@@ -48,10 +48,37 @@ A single configuration object is accepted too, but per-server routing is the int
 On every refresh (`u`) WhoisThat probes `<subscription-url>/json` first:
 
 - if it returns a usable array of Xray configs, that body is imported and the group is marked `subscription_format: json`;
-- otherwise the normal share-link list is fetched, so providers without the JSON endpoint keep working;
-- a URL that already ends in `/json` is fetched directly.
+- if the JSON endpoint fails, returns no usable profiles, or hits an import limit, the normal share-link list is fetched, so providers without a usable JSON endpoint keep working;
+- a URL that already ends in `/json` is fetched directly;
+- a `304 Not Modified` on the `/json` endpoint ends the refresh as unchanged; it does not fall back to the main URL.
 
-The provider's `routing` response header is still imported. JSON configs often reference custom `geosite:` / `geoip:` codes (for example `geosite:win-spy`), and that header carries the matching `Geoipurl` / `Geositeurl` assets.
+The core stores `ETag` and `Last-Modified` with the URL that produced them and sends them only to that endpoint. A 304 refreshes `subscription-userinfo`, `profile-title` and `profile-update-interval` (when present) plus the last-checked timestamp, but not the profile list. Changing the subscription URL clears the stored validators.
+
+The provider's `routing` response header is still imported. JSON configs often reference custom `geosite:` / `geoip:` codes (for example `geosite:win-spy`), and that header carries the matching `Geoipurl` / `Geositeurl` assets. The `routing` header is not re-read on a 304.
+
+## Large imports and progress
+
+A JSON subscription is decoded one configuration at a time into a staged group. The exact body, profile and per-config limits live in [Profiles & Subscription Groups](/usage/profiles#large-subscriptions-and-imports); this page only describes how the JSON path behaves.
+
+- A config larger than the per-config limit is skipped with a warning. A config that cannot be parsed is skipped and logged at `debug`; the `skipped` progress counter is the user-visible signal.
+- Exceeding the body or profile limit on the final URL aborts the import. The previous group stays readable until the staged directory is exchanged.
+- If the `/json` endpoint hits a limit, the core retries the main URL before giving up. A 304 is terminal and is not retried.
+- `whoisthat sub refresh` prints progress phases and byte/profile counters to stderr; `--quiet` suppresses them, while `--json` keeps stdout clean because progress stays on stderr. The TUI shows the same progress in the status line.
+- `whoisthat sub cancel <group>` sends a cancellation request and exits; the active refresh ends with `cancelled: true` and the previous profile list. In the TUI, <kbd>Ctrl+X</kbd> does the same.
+- Background refreshes do not emit progress unless a client opts in.
+
+The wire fields and phases are in [IPC & Wire Protocol](/reference/protocol); the staging and exchange internals are in [Data & Encryption](/architecture/data-and-encryption#bulk-group-updates).
+
+## Failure modes
+
+| Symptom | Result |
+| :--- | :--- |
+| `/json` returns an error object or no usable profiles | Fall back to the main subscription URL. |
+| `/json` exceeds an import limit | Fall back to the main subscription URL; only the final URL's failure aborts the import. |
+| One config is too large or cannot be parsed | Skip that config, increment `skipped`, keep the rest. |
+| The final URL exceeds a limit or fails | Abort the import; the previous group stays readable. |
+| The refresh is cancelled | Abort staging; the previous profile list stays live. |
+| The endpoint returns 304 | Finish as unchanged; do not touch the profile list or fall back. |
 
 ## Immutability and update semantics
 
@@ -82,6 +109,8 @@ The provider payload is stored as a managed profile; the daemon adapts ports, ma
 
 ## See also
 
+- [Profiles & Subscription Groups](/usage/profiles)
+- [IPC & Wire Protocol](/reference/protocol)
+- [Data & Encryption](/architecture/data-and-encryption)
 - [Routing Engine](/architecture/routing-engine)
 - [Routing Precedence](/reference/routing-precedence)
-- [Happ Routing Profiles](/networking/happ-routing)
