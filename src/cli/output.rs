@@ -4,6 +4,8 @@ use serde::Serialize;
 
 use super::args::GlobalArgs;
 
+pub(crate) use crate::redact::redact_url;
+
 pub struct Out {
     pub json: bool,
     pub quiet: bool,
@@ -93,25 +95,6 @@ pub fn format_epoch(ts: i64) -> String {
     }
 }
 
-/// Keep the scheme and host, drop credentials and query. Handles opaque
-/// payloads such as `ss://<base64>` that have no `@`/path.
-pub fn redact_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return "…".to_string();
-    };
-    // Shadowsocks links are often an opaque base64 blob without userinfo.
-    if scheme == "ss" && !rest.contains('@') {
-        return "ss://…".to_string();
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    if host.is_empty() {
-        format!("{scheme}://…")
-    } else {
-        format!("{scheme}://{host}/…")
-    }
-}
-
 pub fn print_table(headers: &[&str], rows: &[Vec<String>]) {
     let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
     for row in rows {
@@ -153,19 +136,5 @@ mod tests {
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(1024), "1.0 KiB");
         assert_eq!(format_bytes(1024 * 1024), "1.0 MiB");
-    }
-
-    #[test]
-    fn redacts_credentials_and_queries() {
-        assert_eq!(
-            redact_url("vless://uuid@example.com:443?type=tcp#Node"),
-            "vless://example.com:443/…"
-        );
-        assert_eq!(
-            redact_url("https://example.com/sub/token?x=1"),
-            "https://example.com/…"
-        );
-        assert_eq!(redact_url("ss://YWVzOnBhc3M"), "ss://…");
-        assert_eq!(redact_url("not-a-url"), "…");
     }
 }
