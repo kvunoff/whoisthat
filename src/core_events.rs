@@ -272,6 +272,21 @@ pub(crate) async fn handle_core_event(
             }
         }
 
+        CoreEvent::SubscriptionProgress(progress) => {
+            app.msg(format!(
+                "Subscription {}: {}, {} profiles, {} bytes{}",
+                progress.group_id,
+                progress.phase,
+                progress.profiles,
+                progress.bytes_read,
+                if progress.skipped > 0 {
+                    format!(", {} skipped", progress.skipped)
+                } else {
+                    String::new()
+                }
+            ));
+        }
+
         CoreEvent::GroupAdded(g) => {
             app.apply_group_added(g);
         }

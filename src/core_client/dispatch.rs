@@ -25,6 +25,7 @@ pub enum CoreEvent {
         routing_profiles: Vec<RoutingProfileInfo>,
         auto: bool,
     },
+    SubscriptionProgress(SubscriptionProgress),
     TunStatusChanged(bool),
     IsRootAnswer(bool),
     Warning {
@@ -236,6 +237,11 @@ pub(crate) fn dispatch(msg: TcpMessage) -> CoreEvent {
                     routing_profiles: d.routing_profiles,
                     auto: d.auto,
                 }
+            })
+        }
+        "subscription-progress" => {
+            try_dispatch!(msg, "subscription-progress", SubscriptionProgress, |d| {
+                CoreEvent::SubscriptionProgress(d)
             })
         }
         "profiles-reordered" => {

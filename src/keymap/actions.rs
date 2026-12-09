@@ -32,6 +32,7 @@ pub enum AppAction {
     AddProfile,
     AddGroup,
     UpdateSubscription,
+    CancelSubscription,
     EditItem,
     CopyUri,
     DeleteItem,

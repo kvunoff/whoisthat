@@ -112,6 +112,7 @@ async fn dispatch(cmd: Command, g: &GlobalArgs) -> Result<(), CliError> {
             SubCmd::Refresh(x) => {
                 commands::subs::refresh(g, x.selector.as_deref(), x.all, x.no_wait).await
             }
+            SubCmd::Cancel(x) => commands::subs::cancel(g, &x.selector).await,
             SubCmd::Rename(x) => {
                 commands::subs::rename(g, &x.selector, x.new_name.as_deref()).await
             }

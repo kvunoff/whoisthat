@@ -269,6 +269,8 @@ pub enum SubCmd {
     Add(SubAddArgs),
     Rm(SubRmArgs),
     Refresh(SubRefreshArgs),
+    /// Cancel an active subscription import
+    Cancel(SubCancelArgs),
     Rename(SubRenameArgs),
     Url(SubUrlArgs),
     Reorder(SubReorderArgs),
@@ -316,6 +318,11 @@ pub struct SubRefreshArgs {
     pub all: bool,
     #[arg(long)]
     pub no_wait: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SubCancelArgs {
+    pub selector: String,
 }
 
 #[derive(Debug, Args)]

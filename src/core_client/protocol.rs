@@ -383,6 +383,29 @@ pub struct DeleteGroupData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateSubscriptionData {
     pub group_id: i32,
+    /// Opt in to subscription-progress frames; old clients leave it false.
+    #[serde(default)]
+    pub progress: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CancelSubscriptionData {
+    pub group_id: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubscriptionProgress {
+    pub group_id: i32,
+    #[serde(default)]
+    pub bytes_read: i64,
+    #[serde(default)]
+    pub total_bytes: i64,
+    #[serde(default)]
+    pub profiles: i32,
+    #[serde(default)]
+    pub skipped: i32,
+    #[serde(default)]
+    pub phase: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -609,6 +632,9 @@ pub struct SubscriptionUpdated {
     /// True for a 304: metadata may have changed, profiles did not.
     #[serde(default)]
     pub unchanged: bool,
+    /// True for a user cancellation: profiles are the previous list.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -925,5 +951,8 @@ mod tests {
         assert_ipc_roundtrip::<SetAutoconnectData>(&fixtures, "set_autoconnect_request");
         assert_ipc_roundtrip::<TestConfigUpdated>(&fixtures, "test_config_updated");
         assert_ipc_roundtrip::<TrafficSample>(&fixtures, "traffic_sample");
+        assert_ipc_roundtrip::<UpdateSubscriptionData>(&fixtures, "update_subscription_request");
+        assert_ipc_roundtrip::<CancelSubscriptionData>(&fixtures, "cancel_subscription_request");
+        assert_ipc_roundtrip::<SubscriptionProgress>(&fixtures, "subscription_progress");
     }
 }
