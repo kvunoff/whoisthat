@@ -53,14 +53,33 @@ core is a separate process and is not counted there.
   host already runs THP in `never` mode, the key has no effect. See
   [Configuration Files Reference](/reference/configuration) for the key and
   restart behavior.
-- **Large subscriptions.** In the 50k normal-URI test (test mode, no Xray) the
-  core was about 124 MiB and the TUI about 84 MiB; `application-state` was
-  15.5 MB. A staged import adds one copy of the profile metadata and body
-  buffers. JSON subscriptions are streamed one configuration at a time, so the
-  peak holds one raw config plus indexes, not the full 2 GiB body.
+- **Large subscriptions.** The 50k normal-URI test (btrfs, TUI attached, code
+  before staged imports) measured the core at about 124 MiB and the TUI at about
+  84 MiB; `application-state` was 15.5 MB. A staged import writes the new files
+  to disk but still holds O(profiles) metadata in RAM; a URI import also holds
+  the body string. JSON subscriptions are streamed one configuration at a time,
+  so the peak holds one raw config plus indexes, not the full body. The exact
+  import limits are in
+  [Profiles & Subscription Groups](/usage/profiles#large-subscriptions-and-imports).
 - **One core per host.** TUN, kill-switch and DNS are system-wide; starting a
   second core is refused by the host-wide lock. Two clients attach to the same
   core instead of doubling daemon memory.
+
+### Large imports (test mode, no Xray)
+
+These measurements use rootless Podman on overlayfs with `WHOISTHAT_TEST_MODE=1`,
+no Xray/TUN, and no TUI. A fresh core handled each row:
+
+| Scenario | Core PSS | Import | `application-state` |
+| :--- | ---: | ---: | ---: |
+| 50k normal URI profiles | 89.1 MiB | 1.30 s | 0.55 s |
+| 20k fat JSON profiles, 16 KiB/config | 44.3 MiB | 4.08 s | 0.23 s |
+| 50k fat JSON profiles, 16 KiB/config | 93.9 MiB | 10.51 s | 0.62 s |
+
+The 50k fat row dropped to 75.6 MiB after 3 seconds, once the import had
+finished and staging was released. Import and `application-state` times are wall
+time, not CPU time. The environment differs from the btrfs/TUI rows above; do
+not combine numbers across the two tables.
 
 ## Reducing memory
 
@@ -90,6 +109,7 @@ performance on memory-bound workloads even when it saves RAM.
 
 ## See also
 
+- [Profiles & Subscription Groups](/usage/profiles)
 - [Configuration Files Reference](/reference/configuration)
 - [Traffic Monitoring](/usage/traffic)
 - [TUN Mode & Capabilities](/networking/tun-mode)

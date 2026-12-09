@@ -78,7 +78,11 @@ connection changes so two clients cannot race the Xray/TUN transition.
   and the degraded read-only state. Subscription refreshes and large manual
   imports stage the whole group and swap it in with one `syncfs` and an atomic
   directory exchange; JSON subscriptions stream one config at a time under a
-  per-group writer lock, and single profile edits stay per-file.
+  per-group writer lock, and single profile edits stay per-file. `update-subscription`
+  can opt into progress; `cancel-subscription` aborts staging and leaves the
+  previous group in place. `RestoreSnapshot` waits for any active import. See
+  [Data & Encryption](/architecture/data-and-encryption#bulk-group-updates) and
+  [IPC & Wire Protocol](/reference/protocol#subscription-progress-and-cancellation).
 - `ProxyManager` resolves routing, builds Xray JSON in memory, preflights it,
   starts/stops Xray and publishes stats. Global anti-DPI settings are compiled
   into `streamSettings.finalmask` for URI and managed JSON profiles; provider
@@ -94,8 +98,11 @@ connection changes so two clients cannot race the Xray/TUN transition.
   exact system binary.
 - `PortPool` leases ephemeral ports to temporary test Xray instances.
 - `commands/subscription_scheduler.go` probes unknown intervals, then refreshes
-  groups on their provider or manual schedule with backoff. Background refreshes
-  do not run latency tests or reload a live DNS/routing/TUN session.
+  groups on their provider or manual schedule with backoff. A 304 counts as a
+  successful check: the scheduler uses the newer of `sub_last_updated` and
+  `sub_last_checked`, so an interval-less group is not re-probed on every tick.
+  Changing the subscription URL clears the stored validators. Background
+  refreshes do not run latency tests or reload a live DNS/routing/TUN session.
 
 ## Traffic accounting
 
@@ -156,6 +163,7 @@ it if the intent is still enabled).
 | Command handlers | `core/core/commands/` |
 | Database | `core/core/db/` |
 | Group staging and bulk add | `core/core/db/{staging,bulk}.go` |
+| Streaming import, locks, and scheduling | `core/core/commands/subscription_{import,runs,source,scheduler}.go`, `core/core/db/{import,locks}.go` |
 | Proxy, routing, tester | `core/core/lib/proxy/mainproxy/` |
 | Traffic accounting | `core/core/lib/traffic/`, `core/core/lib/proxy/tun/counters.go` |
 | TUN and kernel networking | `core/core/lib/proxy/tun/` |

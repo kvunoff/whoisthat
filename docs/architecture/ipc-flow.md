@@ -64,6 +64,13 @@ Two patterns coexist:
 | Two frames | `update-routing` / `set-manual-routing-source` | `group-updated`, then `routing-updated` |
 | Two frames | `add-group` / `update-group` | `group-added`/`group-updated`, then `subscription-updated` |
 | Two frames | `test-group` | the first `test-progress` carries the id; later ones are broadcasts |
+| Opt-in progress | `update-subscription` with `progress: true` | `subscription-progress` frames (broadcast with the request id when present), then `subscription-updated` |
+| No direct reply | `cancel-subscription` | the active import ends with `subscription-updated` `cancelled: true`; with no active import, a `warn` |
+
+`subscription-progress` is broadcast to every client, not unicast. The id only
+correlates it with the request; the TUI sends `update-subscription` without an
+id, so its progress frames are id-less. The `cancelled` frame carries the id of
+the refresh request, not the cancel request.
 
 `set-kill-switch` and `set-split-tunnel` are special: the reply is
 authoritative and may be followed (or preceded) by a `*-failed` warning.
@@ -78,12 +85,14 @@ Events without a request id go to every connected client:
 - `traffic-sample` (1/s while connected; a cumulative snapshot with rates, not deltas);
 - `test-progress` after the first frame;
 - `profile-updated` from background test results;
-- `subscription-updated` from the scheduler;
+- `subscription-updated` from the scheduler without an id, and as the reply to a
+  manual refresh with the request id;
 - `xray-progress`;
 - `warn` with key `died`.
 
-The TUI consumes them through `core_rx`; the CLI filters for the frame it
-needs.
+`subscription-progress` is also broadcast to all clients, but it carries the
+request id when the request had one. The TUI consumes events through `core_rx`;
+the CLI filters for the frame it needs.
 
 ## Disconnects and protocol mismatch
 

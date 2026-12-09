@@ -59,6 +59,11 @@ the database.
 old or the new file, never a truncated one. Directory modes are tightened on
 write (`0700`); file modes are `0600`.
 
+Geo assets under the database tree use `lib/geo.copyAsset`, which writes a
+temporary file and renames it over the destination. That keeps the same
+hardlink-snapshot invariant: an existing snapshot never sees an in-place
+rewrite.
+
 Legacy unencrypted files are detected and migrated on startup. The migration
 keeps the old key handling compatible and never overwrites a file that cannot be
 read.
@@ -85,8 +90,9 @@ snapshot back, so the restored database does not share inodes with the backup.
 A JSON subscription is decoded one configuration at a time into staging. A
 per-group writer lock serialises group mutations for the duration of the import
 without blocking readers; `RestoreSnapshot` takes the maintenance lock and
-waits for streaming imports. Progress frames are opt-in, and cancelling an
-import aborts staging and leaves the previous group in place.
+waits for any active import, whether streaming JSON, a whole-body refresh, or a
+bulk add. Progress frames are opt-in, and cancelling an import aborts staging
+and leaves the previous group in place.
 
 ## Read-only degradation
 
@@ -102,9 +108,11 @@ The TUI sees this in `application-state` and offers **Repair WhoisThat**.
 
 ## Snapshots and restore
 
-`db.snapshotDaily` copies the database once per day to
-`backups/db-YYYYMMDD/` and keeps the last three. A snapshot is skipped when the
-current key cannot open the files, because the copy would be useless.
+`db.snapshotDaily` creates a point-in-time snapshot at core startup, at most
+once per day, under `backups/db-YYYYMMDD/`, and keeps the last three. It uses
+`linkTree` to hardlink regular files when the filesystem supports it and falls
+back to copying each file. A snapshot is skipped when the current key cannot
+open the files, because the snapshot would be useless.
 
 `RestoreSnapshot` replaces the database with the newest snapshot and renames the
 unreadable copy to `db.broken-<timestamp>` for inspection. The in-app restore

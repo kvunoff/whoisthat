@@ -25,7 +25,7 @@ These work before or after the subcommand:
 
 | Option | Description |
 | :--- | :--- |
-| `-j`, `--json` | Machine-readable output on stdout: one JSON value (object or array), except documented NDJSON streams (`status --watch`, `logs -f`). |
+| `-j`, `--json` | Machine-readable output on stdout: one JSON value (object or array), except documented NDJSON streams (`status --watch`, `logs -f`, `sub refresh --all`). |
 | `-q`, `--quiet` | Suppress human progress notes on stderr. |
 | `--no-color` | Disable ANSI colours (also honours `NO_COLOR`). |
 | `--socket <PATH>` | Override the core Unix socket (conflicts with `--tcp`). |
@@ -125,7 +125,7 @@ whoisthat sub add 'https://provider/sub/token' "Provider"   # legacy positional 
 whoisthat sub refresh 12
 whoisthat sub refresh --all
 whoisthat sub refresh 12 --no-wait
-whoisthat sub cancel 12               # stop an active import, keep the old list
+whoisthat sub cancel 12               # request cancellation; active refresh keeps the old list
 whoisthat sub rename 12 "New name"
 whoisthat sub rename 12               # reset to the provider name
 whoisthat sub url 12
@@ -139,7 +139,14 @@ whoisthat sub interval 12 none         # clear the override, use the provider va
 ```
 
 Subscription URLs are masked in output (`https://provider/…`); `--reveal` prints the token.
-`sub add`/`sub refresh` wait for `subscription-updated` unless `--no-wait` is given. `sub refresh` asks the core for `subscription-progress` frames and prints phase, byte and profile counters; `sub cancel` stops the active import and the waiting refresh returns with the previous profile list.
+`sub add`/`sub refresh` wait for `subscription-updated` unless `--no-wait` is given. `sub refresh` requests `subscription-progress` frames and prints phases and byte/profile counters to stderr; `--quiet` suppresses that progress, and `--json` keeps stdout clean because progress stays on stderr. A `304 Not Modified` ends with a “not modified” result instead of waiting for a timeout. For URI subscriptions the byte/profile counters can stay at zero; the phases still show progress.
+
+Successful mutations in JSON mode use the `{"ok":true,"result":{...}}` wrapper. For `sub refresh`, `result` contains `group_id`, `profiles`, `unchanged` and `cancelled`. `sub refresh --all --json` prints one such object per group (NDJSON). For `sub cancel`, `result` is `{"group_id": n, "cancelling": true}`.
+
+`sub cancel` sends the request and exits; it does not wait for the import to unwind. The active `sub refresh` ends with `cancelled: true` and the previous profile list. If no import is active, the core emits a `cancel-subscription-failed` warning, but the one-shot CLI does not read it.
+
+`--timeout` bounds the wait between progress frames; a timeout does not stop the import in the core.
+
 `sub list` includes an `AUTO` column (`on 6h`, `on —`, `off`); `sub show --json` exposes
 `auto_update`, `update_interval`, `update_interval_override` and `update_interval_provider`.
 `sub auto`/`sub interval` go through `update-group` and preserve the current name and URL.
@@ -572,3 +579,10 @@ whoisthat logs --level error --json
 * Managing split-tunnel application lists (apps are launched through `whoisthat run`).
 * Changing the TUN interface name on a live connection (`whoisthat settings set tun-name=...` persists it; reconnect to apply).
 * Remote TCP: the daemon binds loopback only.
+
+## See also
+
+- [IPC & Wire Protocol](/reference/protocol)
+- [Profiles & Subscription Groups](/usage/profiles)
+- [Configuration Files Reference](/reference/configuration)
+- [Troubleshooting & FAQ](/reference/troubleshooting)
