@@ -166,10 +166,11 @@ Full-disk encryption and OS account security remain your responsibility. While
 the core runs, decrypted credentials and the generated Xray configuration exist
 in process memory and are passed to Xray over stdin.
 
-**Logs and URLs.** Both the core and the TUI redact userinfo and query strings
-before logging. A token embedded in the URL path is not masked. Log files are
-`0600`, but treat `whoisthat logs`, `doctor --json` and `core.log` as sensitive
-when pasting them into an issue.
+**Logs and URLs.** The core and the TUI redact userinfo and query strings before
+logging. Subscription URLs also hide the path in the TUI, the CLI and core
+subscription-fetch logs, where providers often put a token; other paths may
+still be visible. Log files are `0600`, but treat `whoisthat logs`,
+`doctor --json` and `core.log` as sensitive when pasting them into an issue.
 
 **Update checks.** When `check_updates` is enabled (the default), the TUI
 requests `github.com/kvunoff/whoisthat/releases/latest` at most once every 4

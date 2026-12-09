@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::core_client::protocol::*;
+use crate::redact::redact_url;
 use crate::ui::layout::ProfilesLayoutMode;
 use crate::ui::theme::*;
 use crate::ui::uri;
