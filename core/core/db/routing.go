@@ -83,12 +83,16 @@ func (db *DB) saveGroupRouting(groupID int, cfg structs.RoutingConfig) error {
 }
 
 func (db *DB) SaveGroupRouting(groupID int, cfg structs.RoutingConfig) error {
+	unlock := db.lockGroup(groupID)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.saveGroupRouting(groupID, cfg)
 }
 
 func (db *DB) DeleteGroupRouting(groupID int) error {
+	unlock := db.lockGroup(groupID)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -178,6 +182,8 @@ func (db *DB) setManualRoutingSource(groupID int, source string) error {
 }
 
 func (db *DB) SetManualRoutingSource(groupID int, source string) error {
+	unlock := db.lockGroup(groupID)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.setManualRoutingSource(groupID, source)

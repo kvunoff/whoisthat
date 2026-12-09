@@ -82,6 +82,8 @@ func (db *DB) snapshotDaily() {
 // RestoreSnapshot replaces the database with the newest daily snapshot and
 // keeps the unreadable copy next to it for inspection.
 func (db *DB) RestoreSnapshot() (string, error) {
+	unlockMaintenance := db.lockMaintenance()
+	defer unlockMaintenance()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 

@@ -242,7 +242,7 @@ func ipcContractFixtures() map[string]any {
 		"operation_result":             OperationResult{Operation: "enable-tun", ConnectionStatus: proxyStatus, Error: &Warning{Key: "enable-tun-failed", Content: "test failure"}},
 		"application_state":            applicationState,
 		"profile_updated":              ProfileUpdated{Profile: profile},
-		"subscription_updated":         SubscriptionUpdated{GroupId: 3, Group: group, Profiles: []Profile{profile}, RoutingProfiles: []RoutingProfileInfo{routingProfile}, Auto: true, Unchanged: true},
+		"subscription_updated":         SubscriptionUpdated{GroupId: 3, Group: group, Profiles: []Profile{profile}, RoutingProfiles: []RoutingProfileInfo{routingProfile}, Auto: true, Unchanged: true, Cancelled: true},
 		"routing_updated":              RoutingUpdated{GroupId: 3, Config: routingConfig, Source: "happ", Custom: &routingConfig},
 		"status_changed":               proxyStatus,
 		"connect_request":              ConnectData{Profile: ProfileID{Id: 7, GroupId: 3}},
@@ -255,5 +255,8 @@ func ipcContractFixtures() map[string]any {
 		"set_autoconnect_request":      SetAutoconnectData{Enabled: true, GroupId: 3, ProfileId: 7, Mode: "tun"},
 		"test_config_updated":          TestConfigUpdated{Config: testConfig},
 		"traffic_sample":               trafficSample,
+		"update_subscription_request":  UpdateSubscriptionData{GroupId: 3, Progress: true},
+		"cancel_subscription_request":  CancelSubscriptionData{GroupId: 3},
+		"subscription_progress":        SubscriptionProgress{GroupId: 3, BytesRead: 4096, TotalBytes: 8192, Profiles: 7, Skipped: 1, Phase: "writing"},
 	}
 }

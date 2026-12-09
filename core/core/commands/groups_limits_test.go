@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"whoisthat-core/structs"
 )
@@ -23,7 +27,8 @@ func TestReadLimitedBody(t *testing.T) {
 	}
 }
 
-func TestFetchSubscriptionFallsBackFromJSONErrorObject(t *testing.T) {
+func TestUpdateSubscriptionFallsBackFromJSONErrorObject(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/json") {
 			w.WriteHeader(http.StatusOK)
@@ -35,30 +40,180 @@ func TestFetchSubscriptionFallsBackFromJSONErrorObject(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	fetched, err := fetchSubscription(structs.Group{SubscriptionUrl: ts.URL})
-	if err != nil {
-		t.Fatalf("fetchSubscription: %v", err)
+	if err := cmd.DB.SaveGroup(structs.Group{Id: 1, SubscriptionUrl: ts.URL}); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
 	}
-	if fetched.JSONProfiles != nil {
-		t.Fatal("JSON error object was accepted as a JSON subscription")
+	cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1}, pm)
+	raw := waitForMessage(t, msgChan, "subscription-updated", 3*time.Second)
+	var envelope struct {
+		Data structs.SubscriptionUpdated `json:"data"`
 	}
-	if !strings.Contains(fetched.Body, "vless://") {
-		t.Fatalf("main URL body not used: %q", fetched.Body)
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("decode subscription-updated: %v", err)
+	}
+	if len(envelope.Data.Profiles) != 1 || envelope.Data.Profiles[0].Name != "main" {
+		t.Fatalf("main URL body not imported: %+v", envelope.Data.Profiles)
 	}
 }
 
-func TestFetchSubscriptionUsesJSONProfilesOnce(t *testing.T) {
+func TestOpenSubscriptionStreamsJSON(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`[{"remarks":"one","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"example.com","port":443}]}}]}]`))
 	}))
 	defer ts.Close()
 
-	fetched, err := fetchSubscription(structs.Group{SubscriptionUrl: ts.URL})
+	src, err := openSubscription(context.Background(), structs.Group{SubscriptionUrl: ts.URL})
 	if err != nil {
-		t.Fatalf("fetchSubscription: %v", err)
+		t.Fatalf("openSubscription: %v", err)
 	}
-	if len(fetched.JSONProfiles) != 1 {
-		t.Fatalf("JSONProfiles = %d, want 1", len(fetched.JSONProfiles))
+	defer src.Close()
+	if !src.JSON || !src.Array {
+		t.Fatalf("source = JSON:%v Array:%v, want streaming JSON array", src.JSON, src.Array)
+	}
+}
+
+func TestUpdateSubscriptionStreamsJSONWithProgress(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+	body := `[{"remarks":"one","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"one.example","port":443}]}}]},{"remarks":"two","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"two.example","port":443}]}}]}]`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+
+	if err := cmd.DB.SaveGroup(structs.Group{Id: 1, SubscriptionUrl: ts.URL}); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+	cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1, Progress: true}, pm)
+
+	progress := 0
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case raw := <-msgChan:
+			var msg struct {
+				Msg  string          `json:"msg"`
+				Data json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatalf("decode message: %v", err)
+			}
+			switch msg.Msg {
+			case "subscription-progress":
+				progress++
+			case "subscription-updated":
+				if progress == 0 {
+					t.Fatal("no subscription-progress frames emitted")
+				}
+				var updated structs.SubscriptionUpdated
+				if err := json.Unmarshal(msg.Data, &updated); err != nil {
+					t.Fatalf("decode subscription-updated: %v", err)
+				}
+				if len(updated.Profiles) != 2 {
+					t.Fatalf("profiles = %d, want 2", len(updated.Profiles))
+				}
+				if updated.Profiles[0].NanoID == "" {
+					t.Fatal("streamed profile has no nano id")
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for subscription-updated")
+		}
+	}
+}
+
+func TestCancelSubscriptionStopsStreaming(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+	if err := cmd.DB.SaveGroup(structs.Group{Id: 1, SubscriptionUrl: "http://example.invalid/sub"}); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+	if _, err := cmd.DB.AddProfile(structs.DBAddProfileData{
+		Uri: "vless://old@example.com:443", GroupId: 1, Name: "old",
+	}); err != nil {
+		t.Fatalf("AddProfile: %v", err)
+	}
+
+	started := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"remarks":"one","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"one.example","port":443}]}}]},`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+	cmd.DB.UpdateGroupConfig(1, "", ts.URL, nil, nil)
+
+	go cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1, Progress: true}, pm)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream did not start")
+	}
+	cmd.CancelSubscription(structs.CancelSubscriptionData{GroupId: 1})
+
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case raw := <-msgChan:
+			var msg struct {
+				Msg  string          `json:"msg"`
+				Data json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatalf("decode message: %v", err)
+			}
+			if msg.Msg != "subscription-updated" {
+				continue
+			}
+			var updated structs.SubscriptionUpdated
+			if err := json.Unmarshal(msg.Data, &updated); err != nil {
+				t.Fatalf("decode subscription-updated: %v", err)
+			}
+			if !updated.Cancelled {
+				t.Fatal("cancel did not produce a cancelled terminal frame")
+			}
+			if len(updated.Profiles) != 1 || updated.Profiles[0].Name != "old" {
+				t.Fatalf("old group changed after cancel: %+v", updated.Profiles)
+			}
+			return
+		case <-deadline:
+			t.Fatal("timed out waiting for cancelled subscription-updated")
+		}
+	}
+}
+
+func TestStreamCounterLimit(t *testing.T) {
+	counter := &streamCounter{r: strings.NewReader(strings.Repeat("a", 20)), limit: 10}
+	if _, err := io.Copy(io.Discard, counter); err == nil {
+		t.Fatal("stream over the limit was accepted")
+	}
+}
+
+func TestUpdateSubscriptionSkipsOversizedConfig(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+	big := `{"remarks":"` + strings.Repeat("x", maxProfileConfigBytes) + `","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"big.example","port":443}]}}]}`
+	good := `{"remarks":"small","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"small.example","port":443}]}}]}`
+	body := "[" + big + "," + good + "]"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+
+	if err := cmd.DB.SaveGroup(structs.Group{Id: 1, SubscriptionUrl: ts.URL}); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+	cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1}, pm)
+	raw := waitForMessage(t, msgChan, "subscription-updated", 5*time.Second)
+	var envelope struct {
+		Data structs.SubscriptionUpdated `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("decode subscription-updated: %v", err)
+	}
+	if len(envelope.Data.Profiles) != 1 || envelope.Data.Profiles[0].Name != "small" {
+		t.Fatalf("oversized config was not skipped: %+v", envelope.Data.Profiles)
 	}
 }

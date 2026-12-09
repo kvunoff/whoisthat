@@ -25,6 +25,8 @@ func (db *DB) updateGroup(group structs.Group) error {
 }
 
 func (db *DB) SaveGroup(group structs.Group) error {
+	unlock := db.lockGroup(group.Id)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.updateGroup(group)
@@ -193,9 +195,11 @@ func (db *DB) getGroupDataAndProfiles(group_id int) (structs.GroupWithProfiles, 
 }
 
 func (db *DB) DeleteGroup(id int) error {
+	unlockGroup := db.lockGroup(id)
 	db.mu.Lock()
 	trash, err := db.deleteGroup(id)
 	db.mu.Unlock()
+	unlockGroup()
 
 	if trash != "" {
 		if rmErr := os.RemoveAll(trash); rmErr != nil {
@@ -288,6 +292,8 @@ func (db *DB) AddGroup(name string, subscription_url string) (structs.GroupAdded
 }
 
 func (db *DB) ReorderProfiles(group_id int, profile_ids []int) error {
+	unlock := db.lockGroup(group_id)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -314,6 +320,8 @@ func (db *DB) ReorderGroups(group_ids []int) error {
 }
 
 func (db *DB) MoveProfile(from_group_id int, to_group_id int, profile_id int) (structs.Profile, error) {
+	unlock := db.lockGroups(from_group_id, to_group_id)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -376,6 +384,8 @@ func (db *DB) MoveProfile(from_group_id int, to_group_id int, profile_id int) (s
 }
 
 func (db *DB) UpdateGroupConfig(group_id int, name string, subscription_url string, auto_update *bool, update_interval *int64) (structs.Group, error) {
+	unlock := db.lockGroup(group_id)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 

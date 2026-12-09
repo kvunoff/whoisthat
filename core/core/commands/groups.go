@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,11 +16,9 @@ import (
 	"whoisthat-core/db"
 	"whoisthat-core/lib"
 	appconfig "whoisthat-core/lib/AppConfig"
-	"whoisthat-core/lib/happ"
 	"whoisthat-core/lib/logger"
 	"whoisthat-core/lib/netmark"
 	proxy "whoisthat-core/lib/proxy/mainproxy"
-	"whoisthat-core/lib/xrayjson"
 	"whoisthat-core/structs"
 	"whoisthat-core/utils"
 )
@@ -98,172 +95,102 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 		return false
 	}
 
-	fetched, err := fetchSubscription(group)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	run := registerSubscriptionRun(data.GroupId, cancel)
+	defer unregisterSubscriptionRun(data.GroupId, run)
+
+	progress := newProgressReporter(cmd, data, 0)
+	progress.setPhase("connecting")
+	source, err := openSubscription(ctx, group)
 	if err != nil {
+		if run.cancelled.Load() {
+			cmd.sendCancelled(data.GroupId, background)
+			return false
+		}
 		logger.Warnf("update-subscription: failed to GET %s: %s", redactSubscriptionURL(group.SubscriptionUrl), err)
 		cmd.warn("update-subscription-failed", err.Error())
 		return false
 	}
-	if fetched.NotModified {
-		return cmd.applyNotModified(data, group, fetched.Resp, background)
+	defer source.Close()
+	if source.NotModified {
+		return cmd.applyNotModified(data, group, source.Resp, background)
 	}
-	subscription_content := fetched.Body
-	resp := fetched.Resp
 
-	// Extract Happ routing links from response headers and body. A JSON
-	// subscription still uses its routing header for custom geo assets.
-	happLinks := happ.ExtractLinksFromResponse(resp)
-	happLinks = append(happLinks, happ.ExtractLinks([]byte(subscription_content))...)
+	progress.total = source.Resp.ContentLength
+	progress.setPhase("downloading")
 
-	var db_profiles []structs.DBAddProfileData
-	if fetched.JSONProfiles != nil {
-		db_profiles = lib.ConfigProfilesToDBData(fetched.JSONProfiles, data.GroupId)
-	} else {
-		db_profiles = lib.GetDBAddProfileDatasFromStr(subscription_content, data.GroupId)
+	importSource := func(src *subscriptionSource) ([]structs.Profile, string, error) {
+		if src.JSON {
+			profiles, err := cmd.importStreamSource(ctx, data, group, src, proxy_manager, progress)
+			return profiles, "json", err
+		}
+		return cmd.importWholeSource(data, group, src, proxy_manager, progress)
 	}
-	format := "uri"
-	if fetched.JSONProfiles != nil {
-		format = "json"
-	} else {
-		for _, profile := range db_profiles {
-			if profile.Managed {
-				format = "json"
-				break
+
+	profiles, format, err := importSource(source)
+	if err != nil && !run.cancelled.Load() && source.URL != group.SubscriptionUrl {
+		// A broken or empty /json endpoint falls back to the main URL.
+		_ = source.Close()
+		progress.bytes, progress.profiles, progress.skipped, progress.lastAt = 0, 0, 0, 0
+		source, err = openSubscriptionURL(ctx, group, group.SubscriptionUrl)
+		if err == nil {
+			defer source.Close()
+			if source.NotModified {
+				return cmd.applyNotModified(data, group, source.Resp, background)
+			}
+			progress.total = source.Resp.ContentLength
+			profiles, format, err = importSource(source)
+		}
+	}
+	if err != nil {
+		if run.cancelled.Load() {
+			cmd.sendCancelled(data.GroupId, background)
+			return false
+		}
+		logger.Warnf("update-subscription: failed to import %s: %s", redactSubscriptionURL(group.SubscriptionUrl), err)
+		cmd.warn("update-subscription-failed", err.Error())
+		return false
+	}
+	if len(profiles) == 0 {
+		if source.URL != group.SubscriptionUrl {
+			// The /json stream produced no usable configuration (for example a
+			// JSON error object). Try the main URL before giving up.
+			_ = source.Close()
+			progress.bytes, progress.profiles, progress.skipped, progress.lastAt = 0, 0, 0, 0
+			source, err = openSubscriptionURL(ctx, group, group.SubscriptionUrl)
+			if err == nil {
+				defer source.Close()
+				if source.NotModified {
+					return cmd.applyNotModified(data, group, source.Resp, background)
+				}
+				progress.total = source.Resp.ContentLength
+				profiles, format, err = importSource(source)
 			}
 		}
 	}
-
-	// Persist subscription-derived metadata against a fresh group snapshot.
-	// Never save the pre-fetch struct: a concurrent rename, auto-update toggle
-	// or routing-mode change must not be overwritten.
-	fields := subscriptionFieldsFromResponse(resp, subscription_content, group.SubscriptionUrl, format)
-	if len(db_profiles) == 0 {
-		// An empty body says nothing about the subscription format.
-		fields.Format = nil
-	}
-	group, err = cmd.DB.MergeSubscriptionFields(data.GroupId, fields)
 	if err != nil {
-		logger.Warn("update-subscription: failed to save subscription metadata:", err)
-		cmd.warn("update-subscription-failed", "Failed to save subscription metadata")
+		if run.cancelled.Load() {
+			cmd.sendCancelled(data.GroupId, background)
+			return false
+		}
+		logger.Warnf("update-subscription: failed to import %s: %s", redactSubscriptionURL(group.SubscriptionUrl), err)
+		cmd.warn("update-subscription-failed", err.Error())
 		return false
 	}
-
-	if len(db_profiles) == 0 {
-		logger.Warnf("update-subscription: parsed 0 profiles from content (len=%d)", len(subscription_content))
+	if len(profiles) == 0 {
+		cmd.mergeEmptySubscriptionFields(data.GroupId, group, source)
+		logger.Warn("update-subscription: no usable profiles in subscription")
 		cmd.warn("update-subscription-failed", "No profiles found in subscription")
 		return false
 	}
-
-	keep_profile_id := 0
-	if proxy_manager != nil {
-		status := proxy_manager.GetStatus()
-		if status.Connection == "connected" && status.Profile.GroupId == data.GroupId {
-			keep_profile_id = status.Profile.Id
-		}
-	}
-
-	profiles, err := cmd.DB.UpdateGroupAndProfiles(data.GroupId, db_profiles, keep_profile_id)
-	if err != nil {
-		logger.Warn("update-subscription: failed to update DB:", err)
-		cmd.warn("update-subscription-failed", "Failed to add new subscription content to database")
+	if run.cancelled.Load() {
+		cmd.sendCancelled(data.GroupId, background)
 		return false
 	}
 
-	// The timestamps mean "last successful profile merge" and "last successful
-	// check"; both move only after the profiles are durable. The validators
-	// are stored with the URL that produced them.
-	now := time.Now().Unix()
-	fields = db.SubscriptionFields{LastUpdated: &now, LastChecked: &now}
-	applyValidatorFields(&fields, fetched.Resp, fetched.URL)
-	group, err = cmd.DB.MergeSubscriptionFields(data.GroupId, fields)
-	if err != nil {
-		logger.Warn("update-subscription: failed to save last-updated timestamp:", err)
-		cmd.warn("update-subscription-failed", "Failed to save subscription metadata")
+	if !cmd.finishSubscriptionSource(data, group, source, profiles, format, proxy_manager, background) {
 		return false
-	}
-
-	// Upsert extracted Happ routing profiles
-	var profilesNeedingGeo []structs.RoutingProfile
-	happRoutingMutex.Lock()
-	for _, link := range happLinks {
-		rp, isOff, err := happ.UpsertFromLink(cmd.DB, data.GroupId, link, now)
-		if err != nil {
-			logger.Warnf("update-subscription: failed to import happ routing link: %v", err)
-			continue
-		}
-		if !isOff && rp.State == "updating" {
-			profilesNeedingGeo = append(profilesNeedingGeo, rp)
-		}
-	}
-	happRoutingMutex.Unlock()
-
-	// Refresh group configuration after Happ link updates
-	if refreshedGroup, err := cmd.DB.LoadGroupConfig(data.GroupId); err == nil {
-		group = refreshedGroup
-	}
-
-	routingProfiles, _ := cmd.DB.ListRoutingProfileInfos(data.GroupId, group.ActiveRoutingProfileId)
-	if background {
-		logger.Debugf("auto-update: subscription %s: %d profiles, %d routing profiles", group.Name, len(profiles), len(routingProfiles))
-	} else {
-		logger.Infof("subscription %s: %d profiles, %d routing profiles", group.Name, len(profiles), len(routingProfiles))
-	}
-	cmd.send("subscription-updated", structs.SubscriptionUpdated{
-		GroupId:         data.GroupId,
-		Group:           group,
-		Profiles:        profiles,
-		RoutingProfiles: routingProfiles,
-		Auto:            background,
-	})
-
-	if !background && proxy_manager != nil {
-		st := proxy_manager.GetStatus()
-		if st.Connection == "connected" && st.Profile.GroupId == data.GroupId {
-			cmd.refreshDnsHijackFor(st.Profile)
-		}
-	}
-
-	if len(profilesNeedingGeo) > 0 {
-		go func(gID int, profs []structs.RoutingProfile, bg bool) {
-			for _, p := range profs {
-				ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
-				err := happ.EnsureProfileGeo(ctx, cmd.DB, &p)
-				cancel()
-				if err != nil {
-					logger.Warnf("async geo download failed for profile %s: %v", p.Name, err)
-				}
-				happRoutingMutex.Lock()
-				grp, err := cmd.DB.LoadGroupConfig(gID)
-				if err == nil {
-					if grp.PendingActiveRoutingProfileId == p.Id && p.State == "ready" {
-						if err := cmd.DB.SetActiveRoutingProfile(gID, p.Id); err != nil {
-							logger.Warnf("group %d: cannot persist active routing profile %s: %v", gID, p.Id, err)
-						} else {
-							grp.ActiveRoutingProfileId = p.Id
-						}
-					}
-					// A background refresh must not reconfigure a live session;
-					// the new routing profile applies on the next connect.
-					if !bg && proxy_manager != nil {
-						st := proxy_manager.GetStatus()
-						if st.Connection == "connected" && st.Profile.GroupId == gID && grp.ActiveRoutingProfileId == p.Id {
-							cmd.reloadRouting(proxy_manager, appconfig.GetConfig().TunName)
-							cmd.refreshDnsHijackFor(st.Profile)
-						}
-					}
-					rProfiles, _ := cmd.DB.ListRoutingProfileInfos(gID, grp.ActiveRoutingProfileId)
-					groupWithProfiles, _ := cmd.DB.GetGroupDataAndProfiles(gID)
-					cmd.send("subscription-updated", structs.SubscriptionUpdated{
-						GroupId:         gID,
-						Group:           grp,
-						Profiles:        groupWithProfiles.Profiles,
-						RoutingProfiles: rProfiles,
-						Auto:            bg,
-					})
-				}
-				happRoutingMutex.Unlock()
-			}
-		}(data.GroupId, profilesNeedingGeo, background)
 	}
 
 	// Auto-test the freshly-imported profiles so users see live latencies
@@ -394,16 +321,8 @@ func newSubClient() *http.Client {
 // idle watchdog and a generous overall deadline.
 var subClient = newSubClient()
 
-// fetchedSubscription carries a body that was already classified once, so a
-// JSON subscription is not parsed twice (sniff + import). NotModified is a 304
-// response: the group exists, but the provider body is unchanged.
-type fetchedSubscription struct {
-	Body         string
-	Resp         *http.Response
-	URL          string
-	JSONProfiles []xrayjson.Profile
-	NotModified  bool
-}
+// fetchedSubscription is gone; subscription_source.go owns streaming and
+// whole-body reads.
 
 var errNotModified = errors.New("subscription not modified")
 
@@ -432,47 +351,6 @@ func (r *idleTimeoutReader) Close() error {
 	return r.body.Close()
 }
 
-// fetchSubscription prefers the provider's JSON form (<url>/json) so each
-// server keeps its own provider-owned routing. When that endpoint is missing or
-// does not return usable Xray configurations, the regular share-link list is
-// used.
-func fetchSubscription(group structs.Group) (fetchedSubscription, error) {
-	fetchOne := func(rawURL string) (fetchedSubscription, error) {
-		etag := ""
-		lastModified := ""
-		if group.SubValidatorURL != "" && rawURL == group.SubValidatorURL {
-			etag = group.SubETag
-			lastModified = group.SubLastModified
-		}
-		body, resp, err := fetchSubscriptionURL(rawURL, etag, lastModified)
-		if errors.Is(err, errNotModified) {
-			return fetchedSubscription{Resp: resp, URL: rawURL, NotModified: true}, nil
-		}
-		if err != nil {
-			return fetchedSubscription{}, err
-		}
-		var profiles []xrayjson.Profile
-		if parsed, parseErr := xrayjson.Parse([]byte(body)); parseErr == nil && len(parsed) > 0 {
-			profiles = parsed
-		}
-		return fetchedSubscription{Body: body, Resp: resp, URL: rawURL, JSONProfiles: profiles}, nil
-	}
-
-	if jsonURL, ok := subscriptionJSONURL(group.SubscriptionUrl); ok {
-		fetched, err := fetchOne(jsonURL)
-		if err == nil {
-			if fetched.NotModified || len(fetched.JSONProfiles) > 0 {
-				if !fetched.NotModified {
-					logger.Debugf("update-subscription: using JSON format %s", redactSubscriptionURL(jsonURL))
-				}
-				return fetched, nil
-			}
-		}
-	}
-
-	return fetchOne(group.SubscriptionUrl)
-}
-
 // subscriptionJSONURL appends /json to a subscription URL unless it already
 // points at the JSON endpoint.
 func subscriptionJSONURL(raw string) (string, bool) {
@@ -493,77 +371,6 @@ func sanitizeTransportError(err error) error {
 		return urlErr.Err
 	}
 	return err
-}
-
-func fetchSubscriptionURL(subscriptionURL, etag, lastModified string) (string, *http.Response, error) {
-	// Reject non-http(s) schemes to avoid protocol-smuggling surprises
-	// (e.g. file:// reads from local disk).
-	if !strings.HasPrefix(subscriptionURL, "http://") &&
-		!strings.HasPrefix(subscriptionURL, "https://") {
-		return "", nil, fmt.Errorf("invalid subscription URL scheme")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), subTotalTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, "GET", subscriptionURL, nil)
-	if err != nil {
-		return "", nil, fmt.Errorf("invalid subscription URL")
-	}
-	if etag != "" {
-		req.Header.Set("If-None-Match", etag)
-	}
-	if lastModified != "" {
-		req.Header.Set("If-Modified-Since", lastModified)
-	}
-
-	cfg := appconfig.GetConfig()
-	if cfg.HwidEnabled && cfg.Hwid != "" {
-		req.Header.Set("x-hwid", cfg.Hwid)
-		req.Header.Set("x-device-os", appconfig.Platform())
-		req.Header.Set("x-ver-os", appconfig.KernelVersion())
-		req.Header.Set("x-device-model", appconfig.DistroModel())
-	}
-	req.Header.Set("user-agent", cfg.UserAgent)
-
-	resp, err := subClient.Do(req)
-	if err != nil {
-		return "", nil, fmt.Errorf("subscription request failed: %w", sanitizeTransportError(err))
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotModified {
-		return "", resp, errNotModified
-	}
-	if resp.StatusCode != 200 {
-		return "", nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	if resp.ContentLength > maxSubBytes {
-		return "", nil, fmt.Errorf("subscription body exceeds %d MiB", maxSubBytes>>20)
-	}
-
-	body := newIdleTimeoutReader(resp.Body, subIdleTimeout)
-	defer body.Close()
-
-	// Read one extra byte so "exactly the limit" is accepted and "over the
-	// limit" is a visible error instead of a silently truncated profile list.
-	bodyBytes, err := readLimitedBody(body, maxSubBytes)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return string(bodyBytes), resp, nil
-}
-
-func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
-	bodyBytes, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("read subscription body: %w", err)
-	}
-	if int64(len(bodyBytes)) > limit {
-		return nil, fmt.Errorf("subscription body exceeds %d MiB", limit>>20)
-	}
-	return bodyBytes, nil
 }
 
 const (

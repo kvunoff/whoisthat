@@ -22,6 +22,8 @@ type SubscriptionFields struct {
 }
 
 func (db *DB) MergeSubscriptionFields(group_id int, f SubscriptionFields) (structs.Group, error) {
+	unlock := db.lockGroup(group_id)
+	defer unlock()
 	db.mu.Lock()
 	defer db.mu.Unlock()
 

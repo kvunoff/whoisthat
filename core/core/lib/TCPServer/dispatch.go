@@ -180,6 +180,14 @@ func (s *Server) dispatch(handler cmd.Cmd, raw_tcp_message structs.TCPMessage) b
 		}
 		go handler.UpdateSubscription(data, s.proxy_manager)
 
+	case "cancel-subscription":
+		var data structs.CancelSubscriptionData
+		if err := json.Unmarshal(raw_tcp_message.Data, &data); err != nil {
+			logger.Warnf("Invalid body for %s: %v", raw_tcp_message.Msg, err)
+			return false
+		}
+		handler.CancelSubscription(data)
+
 	case "enable-tun":
 		var data structs.EnableTunData
 		if err := json.Unmarshal(raw_tcp_message.Data, &data); err != nil {
