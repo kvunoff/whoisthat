@@ -57,3 +57,36 @@ func TestEnsureGlobalCopiesWithoutAssets(t *testing.T) {
 		t.Error("missing global assets must not report success")
 	}
 }
+
+func TestCopyAssetReplacesWithoutTruncatingHardlink(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src.dat")
+	if err := os.WriteFile(src, []byte("new asset"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "dst.dat")
+	if err := os.WriteFile(dst, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved := dst + ".saved"
+	if err := os.Link(dst, saved); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyAsset(src, dst); err != nil {
+		t.Fatalf("copyAsset: %v", err)
+	}
+	old, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(old) != "old" {
+		t.Fatalf("hardlinked copy was truncated: %q", old)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new asset" {
+		t.Fatalf("dst = %q, want new asset", got)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"whoisthat-core/lib/crypto"
 	"whoisthat-core/structs"
+	"whoisthat-core/utils"
 )
 
 func TestUndecryptableDatabaseBecomesReadOnly(t *testing.T) {
@@ -49,6 +50,58 @@ func TestUndecryptableDatabaseBecomesReadOnly(t *testing.T) {
 	}
 	if string(after) != string(wrapper) {
 		t.Error("the undecryptable file must be left untouched")
+	}
+}
+
+func TestLinkTreeKeepsSnapshotContent(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	live := filepath.Join(src, "live.json")
+	if err := os.WriteFile(live, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkTree(src, dst); err != nil {
+		t.Fatalf("linkTree: %v", err)
+	}
+
+	liveInfo, err := os.Stat(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapInfo, err := os.Stat(filepath.Join(dst, "live.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(liveInfo, snapInfo) {
+		t.Fatal("snapshot file is not a hardlink")
+	}
+
+	if err := utils.AtomicWriteFile(live, []byte("new"), 0600); err != nil {
+		t.Fatalf("AtomicWriteFile: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "live.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old" {
+		t.Fatalf("snapshot content = %q, want old", got)
+	}
+}
+
+func TestLinkTreeSkipsStaging(t *testing.T) {
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, ".new-1-1-1"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, ".new-1-1-1", "x"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if err := linkTree(src, dst); err != nil {
+		t.Fatalf("linkTree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, ".new-1-1-1")); !os.IsNotExist(err) {
+		t.Fatal("staging dir linked into snapshot")
 	}
 }
 
