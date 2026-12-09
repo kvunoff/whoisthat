@@ -125,6 +125,9 @@ func copyTree(src, dst string) error {
 		}
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
+			if isStagingName(info.Name()) || strings.HasSuffix(info.Name(), ".tmp") {
+				return filepath.SkipDir
+			}
 			return os.MkdirAll(target, 0700)
 		}
 		if !info.Mode().IsRegular() {

@@ -10,9 +10,39 @@ import (
 // EnsurePerms tightens permissions and reports a failure. A filesystem that
 // cannot store modes must not crash the daemon, but the gap must be visible.
 func EnsurePerms(path string, mode os.FileMode) {
-	if err := os.Chmod(path, mode); err != nil {
+	if err := os.Chmod(path, mode); err != nil && !os.IsNotExist(err) {
 		logger.Warnf("cannot set %04o on %s: %v", mode, path, err)
 	}
+}
+
+// WriteFileNoSync writes data to a fresh file without fsync. It is used for
+// group staging, where one syncfs at commit replaces per-file durability.
+// O_EXCL keeps a reused staging path from appending to an old file.
+func WriteFileNoSync(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 // AtomicWriteFile writes data to path atomically: it creates a temporary file

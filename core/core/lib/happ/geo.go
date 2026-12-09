@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -65,15 +64,14 @@ func EnsureProfileGeo(ctx context.Context, database *db.DB, profile *structs.Rou
 		}
 	}
 
-	// Prepare directories
-	geoParentDir := database.GetRoutingGeoDir(profile.GroupId, profile.Id)
-	versionDir := strconv.FormatInt(now, 10)
-	destDirRel := filepath.Join("groups", strconv.Itoa(profile.GroupId), "routing", "geo", profile.Id, versionDir)
-	destDirAbs := filepath.Join(database.Path, destDirRel)
-	tmpDirAbs := destDirAbs + ".tmp"
+	// Prepare directories. The download stays outside the live group so the
+	// group exchange can never lose it; InstallGeoDir promotes it under db.mu.
+	version := strconv.FormatInt(time.Now().UnixNano(), 10)
+	destDirRel := filepath.Join("groups", strconv.Itoa(profile.GroupId), "routing", "geo", profile.Id, version)
 
-	if err := os.MkdirAll(tmpDirAbs, 0700); err != nil {
-		return fmt.Errorf("failed to create tmp geo directory: %w", err)
+	tmpDirAbs, err := database.NewGeoStagingDir(profile.GroupId)
+	if err != nil {
+		return fmt.Errorf("failed to create geo staging directory: %w", err)
 	}
 
 	var downloadErr error
@@ -116,32 +114,15 @@ func EnsureProfileGeo(ctx context.Context, database *db.DB, profile *structs.Rou
 		}
 	}
 
-	// Check if group and profile still exist before committing
-	latest, err := database.LoadRoutingProfile(profile.GroupId, profile.Id)
+	latest, found, err := database.InstallGeoDir(profile.GroupId, profile.Id, tmpDirAbs, destDirRel, now)
 	if err != nil {
-		_ = os.RemoveAll(tmpDirAbs)
-		return nil // Profile was deleted while downloading
+		downloadErr = err
+		return err
 	}
-
-	// Atomically move tmp dir to final destination
-	if err := os.Rename(tmpDirAbs, destDirAbs); err != nil {
-		downloadErr = fmt.Errorf("failed to commit geo dir: %w", err)
-		return downloadErr
+	if !found {
+		return nil // Profile was deleted while downloading.
 	}
-
-	latest.GeoDir = destDirRel
-	latest.GeoUpdatedAt = now
-	latest.State = "ready"
-	latest.LastError = ""
 	*profile = latest
-
-	if err := database.SaveRoutingProfile(latest); err != nil {
-		return fmt.Errorf("failed to save profile after geo update: %w", err)
-	}
-
-	// Prune older geo versions (keep current and 1 previous)
-	pruneOldGeoDirs(geoParentDir, versionDir)
-
 	return nil
 }
 
@@ -241,29 +222,6 @@ func copyGlobalAsset(filename string, destPath string) error {
 
 	_, err = io.Copy(dst, src)
 	return err
-}
-
-func pruneOldGeoDirs(parentDir string, currentVersion string) {
-	entries, err := os.ReadDir(parentDir)
-	if err != nil {
-		return
-	}
-
-	var versions []string
-	for _, entry := range entries {
-		if entry.IsDir() && entry.Name() != currentVersion && !strings.HasSuffix(entry.Name(), ".tmp") {
-			versions = append(versions, entry.Name())
-		}
-	}
-
-	sort.Strings(versions)
-	// Keep 1 previous version for safety, delete older
-	if len(versions) > 1 {
-		toDelete := versions[:len(versions)-1]
-		for _, v := range toDelete {
-			_ = os.RemoveAll(filepath.Join(parentDir, v))
-		}
-	}
 }
 
 func maskURL(raw string) string {

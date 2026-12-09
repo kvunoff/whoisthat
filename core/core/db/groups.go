@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"whoisthat-core/lib/logger"
 	"whoisthat-core/structs"
@@ -192,16 +194,28 @@ func (db *DB) getGroupDataAndProfiles(group_id int) (structs.GroupWithProfiles, 
 
 func (db *DB) DeleteGroup(id int) error {
 	db.mu.Lock()
-	defer db.mu.Unlock()
-	return db.deleteGroup(id)
+	trash, err := db.deleteGroup(id)
+	db.mu.Unlock()
+
+	if trash != "" {
+		if rmErr := os.RemoveAll(trash); rmErr != nil {
+			logger.Warnf("db: cannot remove deleted group %s: %v", trash, rmErr)
+		}
+	}
+	return err
 }
 
-func (db *DB) deleteGroup(id int) error {
+func (db *DB) deleteGroup(id int) (trash string, err error) {
 	group_config_dir := db.GetGroupDirPath(id)
-	err := os.RemoveAll(group_config_dir)
-	if err != nil {
-		return fmt.Errorf("Failed to delete group dir %w", err)
+	trash = filepath.Join(db.GetGroupsDirPath(), fmt.Sprintf("%s%d-%d-%d",
+		groupDeletePrefix, id, os.Getpid(), time.Now().UnixNano()))
+	if err := os.Rename(group_config_dir, trash); err != nil {
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("Failed to move group dir aside %w", err)
+		}
+		trash = ""
 	}
+
 	if db_config, err := db.loadDBConfig(); err == nil {
 		var newOrder []int
 		for _, gid := range db_config.GroupOrder {
@@ -214,7 +228,7 @@ func (db *DB) deleteGroup(id int) error {
 			logger.Warnf("db: cannot persist group order: %v", err)
 		}
 	}
-	return nil
+	return trash, nil
 }
 
 func (db *DB) AddGroup(name string, subscription_url string) (structs.GroupAdded, error) {

@@ -73,7 +73,14 @@ func (cmd *Cmd) AddGroup(data structs.AddGroupData, proxy_manager *mainproxy.Pro
 }
 
 func (cmd *Cmd) AddProfiles(data structs.AddProfilesData) {
-	var profiles_added structs.ProfilesAdded = lib.AddProfiles(cmd.DB, data)
+	profiles_added, err := lib.AddProfiles(cmd.DB, data)
+	if err != nil {
+		logger.Warnf("failed to add profiles: %v", err)
+		cmd.warn("add-profiles-failed", "there was an error adding profiles")
+		// Keep the request terminal for clients that only wait for this frame.
+		cmd.send("profiles-added", structs.ProfilesAdded{Profiles: []structs.Profile{}})
+		return
+	}
 	cmd.send("profiles-added", profiles_added)
 }
 
