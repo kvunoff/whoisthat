@@ -59,7 +59,7 @@ func (db *DB) snapshotDaily() {
 	dest := filepath.Join(db.backupsDir(), snapshotPrefix+day)
 	tmp := dest + ".tmp"
 	_ = os.RemoveAll(tmp)
-	if err := copyTree(db.Path, tmp); err != nil {
+	if err := linkTree(db.Path, tmp); err != nil {
 		logger.Warnf("db: daily snapshot failed: %v", err)
 		_ = os.RemoveAll(tmp)
 		return
@@ -113,7 +113,8 @@ func (db *DB) RestoreSnapshot() (string, error) {
 }
 
 // copyTree copies a directory recursively, keeping only files and dirs and
-// forcing owner-only permissions.
+// forcing owner-only permissions. It is used by RestoreSnapshot, where the
+// live database must not share inodes with the backup.
 func copyTree(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -125,7 +126,7 @@ func copyTree(src, dst string) error {
 		}
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
-			if isStagingName(info.Name()) || strings.HasSuffix(info.Name(), ".tmp") {
+			if skipSnapshotDir(info.Name()) {
 				return filepath.SkipDir
 			}
 			return os.MkdirAll(target, 0700)
@@ -135,6 +136,39 @@ func copyTree(src, dst string) error {
 		}
 		return copyFile(path, target)
 	})
+}
+
+// linkTree creates a snapshot with hardlinks where the filesystem allows it.
+// Every database write replaces a file via rename, so a later update breaks
+// the link instead of changing the snapshot.
+func linkTree(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			if skipSnapshotDir(info.Name()) {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(target, 0700)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if err := os.Link(path, target); err == nil {
+			return nil
+		}
+		return copyFile(path, target)
+	})
+}
+
+func skipSnapshotDir(name string) bool {
+	return isStagingName(name) || strings.HasSuffix(name, ".tmp")
 }
 
 func copyFile(src, dst string) error {
