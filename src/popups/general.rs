@@ -79,7 +79,7 @@ pub(crate) async fn handle_popup_input(
                     let _ = client.repair_config().await;
                 }
                 if db {
-                    let _ = client.restore_db().await;
+                    let _ = client.restore_db(None).await;
                 }
                 app.msg("Restoring...");
                 app.focus = Focus::LeftPanel;

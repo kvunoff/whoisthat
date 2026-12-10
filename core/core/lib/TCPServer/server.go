@@ -294,6 +294,9 @@ func (s *Server) handleConnection(cc *clientConn, clientID string, requireAuth b
 		// read the id of a later request.
 		handler := baseHandler
 		handler.RequestID = raw_tcp_message.ID
+		handler.Reply = func(msg string, obj any) {
+			cc.enqueue(lib.CreateJsonNotificationWithID(msg, obj, raw_tcp_message.ID))
+		}
 		// Name and id only: payloads may contain subscription URIs/tokens.
 		logger.Debugf("ipc: %s (id=%q) from %s", raw_tcp_message.Msg, raw_tcp_message.ID, conn.RemoteAddr())
 		if raw_tcp_message.WantResult {

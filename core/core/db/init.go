@@ -32,6 +32,7 @@ func (db *DB) Initialize() {
 	// Restore a group left in fallback staging and remove every other staging
 	// artifact before a snapshot can copy it.
 	recovered := db.recoverGroupStaging() == nil
+	db.cleanupStaleSnapshotTemps()
 	// Keep a daily copy before anything can rewrite the files. Never snapshot a
 	// database the current key cannot open: that copy would be useless.
 	if recovered && db.KeyPath != "" {

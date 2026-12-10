@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"whoisthat-core/lib/crypto"
 	"whoisthat-core/structs"
 	"whoisthat-core/utils"
@@ -105,6 +106,150 @@ func TestLinkTreeSkipsStaging(t *testing.T) {
 	}
 }
 
+func TestSnapshotDaysRejectsTempsAndGarbage(t *testing.T) {
+	root := t.TempDir()
+	d := &DB{Path: filepath.Join(root, "db")}
+	for _, name := range []string{
+		"db-20260101",
+		"db-20260102.tmp",
+		"db-garbage",
+		"db-20261301",
+	} {
+		if err := os.MkdirAll(filepath.Join(d.backupsDir(), name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := d.snapshotDays()
+	if len(got) != 1 || got[0] != "20260101" {
+		t.Fatalf("snapshotDays() = %v, want [20260101]", got)
+	}
+	if d.latestSnapshotDay() != "20260101" {
+		t.Fatalf("latestSnapshotDay() = %q, want 20260101", d.latestSnapshotDay())
+	}
+	if got := d.Status().SnapshotAt; got != "20260101" {
+		t.Fatalf("Status().SnapshotAt = %q, want 20260101", got)
+	}
+}
+
+func TestListSnapshotsNewestFirstAndSized(t *testing.T) {
+	root := t.TempDir()
+	d := &DB{Path: filepath.Join(root, "db")}
+	for day, size := range map[string]int{
+		"20260101": 3,
+		"20260102": 5,
+	} {
+		dir := filepath.Join(d.backupsDir(), "db-"+day)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "f"), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	backups, err := d.ListSnapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 2 {
+		t.Fatalf("len(backups) = %d, want 2", len(backups))
+	}
+	if backups[0].Day != "20260102" || backups[1].Day != "20260101" {
+		t.Fatalf("backups order = %v, want newest first", []string{backups[0].Day, backups[1].Day})
+	}
+	if backups[0].SizeBytes != 5 || backups[0].ModifiedAt == 0 {
+		t.Fatalf("backup metadata = %+v", backups[0])
+	}
+}
+
+func TestListSnapshotsReturnsEmptySlice(t *testing.T) {
+	d := &DB{Path: filepath.Join(t.TempDir(), "db")}
+	backups, err := d.ListSnapshots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backups == nil || len(backups) != 0 {
+		t.Fatalf("ListSnapshots() = %#v, want a non-nil empty slice", backups)
+	}
+}
+
+func TestRestoreSnapshotChosenDay(t *testing.T) {
+	root := t.TempDir()
+	d := &DB{Path: filepath.Join(root, "db")}
+	if err := os.MkdirAll(d.Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Path, "live"), []byte("live"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(d.backupsDir(), "db-20250101")
+	if err := os.MkdirAll(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "old"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	day, err := d.RestoreSnapshot("20250101")
+	if err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	if day != "20250101" {
+		t.Fatalf("restored day = %q, want 20250101", day)
+	}
+	if got, err := os.ReadFile(filepath.Join(d.Path, "old")); err != nil || string(got) != "old" {
+		t.Fatalf("restored file = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(d.Path, "live")); !os.IsNotExist(err) {
+		t.Fatal("live database was not moved aside")
+	}
+}
+
+func TestRestoreSnapshotRejectsUnknownDay(t *testing.T) {
+	root := t.TempDir()
+	d := &DB{Path: filepath.Join(root, "db")}
+	if err := os.MkdirAll(d.Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(d.Path, "live")
+	if err := os.WriteFile(live, []byte("live"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(d.backupsDir(), "db-20250101"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.RestoreSnapshot("../../etc"); err == nil {
+		t.Fatal("path traversal day must be rejected")
+	}
+	if _, err := d.RestoreSnapshot("20990101"); err == nil {
+		t.Fatal("unknown day must be rejected")
+	}
+	if got, err := os.ReadFile(live); err != nil || string(got) != "live" {
+		t.Fatalf("live database changed after a rejected restore: %q, %v", got, err)
+	}
+}
+
+func TestSnapshotDailyCleansStaleTempsBeforeEarlyReturn(t *testing.T) {
+	root := t.TempDir()
+	d := &DB{Path: filepath.Join(root, "db"), KeyPath: filepath.Join(root, "db.key")}
+	today := time.Now().Format("20060102")
+	if err := os.MkdirAll(filepath.Join(d.backupsDir(), "db-"+today), 0700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(d.backupsDir(), "db-20260101.tmp")
+	if err := os.MkdirAll(stale, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	d.snapshotDaily()
+
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("stale snapshot temp survived the daily early return")
+	}
+}
+
 func TestSnapshotDailyIsIdempotentAndRestorable(t *testing.T) {
 	root := t.TempDir()
 	d := &DB{Path: filepath.Join(root, "db"), KeyPath: filepath.Join(root, "db.key")}
@@ -124,7 +269,7 @@ func TestSnapshotDailyIsIdempotentAndRestorable(t *testing.T) {
 	if err := os.RemoveAll(d.Path); err != nil {
 		t.Fatal(err)
 	}
-	restored, err := d.RestoreSnapshot()
+	restored, err := d.RestoreSnapshot("")
 	if err != nil {
 		t.Fatalf("RestoreSnapshot: %v", err)
 	}

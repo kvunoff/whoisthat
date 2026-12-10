@@ -18,7 +18,10 @@ type Cmd struct {
 	TunManager *tunmode.TunModeManager
 	// RequestID is echoed on notifications produced by the current request.
 	// Empty for UDS/TUI traffic that does not opt into correlation.
-	RequestID      string
+	RequestID string
+	// Reply sends one frame to the connection that issued the current
+	// request. Nil for background work and unit tests that only set Broadcast.
+	Reply          func(msg string, obj any)
 	OperationReply func(structs.OperationResult)
 
 	// background tracks subscription refreshes started by AddGroup/UpdateGroup.
@@ -201,4 +204,20 @@ func (cmd *Cmd) reloadRouting(pm *mainproxy.ProxyManager, tunName string) {
 
 func (cmd *Cmd) send(msg string, obj any) {
 	cmd.Broadcast(lib.CreateJsonNotificationWithID(msg, obj, cmd.RequestID))
+}
+
+// reply sends a frame only to the connection that issued the request. It
+// returns false when no request-scoped channel is available (background work
+// or a unit test).
+func (cmd *Cmd) reply(msg string, obj any) bool {
+	if cmd.Reply == nil {
+		return false
+	}
+	cmd.Reply(msg, obj)
+	return true
+}
+
+func (cmd *Cmd) replyWarn(key string, msg string) bool {
+	logger.Debugf("reply warn %s: %s", key, msg)
+	return cmd.reply("warn", structs.Warning{Key: key, Content: msg})
 }

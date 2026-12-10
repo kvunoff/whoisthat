@@ -248,9 +248,19 @@ impl CoreClient {
         self.writer.lock().await.send("repair-config", &()).await
     }
 
-    /// Restore the encrypted database from the newest daily snapshot.
-    pub async fn restore_db(&self) -> std::io::Result<()> {
-        self.writer.lock().await.send("restore-db", &()).await
+    /// Restore the encrypted database from a daily snapshot. `None` restores
+    /// the newest one, matching older cores.
+    pub async fn restore_db(&self, day: Option<&str>) -> std::io::Result<()> {
+        self.writer
+            .lock()
+            .await
+            .send(
+                "restore-db",
+                &RestoreDbData {
+                    day: day.unwrap_or_default().to_string(),
+                },
+            )
+            .await
     }
 
     pub async fn rename_profile(

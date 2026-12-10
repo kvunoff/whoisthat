@@ -193,8 +193,9 @@ Snapshots are point-in-time copies of the database, created when the core
 starts, at most once per day; the last three are kept. On filesystems that
 support hardlinks, regular files are hardlinked; otherwise the core falls back
 to copying. Because database writes replace files by rename, later updates do
-not mutate an existing snapshot. Restore copies the snapshot back, so the live
-database and the backup do not share inodes.
+not mutate an existing snapshot. A `db-YYYYMMDD.tmp` directory left by a crash
+is not a valid snapshot and is removed on the next start. Restore copies the
+snapshot back, so the live database and the backup do not share inodes.
 
 For an encrypted database the snapshot files stay encrypted and can only be
 restored with the same `db.key`. A snapshot is skipped when the current key
@@ -217,9 +218,18 @@ When the TUI connects and `application-state` reports `config_status` or
 - <kbd>Esc</kbd> postpones the repair and leaves the damaged files untouched for
   manual inspection.
 
-The prompt is TUI-only: the CLI has no `repair`/`restore` command. Both
-operations are also available as IPC commands (`repair-config`, `restore-db`)
-if you are writing your own client — see [Wire Protocol](/reference/protocol).
+The prompt restores the newest snapshot. The CLI can list snapshots and restore
+a specific day without the TUI:
+
+```bash
+whoisthat core backups
+whoisthat core restore --day 20261209 --yes
+```
+
+`core restore` without `--day` uses the newest snapshot. Both commands need a
+running core and do not spawn one. The same operations are available as IPC
+commands (`repair-config`, `restore-db`, `list-db-backups`) if you are writing
+your own client — see [Wire Protocol](/reference/protocol).
 
 Status values to look for in `application-state` / `whoisthat doctor`:
 
@@ -243,8 +253,8 @@ that was set aside during a write is kept as
 
 ## Manual database restore
 
-Prefer the in-app repair. If you need to do it by hand, keep the current
-directory:
+Prefer `whoisthat core restore --day YYYYMMDD --yes` or the in-app repair. If
+you need to do it by hand, keep the current directory:
 
 ```bash
 systemctl --user stop whoisthat-core 2>/dev/null || pkill -TERM -x whoisthat-core

@@ -6,10 +6,10 @@ use crate::core_client::connection::CoreConnection;
 use crate::lifecycle::{self, Backend};
 use crate::{platform, systemd};
 
-use super::super::args::{CoreCmd, GlobalArgs};
+use super::super::args::{CoreCmd, GlobalArgs, RestoreArgs};
 use super::super::client::{Reply, Session, endpoint};
 use super::super::error::CliError;
-use super::super::output::Out;
+use super::super::output::{Out, format_bytes, format_epoch, print_table};
 
 pub async fn dispatch(g: &GlobalArgs, cmd: CoreCmd) -> Result<(), CliError> {
     match cmd {
@@ -18,7 +18,75 @@ pub async fn dispatch(g: &GlobalArgs, cmd: CoreCmd) -> Result<(), CliError> {
         CoreCmd::Stop => stop(g).await,
         CoreCmd::Restart => restart(g).await,
         CoreCmd::Version => super::connection::version(g).await,
+        CoreCmd::Backups => backups(g).await,
+        CoreCmd::Restore(args) => restore(g, args).await,
     }
+}
+
+async fn backups(g: &GlobalArgs) -> Result<(), CliError> {
+    let out = Out::new(g);
+    let mut session = Session::open(g).await?;
+    let backups = session.db_backups().await?;
+
+    if g.json {
+        out.json(&backups);
+        return Ok(());
+    }
+    if backups.is_empty() {
+        out.line("No database snapshots available.");
+        return Ok(());
+    }
+
+    let rows: Vec<Vec<String>> = backups
+        .iter()
+        .map(|b| {
+            vec![
+                b.day.clone(),
+                format_bytes(b.size_bytes),
+                format_epoch(b.modified_at),
+            ]
+        })
+        .collect();
+    print_table(&["DAY", "SIZE", "MODIFIED"], &rows);
+    Ok(())
+}
+
+async fn restore(g: &GlobalArgs, args: RestoreArgs) -> Result<(), CliError> {
+    if !args.yes {
+        return Err(CliError::Usage(
+            "core restore is destructive; pass --yes to confirm".into(),
+        ));
+    }
+    if let Some(day) = &args.day
+        && (day.len() != 8 || !day.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(CliError::Usage(
+            "--day must be a YYYYMMDD date (for example 20261209)".into(),
+        ));
+    }
+
+    let out = Out::new(g);
+    let mut session = Session::open(g).await?;
+    let day = match args.day.as_deref() {
+        Some(day) => day.to_string(),
+        None => {
+            let state = session.state().await?;
+            let day = state.db_status.snapshot_at;
+            if day.is_empty() {
+                return Err(CliError::Core(
+                    "no database snapshot is available to restore".into(),
+                ));
+            }
+            day
+        }
+    };
+
+    session.restore_db(args.day.as_deref()).await?;
+    out.ok(
+        format!("Restored database snapshot {day}."),
+        serde_json::json!({"day": day}),
+    );
+    Ok(())
 }
 
 async fn status(g: &GlobalArgs) -> Result<(), CliError> {

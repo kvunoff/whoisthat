@@ -78,7 +78,8 @@ On older cores, use the legacy broadcasts and request-scoped warnings.
 
 When `ipc_features` contains `config-state`, `application-state.proxy_ports`
 reports the configured `socks_port` and `http_port` on loopback. Zero means
-the listener is disabled. The `autoconnect.target` field in `application-state`
+the listener is disabled. `db-snapshots` advertises `list-db-backups` and the
+optional `day` field on `restore-db`. The `autoconnect.target` field in `application-state`
 and the `target` in `autoconnect-updated` hold a profile reference
 `{"group_id": int, "id": int}` when configured. Connecting interactively
 leaves the saved target unchanged. `set-autoconnect-failed` reports a failed
@@ -140,14 +141,23 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | `set-active-routing-profile` | `{"group_id": int, "profile_id": "string"}` (`"off"` deactivates) | `group-updated`, then `subscription-updated` after any geo refresh |
 | `delete-routing-profile` | `{"group_id": int, "profile_id": "string"}` | `subscription-updated` |
 | `repair-config` | `{}` | Restores `config.json` from the last known good copy and replies with `application-state`. |
-| `restore-db` | `{}` | Replaces the encrypted database with the newest daily snapshot and replies with `application-state`. |
+| `list-db-backups` | `{}` | `db-backups` with valid daily snapshots, newest first. **Request-scoped:** only the requesting connection receives it. Requires `db-snapshots`. |
+| `restore-db` | `{"day": "YYYYMMDD"?}` | Replaces the encrypted database with the requested snapshot, or the newest one when `day` is omitted/empty, and replies with `application-state`. `day` requires `db-snapshots`; older cores ignore it and restore the newest snapshot. |
+
+### Request-scoped replies
+
+`db-backups` is sent only to the connection that issued `list-db-backups`; it is
+never broadcast. Full `application-state` replies and mutation notifications
+still go to every client. Clients should correlate the reply with their request
+`id`; a client that does not request `list-db-backups` never sees the frame.
 
 ---
 
-## Core Notifications (Core → All Clients)
+## Core Notifications (broadcast unless noted)
 
 | Notification (`msg`) | `data` Object Payload | Description |
 | :--- | :--- | :--- |
+| `db-backups` | `{"backups": [{"day": "YYYYMMDD", "size_bytes": int, "modified_at": int?}]}` | Response to `list-db-backups`, newest first. `size_bytes` is the logical size of regular files (hardlinks are counted per path); `modified_at` is the snapshot directory mtime. Request-scoped, never broadcast. |
 | `application-state` | Complete system state | Response to `get-application-state` (the TUI requests it on connect). Includes groups, profiles, active connection, TUN status, `tun_name`, `test_config`, `anti_dpi`, and configurations. `tun_name`/`test_config` are authoritative: the TUI mirrors them into `config.toml` instead of the other way around. `anti_dpi` is absent only when the running core predates global anti-DPI. `network_settings` carries `tun_mtu` and `dns_servers`; it is absent only when the running core predates the TUN/DNS settings block, and clients must then show `unsupported (core)` instead of substituting defaults. `config_status` (`ok`/`missing`/`corrupt`/`repaired`) and `db_status` (`ok`/`read-only` plus `snapshot_at`) report unreadable files so the TUI can offer a one-click restore. |
 | `profile-details` | `{"group_id": int, "id": int, "transport": "str"?, "security": "str"?, "sni": "str"?, "flow": "str"?, "alpn": "str"?, "path": "str"?, "host": "str"?, "service_name": "str"?, "mode": "str"?, "fingerprint": "str"?, "public_key": "str"?, "short_id": "str"?, "spider_x": "str"?, "obfs": "str"?, "cipher": "str"?, "allow_insecure": bool?}` | Response to `get-profile-details` for a managed JSON profile. Contains display-only stream metadata extracted from the provider config; credentials are never included. Empty fields mean the provider config does not specify them. |
 | `status-changed` | `{"connection": "connected" \| "disconnected", "profile": { ... }, "connected_at": int, "reason": "string"?}` | Fired when VPN connects or disconnects. `reason` is present when the connection dropped unexpectedly. |

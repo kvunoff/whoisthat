@@ -61,6 +61,35 @@ func waitForMessage(t *testing.T, ch chan []byte, expectedMsg string, timeout ti
 	}
 }
 
+func TestListDBBackupsUsesRequestScopedReply(t *testing.T) {
+	cmd := &Cmd{DB: &db.DB{Path: t.TempDir()}}
+	broadcast := false
+	cmd.Broadcast = func([]byte) { broadcast = true }
+
+	var gotMsg string
+	var gotObj any
+	cmd.Reply = func(msg string, obj any) {
+		gotMsg = msg
+		gotObj = obj
+	}
+
+	cmd.ListDBBackups()
+
+	if broadcast {
+		t.Fatal("db-backups must not be broadcast")
+	}
+	if gotMsg != "db-backups" {
+		t.Fatalf("reply msg = %q, want db-backups", gotMsg)
+	}
+	backups, ok := gotObj.(structs.DBBackups)
+	if !ok {
+		t.Fatalf("reply payload type = %T, want structs.DBBackups", gotObj)
+	}
+	if backups.Backups == nil || len(backups.Backups) != 0 {
+		t.Fatalf("backups = %#v, want a non-nil empty slice", backups.Backups)
+	}
+}
+
 func TestAddGroup_WithSubscriptionUrl_AutoUpdates(t *testing.T) {
 	cmd, pm, msgChan := newTestCmd(t)
 

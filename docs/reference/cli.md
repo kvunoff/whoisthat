@@ -357,9 +357,19 @@ whoisthat core start
 whoisthat core stop
 whoisthat core restart
 whoisthat core version
+whoisthat core backups
+whoisthat core restore --day 20261209 --yes
 ```
 
 * Read-only commands never spawn the daemon. `core status` reports `running: false` offline.
+* `core backups` lists the daily database snapshots, newest first, with their logical size and
+  modification time. `--json` returns `[{day, size_bytes, modified_at}]`. It requires a running
+  core; `core start` first if needed.
+* `core restore` replaces the encrypted database with a daily snapshot. Without `--day` it restores
+  the newest one; `--day YYYYMMDD` selects another. The command is destructive, requires `--yes`,
+  and does not spawn a stopped core. `--json` returns `{"ok":true,"result":{"day":"YYYYMMDD"}}`.
+  Restoring needs the same `db.key` that encrypted the snapshot. An active connection keeps
+  running with the old Xray config until you reconnect.
 * Mutating commands (`connect`, `sub *`, `settings set` for core keys, …) start the daemon unless
   `--no-spawn` is set.
 * `core restart` uses `systemctl --user restart whoisthat-core.service` when the unit is enabled;
