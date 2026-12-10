@@ -20,9 +20,25 @@ func (cmd *Cmd) RepairConfig(proxy_manager *proxy.ProxyManager, tun_manager *tun
 	cmd.GetApplicationState(structs.GetApplicationStateData{}, proxy_manager, tun_manager)
 }
 
-// RestoreDB replaces the database with the newest daily snapshot.
-func (cmd *Cmd) RestoreDB(proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) {
-	day, err := cmd.DB.RestoreSnapshot()
+// ListDBBackups reports the valid daily snapshots to the requesting client.
+func (cmd *Cmd) ListDBBackups() {
+	backups, err := cmd.DB.ListSnapshots()
+	if err != nil {
+		logger.Warnf("list-db-backups: %v", err)
+		if !cmd.replyWarn("db-backups-failed", err.Error()) {
+			cmd.warn("db-backups-failed", err.Error())
+		}
+		return
+	}
+	if !cmd.reply("db-backups", structs.DBBackups{Backups: backups}) {
+		logger.Warn("list-db-backups: no request-scoped reply channel")
+	}
+}
+
+// RestoreDB replaces the database with the requested daily snapshot, or the
+// newest one when the request has no day.
+func (cmd *Cmd) RestoreDB(data structs.RestoreDBData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) {
+	day, err := cmd.DB.RestoreSnapshot(data.Day)
 	if err != nil {
 		logger.Warnf("restore-db: %v", err)
 		cmd.warn("db-restore-failed", err.Error())

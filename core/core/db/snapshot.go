@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"whoisthat-core/lib/logger"
+	"whoisthat-core/structs"
 )
 
 const (
@@ -28,12 +29,74 @@ func (db *DB) snapshotDays() []string {
 	}
 	var days []string
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), snapshotPrefix) {
-			days = append(days, strings.TrimPrefix(e.Name(), snapshotPrefix))
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), snapshotPrefix) {
+			continue
 		}
+		day := strings.TrimPrefix(e.Name(), snapshotPrefix)
+		// A crashed snapshot leaves db-YYYYMMDD.tmp behind. Accept only
+		// complete, valid daily directories so it is never listed or restored.
+		if _, err := time.Parse("20060102", day); err != nil {
+			continue
+		}
+		days = append(days, day)
 	}
 	sort.Strings(days)
 	return days
+}
+
+// cleanupStaleSnapshotTemps removes staging directories left by a crashed
+// snapshot. It is called before the daily idempotence check so a stale .tmp
+// does not survive just because today's snapshot already exists.
+func (db *DB) cleanupStaleSnapshotTemps() {
+	entries, err := os.ReadDir(db.backupsDir())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() && strings.HasPrefix(name, snapshotPrefix) && strings.HasSuffix(name, ".tmp") {
+			_ = os.RemoveAll(filepath.Join(db.backupsDir(), name))
+		}
+	}
+}
+
+// ListSnapshots returns valid daily snapshots, newest first. Size is logical
+// file size, so hardlinks are counted once per path, not once on disk.
+func (db *DB) ListSnapshots() ([]structs.DBBackup, error) {
+	backups := []structs.DBBackup{}
+	days := db.snapshotDays()
+	for i := len(days) - 1; i >= 0; i-- {
+		day := days[i]
+		dir := filepath.Join(db.backupsDir(), snapshotPrefix+day)
+		info, err := os.Stat(dir)
+		if err != nil {
+			continue
+		}
+		size, err := snapshotSize(dir)
+		if err != nil {
+			continue
+		}
+		backups = append(backups, structs.DBBackup{
+			Day:        day,
+			SizeBytes:  size,
+			ModifiedAt: info.ModTime().Unix(),
+		})
+	}
+	return backups, nil
+}
+
+func snapshotSize(root string) (int64, error) {
+	var size int64
+	err := filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			size += info.Size()
+		}
+		return nil
+	})
+	return size, err
 }
 
 func (db *DB) latestSnapshotDay() string {
@@ -49,6 +112,7 @@ func (db *DB) latestSnapshotDay() string {
 // Skipped for test databases (no dedicated key path) and when the current key
 // already fails to open the files: that copy would be worthless.
 func (db *DB) snapshotDaily() {
+	db.cleanupStaleSnapshotTemps()
 	day := time.Now().Format("20060102")
 	for _, d := range db.snapshotDays() {
 		if d == day {
@@ -79,9 +143,10 @@ func (db *DB) snapshotDaily() {
 	}
 }
 
-// RestoreSnapshot replaces the database with the newest daily snapshot and
-// keeps the unreadable copy next to it for inspection.
-func (db *DB) RestoreSnapshot() (string, error) {
+// RestoreSnapshot replaces the database with the newest daily snapshot, or
+// with the requested day, and keeps the unreadable copy next to it for
+// inspection. An empty day keeps the old "newest" behavior.
+func (db *DB) RestoreSnapshot(requestedDay string) (string, error) {
 	unlockMaintenance := db.lockMaintenance()
 	defer unlockMaintenance()
 	db.mu.Lock()
@@ -92,6 +157,19 @@ func (db *DB) RestoreSnapshot() (string, error) {
 		return "", errors.New("no database backup available yet")
 	}
 	day := days[len(days)-1]
+	if requestedDay != "" {
+		found := false
+		for _, candidate := range days {
+			if candidate == requestedDay {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("unknown database snapshot %q", requestedDay)
+		}
+		day = requestedDay
+	}
 	src := filepath.Join(db.backupsDir(), snapshotPrefix+day)
 
 	broken := db.Path + ".broken-" + time.Now().Format("20060102-150405")

@@ -179,6 +179,18 @@ pub enum CoreCmd {
     Stop,
     Restart,
     Version,
+    Backups,
+    Restore(RestoreArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RestoreArgs {
+    /// Snapshot day in YYYYMMDD form; defaults to the newest snapshot
+    #[arg(long, value_name = "YYYYMMDD")]
+    pub day: Option<String>,
+    /// Confirm the destructive restore
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Args)]

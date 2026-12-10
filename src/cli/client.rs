@@ -162,6 +162,58 @@ impl Session {
         .await
     }
 
+    /// List valid database snapshots. Old cores reject the request by timing
+    /// out, so check the feature first.
+    pub async fn db_backups(&mut self) -> Result<Vec<DbBackup>, CliError> {
+        let state = self.state().await?;
+        if !has_feature(&state, "db-snapshots") {
+            return Err(CliError::Core(
+                "the running core does not support listing database snapshots; update whoisthat-core"
+                    .into(),
+            ));
+        }
+        let reply: DbBackups = self
+            .request(
+                "list-db-backups",
+                &ListDbBackupsData {},
+                Reply::Id {
+                    expect: &["db-backups"],
+                    fatal_warns: &["db-backups-failed"],
+                },
+            )
+            .await?;
+        Ok(reply.backups)
+    }
+
+    /// Restore a database snapshot. `None` keeps the legacy "newest" behavior
+    /// so an older core can still be used; selecting a day requires the
+    /// `db-snapshots` feature.
+    pub async fn restore_db(&mut self, day: Option<&str>) -> Result<(), CliError> {
+        if day.is_some() {
+            let state = self.state().await?;
+            if !has_feature(&state, "db-snapshots") {
+                return Err(CliError::Core(
+                    "the running core does not support selecting a database snapshot; update whoisthat-core"
+                        .into(),
+                ));
+            }
+        }
+        let data = RestoreDbData {
+            day: day.unwrap_or_default().to_string(),
+        };
+        let _: ApplicationState = self
+            .request(
+                "restore-db",
+                &data,
+                Reply::Id {
+                    expect: &["application-state"],
+                    fatal_warns: &["db-restore-failed"],
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn wait<T: DeserializeOwned>(
         &mut self,
         id: &str,
@@ -250,6 +302,10 @@ impl Session {
     }
 }
 
+pub(crate) fn has_feature(state: &ApplicationState, feature: &str) -> bool {
+    state.ipc_features.iter().any(|value| value == feature)
+}
+
 fn spawn_allowed(g: &GlobalArgs) -> bool {
     !g.no_spawn && g.tcp.is_none() && g.socket.is_none()
 }
@@ -313,6 +369,13 @@ mod tests {
         let (read, write) = CoreConnection::from_unix(client).into_split();
         let (_, peer) = CoreConnection::from_unix(server).into_split();
         (Session::from_connection(read, write), peer)
+    }
+
+    fn pair_with_server() -> (Session, CoreReadHalf, CoreWriteHalf) {
+        let (client, server) = UnixStream::pair().unwrap();
+        let (read, write) = CoreConnection::from_unix(client).into_split();
+        let (peer_read, peer_write) = CoreConnection::from_unix(server).into_split();
+        (Session::from_connection(read, write), peer_read, peer_write)
     }
 
     #[tokio::test]
@@ -442,6 +505,105 @@ mod tests {
                 result.unwrap();
             }
         }
+    }
+
+    fn state_json(features: serde_json::Value) -> serde_json::Value {
+        json!({
+            "groups": [],
+            "connection-status": {"connection": "disconnected", "connected_at": 0},
+            "ipc_features": features
+        })
+    }
+
+    #[tokio::test]
+    async fn db_backups_requires_feature_and_parses() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.db_backups();
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &state_json(json!(["db-snapshots"])),
+                )
+                .await
+                .unwrap();
+
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "list-db-backups");
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "db-backups",
+                    &json!({"backups": [{"day": "20261209", "size_bytes": 12, "modified_at": 1}]}),
+                )
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(operation, responder);
+        let backups = result.unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].day, "20261209");
+    }
+
+    #[tokio::test]
+    async fn db_backups_rejects_old_core() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.db_backups();
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(id, "application-state", &state_json(json!([])))
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(operation, responder);
+        let err = result.unwrap_err();
+        assert!(matches!(err, CliError::Core(message) if message.contains("does not support")));
+    }
+
+    #[tokio::test]
+    async fn restore_db_day_requires_feature() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.restore_db(Some("20261209"));
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(id, "application-state", &state_json(json!([])))
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(operation, responder);
+        let err = result.unwrap_err();
+        assert!(matches!(err, CliError::Core(message) if message.contains("does not support")));
+    }
+
+    #[tokio::test]
+    async fn restore_db_newest_sends_empty_day() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.restore_db(None);
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "restore-db");
+            assert_eq!(request.data, json!({}));
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(id, "application-state", &state_json(json!([])))
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(operation, responder);
+        result.unwrap();
     }
 
     #[test]

@@ -1,6 +1,7 @@
 package TCPServer
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -8,6 +9,19 @@ import (
 	"whoisthat-core/lib/logger"
 	"whoisthat-core/structs"
 )
+
+// decodeRestoreDBData accepts the old TUI's null payload, an omitted data
+// field, and the new {"day":"YYYYMMDD"} request.
+func decodeRestoreDBData(raw json.RawMessage) (structs.RestoreDBData, error) {
+	var data structs.RestoreDBData
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return data, nil
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return data, err
+	}
+	return data, nil
+}
 
 func (s *Server) dispatch(handler cmd.Cmd, raw_tcp_message structs.TCPMessage) bool {
 	switch raw_tcp_message.Msg {
@@ -169,8 +183,16 @@ func (s *Server) dispatch(handler cmd.Cmd, raw_tcp_message structs.TCPMessage) b
 	case "repair-config":
 		handler.RepairConfig(s.proxy_manager, s.tun_manager)
 
+	case "list-db-backups":
+		handler.ListDBBackups()
+
 	case "restore-db":
-		handler.RestoreDB(s.proxy_manager, s.tun_manager)
+		data, err := decodeRestoreDBData(raw_tcp_message.Data)
+		if err != nil {
+			logger.Warnf("Invalid body for %s: %v", raw_tcp_message.Msg, err)
+			return false
+		}
+		handler.RestoreDB(data, s.proxy_manager, s.tun_manager)
 
 	case "update-subscription":
 		var data structs.UpdateSubscriptionData

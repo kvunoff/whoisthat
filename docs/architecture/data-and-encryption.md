@@ -114,10 +114,16 @@ once per day, under `backups/db-YYYYMMDD/`, and keeps the last three. It uses
 back to copying each file. A snapshot is skipped when the current key cannot
 open the files, because the snapshot would be useless.
 
-`RestoreSnapshot` replaces the database with the newest snapshot and renames the
-unreadable copy to `db.broken-<timestamp>` for inspection. The in-app restore
-uses the same path. `db.key` is not part of the snapshot; restore the key and
-the database together.
+`RestoreSnapshot` replaces the database with the newest snapshot, or with the
+day requested over IPC, and renames the unreadable copy to
+`db.broken-<timestamp>` for inspection. Only directories matching
+`db-YYYYMMDD` count; a `.tmp` left by a crash is ignored and cleaned up. The
+in-app restore uses the newest snapshot; the CLI can select a day.
+
+On current installs `db.key` lives outside the database directory and is not
+part of the snapshot. Legacy layouts keep a `.key` inside the database
+directory, and that file is copied by `linkTree`/`copyTree` and restored with
+the database. In both cases the key and the database must match.
 
 ## Repair paths
 

@@ -292,6 +292,30 @@ pub struct DbStatus {
     pub snapshot_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DbBackup {
+    pub day: String,
+    #[serde(default)]
+    pub size_bytes: i64,
+    #[serde(rename = "modified_at", default, skip_serializing_if = "is_zero_i64")]
+    pub modified_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DbBackups {
+    #[serde(default)]
+    pub backups: Vec<DbBackup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ListDbBackupsData {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RestoreDbData {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub day: String,
+}
+
 /// IPC contract version expected by this TUI. The value is mirrored in
 /// `core/core/lib/version/protocol.txt` (embedded by both sides); the test
 /// below fails if they drift.
@@ -791,6 +815,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
 /// Split-tunnel mode: "off", "exclude" (split apps bypass tunnel), or
 /// "include" (only split apps use the tunnel).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -951,6 +979,10 @@ mod tests {
         assert_ipc_roundtrip::<SetAutoconnectData>(&fixtures, "set_autoconnect_request");
         assert_ipc_roundtrip::<TestConfigUpdated>(&fixtures, "test_config_updated");
         assert_ipc_roundtrip::<TrafficSample>(&fixtures, "traffic_sample");
+        assert_ipc_roundtrip::<DbBackups>(&fixtures, "db_backups");
+        assert_ipc_roundtrip::<ListDbBackupsData>(&fixtures, "list_db_backups_request");
+        assert_ipc_roundtrip::<RestoreDbData>(&fixtures, "restore_db_request");
+        assert_ipc_roundtrip::<RestoreDbData>(&fixtures, "restore_db_request_newest");
         assert_ipc_roundtrip::<UpdateSubscriptionData>(&fixtures, "update_subscription_request");
         assert_ipc_roundtrip::<CancelSubscriptionData>(&fixtures, "cancel_subscription_request");
         assert_ipc_roundtrip::<SubscriptionProgress>(&fixtures, "subscription_progress");

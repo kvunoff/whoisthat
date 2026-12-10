@@ -180,7 +180,7 @@ func ipcContractFixtures() map[string]any {
 		DnsServers: []string{"9.9.9.9", "2620:fe::fe"},
 	}
 	applicationState := ApplicationState{
-		IPCFeatures: []string{"operation-result", "config-state"},
+		IPCFeatures: []string{"operation-result", "config-state", "db-snapshots"},
 		ProxyPorts:  &ProxyPorts{SocksPort: 3090, HttpPort: 0},
 		Groups: []GroupWithProfiles{{
 			Group:           group,
@@ -238,8 +238,18 @@ func ipcContractFixtures() map[string]any {
 		},
 	}
 
+	dbBackups := DBBackups{Backups: []DBBackup{{
+		Day:        "20261209",
+		SizeBytes:  4096,
+		ModifiedAt: 1712345678,
+	}}}
+
 	return map[string]any{
 		"operation_result":             OperationResult{Operation: "enable-tun", ConnectionStatus: proxyStatus, Error: &Warning{Key: "enable-tun-failed", Content: "test failure"}},
+		"db_backups":                   dbBackups,
+		"list_db_backups_request":      ListDBBackupsData{},
+		"restore_db_request":           RestoreDBData{Day: "20261208"},
+		"restore_db_request_newest":    RestoreDBData{},
 		"application_state":            applicationState,
 		"profile_updated":              ProfileUpdated{Profile: profile},
 		"subscription_updated":         SubscriptionUpdated{GroupId: 3, Group: group, Profiles: []Profile{profile}, RoutingProfiles: []RoutingProfileInfo{routingProfile}, Auto: true, Unchanged: true, Cancelled: true},

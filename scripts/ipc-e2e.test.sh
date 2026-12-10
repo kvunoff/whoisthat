@@ -80,6 +80,16 @@ while [ "$SECONDS" -lt "$deadline" ]; do
       *) echo "ipc-e2e: core version mismatch, the CLI saw: $state" >&2; exit 1 ;;
     esac
 
+    # --- database snapshots ------------------------------------------------
+    backups=$("$TUI_BIN" core backups --socket "$SOCKET" --json) || {
+      echo "ipc-e2e: core backups --json failed" >&2
+      exit 1
+    }
+    case "$backups" in
+      \[*\]) ;;
+      *) echo "ipc-e2e: core backups returned invalid JSON: $backups" >&2; exit 1 ;;
+    esac
+
     # --- traffic contract -------------------------------------------------
     # In TEST_MODE the core runs a deterministic synthetic meter, so the
     # snapshot and the frame stream can be checked without Xray.

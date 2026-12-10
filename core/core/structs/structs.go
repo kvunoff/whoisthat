@@ -167,6 +167,22 @@ type DBStatus struct {
 	SnapshotAt string `json:"snapshot_at,omitempty"`
 }
 
+type DBBackup struct {
+	Day        string `json:"day"` // YYYYMMDD
+	SizeBytes  int64  `json:"size_bytes"`
+	ModifiedAt int64  `json:"modified_at,omitzero"`
+}
+
+type DBBackups struct {
+	Backups []DBBackup `json:"backups"` // newest first
+}
+
+type ListDBBackupsData struct{}
+
+type RestoreDBData struct {
+	Day string `json:"day,omitempty"` // empty restores the newest snapshot
+}
+
 type UpdateSubscriptionData struct {
 	GroupId int `json:"group_id"`
 	// Progress opts in to subscription-progress frames. Old clients never send

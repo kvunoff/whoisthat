@@ -18,7 +18,8 @@
   "application_state": {
     "ipc_features": [
       "operation-result",
-      "config-state"
+      "config-state",
+      "db-snapshots"
     ],
     "proxy_ports": {
       "socks_port": 3090,
@@ -207,6 +208,16 @@
       "group_id": 3
     }
   },
+  "db_backups": {
+    "backups": [
+      {
+        "day": "20261209",
+        "size_bytes": 4096,
+        "modified_at": 1712345678
+      }
+    ]
+  },
+  "list_db_backups_request": {},
   "network_settings_updated": {
     "config": {
       "tun_mtu": 1400,
@@ -264,6 +275,10 @@
       "provider_key": "provider-key-1"
     }
   },
+  "restore_db_request": {
+    "day": "20261208"
+  },
+  "restore_db_request_newest": {},
   "routing_updated": {
     "group_id": 3,
     "config": {

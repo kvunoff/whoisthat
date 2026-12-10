@@ -33,7 +33,7 @@ func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_
 		KillSwitch:       proxy_manager.KillSwitchEnabled(),
 		KillSwitchArmed:  killSwitchArmed(proxy_manager),
 		SplitTunnel:      appconfig.GetConfig().SplitTunnel.Mode,
-		IPCFeatures:      []string{"operation-result", "config-state"},
+		IPCFeatures:      []string{"operation-result", "config-state", "db-snapshots"},
 		ProxyPorts:       &structs.ProxyPorts{SocksPort: max(cfg.SocksPort, 0), HttpPort: max(cfg.HttpPort, 0)},
 		Autoconnect:      autoconnectInfo(cfg),
 		XrayStatus:       xraymgr.GetManager().GetStatus(),
