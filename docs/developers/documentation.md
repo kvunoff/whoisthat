@@ -356,6 +356,7 @@ Keep a living table of areas, canonical pages, and owners in this guide:
 | routing | `usage/routing.md`, `networking/routing-rules.md`, `reference/routing-precedence.md`, `architecture/routing-engine.md` | routing |
 | CLI and config | `reference/cli.md`, `reference/configuration.md` | core |
 | subscriptions and imports | `usage/profiles.md`, `networking/json-subscriptions.md`, `reference/protocol.md`, `reference/memory.md` | core |
+| IPC state sync and profile pagination | `architecture/ipc-flow.md`, `reference/protocol.md` | core |
 | database snapshots | `guide/maintenance.md`, `architecture/data-and-encryption.md` | core |
 | anti-DPI | `networking/protocols.md`, `usage/settings.md`, `reference/configuration.md` | core |
 | traffic accounting | `usage/traffic.md`, `reference/protocol.md`, `architecture/go-core.md` | core |

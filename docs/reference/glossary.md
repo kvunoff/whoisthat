@@ -46,6 +46,8 @@ Use these terms consistently in the TUI, CLI, code, and documentation.
 | **status JSON** | The stable `whoisthat status --json` and NDJSON contract. |
 | **warning key** | A machine-readable `warn` reason such as `connect-failed`. |
 | **request id** | The optional `id` echoed on replies and request-scoped notifications. |
+| **summary state** | A complete group/routing snapshot without profile arrays, requested with `profile_mode: "summary"`; it includes `profile_count` and `profiles_omitted`. |
+| **profile page** | One `get-group-profiles` response: a slice of a group's profiles with `offset`, `limit` and `total`. |
 | **managed profile** | A profile owned by a JSON subscription; provider routing stays immutable. |
 | **split slice** | The cgroup that `whoisthat run` places applications in. |
 | **direct mark** | `SO_MARK=1`, used for direct traffic and split-exclude apps. |
@@ -66,3 +68,4 @@ Use these terms consistently in the TUI, CLI, code, and documentation.
 - [Documentation Guide](/developers/documentation)
 - [Configuration Files Reference](/reference/configuration)
 - [TCP & IPC Wire Protocol Reference](/reference/protocol)
+- [IPC & Event Flow](/architecture/ipc-flow)

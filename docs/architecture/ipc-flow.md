@@ -50,6 +50,70 @@ Read-only CLI commands do not spawn a core. Mutating commands call
 `open_or_spawn`, which starts a local core only for the default endpoint;
 `--tcp`/`--socket` never spawn, because the new daemon would listen elsewhere.
 
+## Full and summary state
+
+The core can describe the same installation in two shapes. A **full state**
+includes every group with its profile array; it is the TUI's attach snapshot.
+A **summary state** keeps group and routing metadata and adds `profile_count`,
+but sends no profile arrays. Metadata-only list commands use the summary;
+commands that need a specific profile request the full state.
+
+```text
+TUI  get-application-state {}                     → full state (broadcast)
+CLI  get-application-state {profile_mode:summary} → summary (request-scoped)
+CLI  get-group-profiles {group_id,offset,limit}   → profile page (request-scoped)
+```
+
+The distinction matters because a full state reads and decrypts every profile.
+On a 50,000-profile subscription that is O(n) work on each poll. The summary
+skips that work and returns only counts; the TUI's full attach snapshot remains
+O(n) and is the larger memory user.
+
+### Summary state
+
+`get-application-state` accepts the optional `profile_mode` field. Omitted or
+`"full"` returns the full state and keeps the existing broadcast behavior.
+`"summary"` returns groups with an empty `profiles` array, sets
+`profiles_omitted: true`, and adds `profile_count` when it is nonzero. The
+summary is a complete snapshot, not a partial update: a client can use it to
+render the group tree, connection status, routing metadata and counts, but not
+profiles.
+
+Summary replies are request-scoped. They go only to the connection that sent
+the request, because the TUI applies any `application-state` it receives. A
+broadcast summary would make an attached TUI replace its profile tree with an
+empty one. The TUI therefore requests full state on attach and ignores a
+summary state for the tree if one arrives from a buggy peer.
+
+### Profile pages
+
+`get-group-profiles` reads profiles only when a client needs them. `offset` is
+an index into the effective profile-ID list; `limit` defaults to 200 and is
+capped at 1000. `total` is the upper bound of that list, and `limit` in the
+response is the effective clamp. A client must advance by the effective `limit`,
+not by `len(profiles)`, because a corrupt profile is counted in `total` but
+skipped from the page. Refetch after `subscription-updated`; a concurrent
+import can change the group between pages.
+
+The reply is request-scoped for the same reason as the summary: `group-profiles`
+is a new frame that an older TUI does not know.
+
+### Compatibility and failure modes
+
+Both features are advertised in `application-state.ipc_features`:
+`state-profile-summary` and `group-profiles`. An older core ignores
+`profile_mode` and returns the full state; an older client ignores the new
+fields. The wire protocol version does not change.
+
+Never broadcast a summary or a profile page. The TUI turns an unknown `msg` into
+an error event, and an older TUI applies every `application-state` it receives.
+If a summary cannot be built, the core sends the warning only to the requester
+and keeps the group list empty; it does not fall back to broadcasting a
+profile-less state.
+
+Exact fields and limits are in
+[IPC & Wire Protocol](/reference/protocol).
+
 ## Requests and correlation
 
 A request may carry an `id` string. The core copies it into a per-request
@@ -134,3 +198,4 @@ client requests a fresh `application-state` on the next attach.
 - [IPC & Wire Protocol](/reference/protocol)
 - [Rust Client](/architecture/rust-client)
 - [Go Core Daemon](/architecture/go-core)
+- [Glossary](/reference/glossary)
