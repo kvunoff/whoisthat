@@ -62,6 +62,14 @@ func waitForMessage(t *testing.T, ch chan []byte, expectedMsg string, timeout ti
 	}
 }
 
+// waitBackgroundForTest waits for the subscription download that
+// AddGroup/UpdateGroup start in the background, instead of guessing a
+// wall-clock budget for its broadcast.
+func waitBackgroundForTest(t *testing.T, cmd *Cmd) {
+	t.Helper()
+	cmd.waitBackground()
+}
+
 func TestSummaryApplicationStateUsesReply(t *testing.T) {
 	cmd, pm, _ := newTestCmd(t)
 	group, err := cmd.DB.AddGroup("Summary", "")
@@ -199,6 +207,7 @@ func TestAddGroup_WithSubscriptionUrl_AutoUpdates(t *testing.T) {
 		Name:            "My Auto Sub",
 		SubscriptionUrl: ts.URL,
 	}, pm)
+	waitBackgroundForTest(t, cmd)
 
 	// 1. Should broadcast "group-added"
 	waitForMessage(t, msgChan, "group-added", 2*time.Second)
@@ -276,6 +285,7 @@ func TestUpdateGroup_UrlChanged_AutoUpdates(t *testing.T) {
 		Name:            "Renamed Group",
 		SubscriptionUrl: ts.URL,
 	}, pm)
+	waitBackgroundForTest(t, cmd)
 
 	waitForMessage(t, msgChan, "group-updated", 2*time.Second)
 	subUpdatedBytes := waitForMessage(t, msgChan, "subscription-updated", 3*time.Second)
@@ -316,6 +326,7 @@ func TestUpdateSubscription_ExtractsHappRouting(t *testing.T) {
 		Name:            "HappGroup",
 		SubscriptionUrl: ts.URL,
 	}, pm)
+	waitBackgroundForTest(t, cmd)
 	waitForMessage(t, msgChan, "group-added", 2*time.Second)
 
 	subUpdatedBytes := waitForMessage(t, msgChan, "subscription-updated", 3*time.Second)
@@ -500,6 +511,7 @@ func TestUpdateSubscriptionUsesProfileTitle(t *testing.T) {
 	ts := subTestServer(t, "base64:"+base64.StdEncoding.EncodeToString([]byte("Provider One")))
 
 	cmd.AddGroup(structs.AddGroupData{SubscriptionUrl: ts.URL}, pm)
+	waitBackgroundForTest(t, cmd)
 	waitForMessage(t, msgChan, "group-added", 2*time.Second)
 	raw := waitForMessage(t, msgChan, "subscription-updated", 3*time.Second)
 	var updated struct {
@@ -518,6 +530,7 @@ func TestSubscriptionTitleFallsBackToHostAndRenameSurvives(t *testing.T) {
 	ts := subTestServer(t, "")
 
 	cmd.AddGroup(structs.AddGroupData{SubscriptionUrl: ts.URL}, pm)
+	waitBackgroundForTest(t, cmd)
 	waitForMessage(t, msgChan, "group-added", 2*time.Second)
 	raw := waitForMessage(t, msgChan, "subscription-updated", 3*time.Second)
 	var updated struct {
@@ -584,6 +597,7 @@ func TestUpdateSubscriptionPrefersJSONFormat(t *testing.T) {
 	defer ts.Close()
 
 	cmd.AddGroup(structs.AddGroupData{Name: "JSON", SubscriptionUrl: ts.URL}, pm)
+	waitBackgroundForTest(t, cmd)
 	waitForMessage(t, msgChan, "group-added", 2*time.Second)
 	raw := waitForMessage(t, msgChan, "subscription-updated", 3*time.Second)
 
@@ -629,6 +643,7 @@ func TestUpdateSubscriptionFallsBackWhenJSONMissing(t *testing.T) {
 	defer ts.Close()
 
 	cmd.AddGroup(structs.AddGroupData{Name: "URI", SubscriptionUrl: ts.URL}, pm)
+	waitBackgroundForTest(t, cmd)
 	waitForMessage(t, msgChan, "group-added", 2*time.Second)
 	raw := waitForMessage(t, msgChan, "subscription-updated", 3*time.Second)
 
