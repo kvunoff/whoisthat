@@ -65,6 +65,7 @@ reconcile, so a new core never tears down rules owned by a live one.
 
 - `DB`, `TunManager` and `Broadcast`;
 - `RequestID`, echoed on notifications produced by the request;
+- a `Reply` hook that enqueues a frame only to the requesting connection;
 - an optional background `WaitGroup` for subscription work started by
   `AddGroup`/`UpdateGroup`.
 

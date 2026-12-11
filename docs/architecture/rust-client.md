@@ -56,9 +56,11 @@ out of `application-state`.
 
 `src/core_events.rs::handle_core_event` maps each `CoreEvent` into the UI:
 
-- `ApplicationState` applies groups, profiles, connection, TUN, routing,
-  `config_status`/`db_status`, `anti_dpi`, and the core's authoritative
-  `tun_name` / `test_config`;
+- `ApplicationState` applies the full attach snapshot: groups, profiles,
+  connection, TUN, routing, `config_status`/`db_status`, `anti_dpi`, and the
+  core's authoritative `tun_name` / `test_config`. A summary state
+  (`profiles_omitted`) updates the non-profile fields but never replaces the
+  tree; summaries belong to metadata-only CLI commands;
 - `StatusChanged`, `TunStatusChanged`, `TrafficStats`, `ProfileUpdated` update
   live state;
 - `AntiDPIUpdated` applies the sanitized global fragment/noise settings;
@@ -104,6 +106,8 @@ lose its handler.
 The TUI uses `CoreClient` and a broadcast channel. The CLI uses
 `cli/client.rs::Session`, which adds request-id correlation: a request can wait
 for a frame carrying its `id`, while background broadcasts are ignored.
+`Session::state_summary` requests metadata without profiles, and
+`Session::group_profiles` reads one profile page; both are request-scoped.
 `Session::wait_with_progress` additionally filters `subscription-progress`
 frames by request id before printing them. The same file implements the spawn
 policy (`open_or_spawn`) and the per-command reply timeouts. `sub cancel` uses

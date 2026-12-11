@@ -17,14 +17,20 @@ includes its docs, and a contract change includes the IPC snapshot.
    `core/core/structs/structs.go` with JSON tags matching the wire format.
 2. **Core handler** — add a method on `cmd.Cmd` in `core/core/commands/`.
    Validate input at the boundary, write state, and emit the reply with
-   `cmd.send(...)`; use `cmd.warn(key, message)` for recoverable failures.
+   `cmd.send(...)` when every client needs it. Use `cmd.reply(...)` for a reply
+   that only the requester should receive; the server fills `Cmd.Reply` with a
+   request-scoped enqueue. Never use `cmd.send` for a new frame that only the
+   requester should see: an older TUI treats an unknown `msg` as an error.
+   Use `cmd.warn`/`cmd.replyWarn` for recoverable failures.
 3. **Dispatch** — add a `case "your-command":` to
    `core/core/lib/TCPServer/dispatch.go`, unmarshal `raw_tcp_message.Data`, and
-   call the handler. Copy `RequestID` if the handler produces notifications.
+   call the handler. Copy `RequestID` if the handler produces notifications;
+   the server sets the request-scoped `Reply` hook itself.
 4. **Rust types** — mirror the structs in `src/core_client/protocol.rs`.
 5. **Rust command** — add a typed helper in `src/core_client/commands.rs` and a
    `CoreEvent` variant in `src/core_client/dispatch.rs` if the reply is a
-   notification.
+   broadcast notification. Request-scoped replies are read by
+   `cli/client.rs::Session`, not by the TUI event loop.
 6. **Client surface** — wire the CLI (`src/cli/`) or TUI (`src/input/`) path.
 7. **Contract snapshot** —
    `cd core/core && go test ./structs -update-contract` updates

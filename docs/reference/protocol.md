@@ -156,7 +156,8 @@ the TUI's attach request) and mutation notifications still go to every client.
 Clients should correlate a reply with their request `id`; a client that does
 not issue one of these requests never sees the frame. This matters because the
 TUI applies any `application-state` it receives and treats an unknown `msg` as
-an error event.
+an error event. [IPC & Event Flow](/architecture/ipc-flow) explains the client
+rules for choosing between full and summary state.
 
 ---
 
@@ -298,7 +299,7 @@ accounts bypass traffic from firewall counters.
 }
 ```
 
-In `application-state`, each group is wrapped with `profiles`, `profile_count` and optional `routing_profiles`. `profile_count` is always present from the current core, including the full state. With `profile_mode: "summary"`, `profiles` is an empty array, `profiles_omitted` is true, and `profile_count` is an upper bound: corrupt profile files are counted but skipped by `get-group-profiles` and by the full snapshot. Use `get-group-profiles` to read a page; `offset` indexes the effective profile-ID list and clients advance by the effective `limit`, not by `len(profiles)`.
+In `application-state`, each group is wrapped with `profiles`, `profile_count` and optional `routing_profiles`. `profile_count` is present when it is nonzero; absence means zero profiles or an older core that does not send the field. With `profile_mode: "summary"`, `profiles` is an empty array, `profiles_omitted` is true, and `profile_count` is an upper bound: corrupt profile files are counted but skipped by `get-group-profiles` and by the full snapshot. Use `get-group-profiles` to read a page; `offset` indexes the effective profile-ID list and clients advance by the effective `limit`, not by `len(profiles)`. See [IPC & Event Flow](/architecture/ipc-flow) for how clients choose between full and summary state.
 
 Subscription metadata (`sub_*`) is automatically populated from the standard `subscription-userinfo` HTTP response header. `sub_update_interval` is the provider's `profile-update-interval` value in seconds; `sub_update_interval_override` is a user-set value in seconds that wins over it; `sub_auto_update_disabled` defaults to `false` (auto-update enabled). `sub_last_updated` is the last successful profile merge; `sub_last_checked` is the last successful HTTP check, including a 304, and the scheduler uses the newer of the two.
 
