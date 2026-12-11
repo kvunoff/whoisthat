@@ -304,3 +304,116 @@ fn supports_results(state: &ApplicationState) -> bool {
         .iter()
         .any(|feature| feature == "operation-result")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn group(id: i32, name: &str, profiles: &[(i32, &str)]) -> GroupWithProfiles {
+        GroupWithProfiles {
+            group: Group {
+                id,
+                name: name.into(),
+                ..Group::default()
+            },
+            profiles: profiles
+                .iter()
+                .map(|(pid, pname)| Profile {
+                    id: *pid,
+                    group_id: id,
+                    name: (*pname).into(),
+                    ..Profile::default()
+                })
+                .collect(),
+            ..GroupWithProfiles::default()
+        }
+    }
+
+    fn state(groups: Vec<GroupWithProfiles>, features: &[&str]) -> ApplicationState {
+        serde_json::from_value(json!({
+            "groups": groups,
+            "connection-status": {"connection": "disconnected"},
+            "ipc_features": features,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn explicit_target_wins_over_defaults() {
+        let st = state(
+            vec![
+                group(10, "Alpha", &[(1, "one")]),
+                group(20, "Beta", &[(2, "two")]),
+            ],
+            &[],
+        );
+
+        let (gid, pid, name) =
+            select_target(&st, &config::AppConfig::default(), Some("two"), None).unwrap();
+        assert_eq!((gid, pid, name.as_str()), (20, 2, "two"));
+    }
+
+    #[test]
+    fn group_target_picks_its_first_profile() {
+        let st = state(
+            vec![
+                group(10, "Alpha", &[(1, "one")]),
+                group(20, "Beta", &[(2, "two")]),
+            ],
+            &[],
+        );
+
+        let (gid, pid, _) =
+            select_target(&st, &config::AppConfig::default(), None, Some("Beta")).unwrap();
+        assert_eq!((gid, pid), (20, 2));
+    }
+
+    #[test]
+    fn last_profile_from_config_wins() {
+        let st = state(vec![group(10, "Alpha", &[(1, "one"), (2, "two")])], &[]);
+        let cfg = config::AppConfig {
+            last_group_id: 10,
+            last_profile_id: 2,
+            ..Default::default()
+        };
+
+        let (gid, pid, _) = select_target(&st, &cfg, None, None).unwrap();
+        assert_eq!((gid, pid), (10, 2));
+    }
+
+    #[test]
+    fn first_available_profile_is_the_fallback() {
+        let st = state(
+            vec![group(10, "Empty", &[]), group(20, "Beta", &[(2, "two")])],
+            &[],
+        );
+
+        let (gid, pid, _) = select_target(&st, &config::AppConfig::default(), None, None).unwrap();
+        assert_eq!((gid, pid), (20, 2));
+    }
+
+    #[test]
+    fn empty_state_reports_no_profiles() {
+        let st = state(Vec::new(), &[]);
+
+        let err = select_target(&st, &config::AppConfig::default(), None, None).unwrap_err();
+        assert!(matches!(err, CliError::Usage(ref m) if m.contains("no profiles available")));
+    }
+
+    #[test]
+    fn group_without_profiles_is_an_error() {
+        let st = state(vec![group(10, "Empty", &[])], &[]);
+
+        let err =
+            select_target(&st, &config::AppConfig::default(), None, Some("Empty")).unwrap_err();
+        assert!(matches!(err, CliError::Usage(ref m) if m.contains("has no profiles")));
+    }
+
+    #[test]
+    fn supports_results_checks_the_feature() {
+        assert!(supports_results(&state(Vec::new(), &["operation-result"])));
+        assert!(!supports_results(&state(Vec::new(), &[])));
+        assert!(!supports_results(&state(Vec::new(), &["other-feature"])));
+    }
+}

@@ -373,3 +373,49 @@ pub async fn run_deeplink(url_or_link: &str) -> Result<(), Box<dyn std::error::E
     let action = parse_deeplink(url_or_link).map_err(|e| format!("Invalid deep link: {e}"))?;
     run_deeplink_action(action).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn warn(key: &str, content: &str) -> TcpMessage {
+        TcpMessage {
+            msg: "warn".into(),
+            data: serde_json::to_value(Warning {
+                key: key.into(),
+                content: content.into(),
+            })
+            .unwrap(),
+            id: None,
+        }
+    }
+
+    #[test]
+    fn warn_key_matches_only_the_expected_message_and_key() {
+        assert!(is_warn_key(
+            &warn("add-group-failed", "boom"),
+            "add-group-failed"
+        ));
+        assert!(!is_warn_key(
+            &warn("other-failure", "boom"),
+            "add-group-failed"
+        ));
+
+        let mut wrong_msg = warn("add-group-failed", "boom");
+        wrong_msg.msg = "group-added".into();
+        assert!(!is_warn_key(&wrong_msg, "add-group-failed"));
+
+        let mut broken = warn("add-group-failed", "boom");
+        broken.data = serde_json::json!({"unexpected": true});
+        assert!(!is_warn_key(&broken, "add-group-failed"));
+    }
+
+    #[test]
+    fn warn_content_uses_the_payload_or_a_fallback() {
+        assert_eq!(warn_content(&warn("key", "boom")), "boom");
+
+        let mut broken = warn("key", "boom");
+        broken.data = serde_json::json!("not an object");
+        assert_eq!(warn_content(&broken), "core reported a warning");
+    }
+}

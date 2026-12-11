@@ -95,3 +95,29 @@ pub(crate) fn remove_marker(name: &str) {
         log::warn!("could not remove {}: {e}", path.display());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_known_backends() {
+        assert_eq!(Backend::parse("systemd"), Some(Backend::Systemd));
+        assert_eq!(Backend::parse("init"), Some(Backend::Init));
+        assert_eq!(Backend::parse("desktop"), Some(Backend::Desktop));
+    }
+
+    #[test]
+    fn rejects_unknown_backends() {
+        assert_eq!(Backend::parse(""), None);
+        assert_eq!(Backend::parse("bogus"), None);
+        assert_eq!(Backend::parse("Systemd"), None);
+    }
+
+    #[test]
+    fn name_round_trips() {
+        for backend in [Backend::Systemd, Backend::Init, Backend::Desktop] {
+            assert_eq!(Backend::parse(backend.name()), Some(backend));
+        }
+    }
+}

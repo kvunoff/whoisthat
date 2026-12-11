@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -6,6 +7,16 @@ use std::path::Path;
 use std::process::Command;
 
 const AUTHORIZE_CORE: &str = "/usr/lib/whoisthat/authorize-core";
+
+const CORE_CANDIDATES: &[&str] = &[
+    "./whoisthat-core",
+    "./core/core/whoisthat-core",
+    "./bin/whoisthat-core",
+    "/usr/bin/whoisthat-core",
+    // Legacy install location; kept last so a stale copy cannot shadow
+    // the canonical /usr/bin binary.
+    "/usr/local/bin/whoisthat-core",
+];
 
 pub(crate) fn spawn_core(log_level: &str) -> io::Result<()> {
     if let Some(err) = crate::config::runtime_base_error() {
@@ -54,8 +65,12 @@ pub(crate) fn spawn_core(log_level: &str) -> io::Result<()> {
 }
 
 pub(crate) fn find_core_binary() -> String {
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
+    find_core_binary_in(std::env::var_os("PATH").as_deref(), CORE_CANDIDATES)
+}
+
+fn find_core_binary_in(path_env: Option<&OsStr>, candidates: &[&str]) -> String {
+    if let Some(path) = path_env {
+        for dir in std::env::split_paths(path) {
             let candidate = dir.join("whoisthat-core");
             if candidate.is_file() {
                 return candidate.to_string_lossy().into_owned();
@@ -63,18 +78,9 @@ pub(crate) fn find_core_binary() -> String {
         }
     }
 
-    let candidates = [
-        "./whoisthat-core",
-        "./core/core/whoisthat-core",
-        "./bin/whoisthat-core",
-        "/usr/bin/whoisthat-core",
-        // Legacy install location; kept last so a stale copy cannot shadow
-        // the canonical /usr/bin binary.
-        "/usr/local/bin/whoisthat-core",
-    ];
     for c in candidates {
         if Path::new(c).exists() {
-            return c.to_string();
+            return (*c).to_string();
         }
     }
     "whoisthat-core".to_string()
@@ -138,4 +144,68 @@ pub(crate) fn ensure_core_authorized() -> io::Result<()> {
         "authorization failed; run: {}",
         authorize_hint()
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "whoisthat-core-spawn-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn path_wins_over_candidates() {
+        let dir = test_dir("path");
+        let bin = dir.join("whoisthat-core");
+        fs::write(&bin, b"").unwrap();
+
+        let got = find_core_binary_in(Some(dir.as_os_str()), &["/bin/sh"]);
+        assert_eq!(got, bin.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_existing_candidate_wins() {
+        let dir = test_dir("candidates");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        fs::write(&first, b"").unwrap();
+        fs::write(&second, b"").unwrap();
+
+        let candidates = [
+            "/definitely/not/here".to_string(),
+            first.to_string_lossy().into_owned(),
+            second.to_string_lossy().into_owned(),
+        ];
+        let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        assert_eq!(find_core_binary_in(None, &refs), first.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_found_returns_the_bare_name() {
+        assert_eq!(
+            find_core_binary_in(None, &["/definitely/not/here"]),
+            "whoisthat-core"
+        );
+    }
+
+    #[test]
+    fn empty_path_falls_through_to_candidates() {
+        assert_eq!(
+            find_core_binary_in(Some(OsStr::new("")), &["/bin/sh"]),
+            "/bin/sh"
+        );
+    }
 }
