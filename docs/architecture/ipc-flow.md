@@ -35,9 +35,10 @@ token.
 
 1. The client connects to the UDS or TCP endpoint.
 2. On attach the TUI sends full `get-application-state` with a unique `id` on
-   the same socket it will keep reading. Read-only CLI commands may instead send
-   `profile_mode: "summary"` and page profiles with `get-group-profiles`; those
-   replies are request-scoped and never broadcast.
+   the same socket it will keep reading. On a core that advertises the features,
+   read-only CLI commands may instead send `profile_mode: "summary"` and page
+   profiles with `get-group-profiles`; those replies are request-scoped and
+   never broadcast.
 3. The core may emit connection-wide `warn`/`error` frames before the reply; the
    client keeps them, ignores snapshots carrying another client's `id`, and
    applies the matching `application-state` once.
@@ -54,65 +55,61 @@ Read-only CLI commands do not spawn a core. Mutating commands call
 
 The core can describe the same installation in two shapes. A **full state**
 includes every group with its profile array; it is the TUI's attach snapshot.
-A **summary state** keeps group and routing metadata and adds `profile_count`,
-but sends no profile arrays. Metadata-only list commands use the summary;
-commands that need a specific profile request the full state.
+A **summary state** keeps group and routing metadata and carries `profile_count`
+when nonzero, with empty `profiles` arrays. Commands that do not need profile data use the
+summary; commands that need a specific profile request the full state, and
+`profile list` reads pages when it needs the profiles themselves.
 
 ```text
-TUI  get-application-state {}                     → full state (broadcast)
-CLI  get-application-state {profile_mode:summary} → summary (request-scoped)
-CLI  get-group-profiles {group_id,offset,limit}   → profile page (request-scoped)
+TUI or CLI  get-application-state (full)     → full state (broadcast)
+CLI         get-application-state (summary)  → summary state (request-scoped)
+CLI         get-group-profiles (page)        → profile page (request-scoped)
 ```
 
-The distinction matters because a full state reads and decrypts every profile.
-On a 50,000-profile subscription that is O(n) work on each poll. The summary
-skips that work and returns only counts; the TUI's full attach snapshot remains
-O(n) and is the larger memory user.
+A full state reads and decrypts every profile, so its cost grows with the
+profile count on each request. The summary avoids that work; the TUI's full
+snapshot still reads every profile. Measured memory is in
+[Memory Footprint](/reference/memory).
 
 ### Summary state
 
-`get-application-state` accepts the optional `profile_mode` field. Omitted or
-`"full"` returns the full state and keeps the existing broadcast behavior.
-`"summary"` returns groups with an empty `profiles` array, sets
-`profiles_omitted: true`, and adds `profile_count` when it is nonzero. The
-summary is a complete snapshot, not a partial update: a client can use it to
-render the group tree, connection status, routing metadata and counts, but not
-profiles.
+A summary is a complete snapshot, not a partial update: a client can use it for
+the group tree, connection status, routing metadata and counts, but not for
+profile details. It is requested on `get-application-state`; a core that
+advertises the feature returns it instead of the full arrays. The exact request
+field, response fields and feature name are in
+[IPC & Wire Protocol](/reference/protocol).
 
-Summary replies are request-scoped. They go only to the connection that sent
-the request, because the TUI applies any `application-state` it receives. A
-broadcast summary would make an attached TUI replace its profile tree with an
-empty one. The TUI therefore requests full state on attach and ignores a
-summary state for the tree if one arrives from a buggy peer.
+On a core that supports summary state, the reply is request-scoped and goes
+only to the connection that asked. An older TUI would replace its tree with an
+empty one if it received a summary; the current TUI ignores the profile tree
+from a summary and keeps its full attach state. The TUI therefore always
+requests full state on attach. Only the core produces frames; a core that
+broadcast a summary instead of replying would be the failure mode.
 
 ### Profile pages
 
-`get-group-profiles` reads profiles only when a client needs them. `offset` is
-an index into the effective profile-ID list; `limit` defaults to 200 and is
-capped at 1000. `total` is the upper bound of that list, and `limit` in the
-response is the effective clamp. A client must advance by the effective `limit`,
-not by `len(profiles)`, because a corrupt profile is counted in `total` but
-skipped from the page. Refetch after `subscription-updated`; a concurrent
-import can change the group between pages.
+When a client needs to enumerate a group's profiles, it requests one page at a
+time instead of asking for the full state. The page splits a group's profile IDs into bounded chunks;
+the client fetches the pages it needs. The exact offset, limit and corruption
+rules are in [IPC & Wire Protocol](/reference/protocol). Refetch after
+`subscription-updated`; an import can change the group between pages.
 
-The reply is request-scoped for the same reason as the summary: `group-profiles`
-is a new frame that an older TUI does not know.
+The reply is request-scoped for a related reason: `group-profiles` is an
+unknown frame to an older TUI.
 
 ### Compatibility and failure modes
 
-Both features are advertised in `application-state.ipc_features`:
-`state-profile-summary` and `group-profiles`. An older core ignores
-`profile_mode` and returns the full state; an older client ignores the new
-fields. The wire protocol version does not change.
+Cores advertise support through `application-state.ipc_features`; the feature
+names are in [IPC & Wire Protocol](/reference/protocol). An older core ignores
+the summary request and **broadcasts the full state**, which the client can use.
+An older client ignores the new fields and uses the full arrays. The wire
+protocol version does not change.
 
 Never broadcast a summary or a profile page. The TUI turns an unknown `msg` into
 an error event, and an older TUI applies every `application-state` it receives.
-If a summary cannot be built, the core sends the warning only to the requester
-and keeps the group list empty; it does not fall back to broadcasting a
-profile-less state.
-
-Exact fields and limits are in
-[IPC & Wire Protocol](/reference/protocol).
+If a summary cannot be built, the core warns only the requester and returns an
+empty group list; it does not broadcast a profile-less state.
 
 ## Requests and correlation
 
@@ -126,7 +123,7 @@ Two patterns coexist:
 | Pattern | Example | What to wait for |
 | :--- | :--- | :--- |
 | Direct reply | `get-application-state`, `profile-details` | the id-carrying reply |
-| Request-scoped reply | `get-application-state` with `profile_mode: "summary"`, `get-group-profiles`, `list-db-backups` | the id-carrying reply; only the requester receives it |
+| Request-scoped reply | `get-application-state` with `profile_mode: "summary"`, `get-group-profiles`, `list-db-backups` | the id-carrying reply; only the requester receives it on a core that advertises the corresponding feature |
 | Broadcast reply | `status-changed`, `traffic-sample`, `test-progress` | a matching broadcast, usually with a predicate |
 | Two frames | `update-routing` / `set-manual-routing-source` | `group-updated`, then `routing-updated` |
 | Two frames | `add-group` / `update-group` | `group-added`/`group-updated`, then `subscription-updated` |

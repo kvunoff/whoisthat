@@ -20,17 +20,18 @@ includes its docs, and a contract change includes the IPC snapshot.
    `cmd.send(...)` when every client needs it. Use `cmd.reply(...)` for a reply
    that only the requester should receive; the server fills `Cmd.Reply` with a
    request-scoped enqueue. Never use `cmd.send` for a new frame that only the
-   requester should see: an older TUI treats an unknown `msg` as an error.
-   Use `cmd.warn`/`cmd.replyWarn` for recoverable failures.
+   requester should see: an older TUI treats an unknown `msg` as an error. Use
+   `cmd.replyWarn` for request-scoped failures and `cmd.warn` for broadcast
+   warnings.
 3. **Dispatch** — add a `case "your-command":` to
    `core/core/lib/TCPServer/dispatch.go`, unmarshal `raw_tcp_message.Data`, and
-   call the handler. Copy `RequestID` if the handler produces notifications;
-   the server sets the request-scoped `Reply` hook itself.
+   call the handler. The server sets `RequestID` and the request-scoped `Reply`
+   hook itself.
 4. **Rust types** — mirror the structs in `src/core_client/protocol.rs`.
-5. **Rust command** — add a typed helper in `src/core_client/commands.rs` and a
-   `CoreEvent` variant in `src/core_client/dispatch.rs` if the reply is a
-   broadcast notification. Request-scoped replies are read by
-   `cli/client.rs::Session`, not by the TUI event loop.
+5. **Rust command** — for a TUI/broadcast notification, add a typed helper in
+   `src/core_client/commands.rs` and a `CoreEvent` variant in
+   `src/core_client/dispatch.rs`. For a request-scoped CLI reply, add the helper
+   to `src/cli/client.rs::Session`; the TUI event loop does not see that frame.
 6. **Client surface** — wire the CLI (`src/cli/`) or TUI (`src/input/`) path.
 7. **Contract snapshot** —
    `cd core/core && go test ./structs -update-contract` updates

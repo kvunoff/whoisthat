@@ -104,7 +104,7 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | Command (`msg`) | `data` Parameter Object | Expected Response / Notification |
 | :--- | :--- | :--- |
 | `hello` | `{"token": "string", "protocol_version": int}` | `hello-ok` / `hello-error` (TCP only, must be first) |
-| `get-application-state` | `{"profile_mode": "summary"?}` | `application-state`. Omitted/`"full"` keeps the full profile list and broadcasts; `"summary"` omits profiles, sets `profiles_omitted` and is sent only to the requester. Requires `state-profile-summary`; older cores ignore the field and return the full state. |
+| `get-application-state` | `{"profile_mode": "summary"?}` | `application-state`. Omitted/`"full"` keeps the full profile list and broadcasts; `"summary"` omits profiles, sets `profiles_omitted` and is sent only to the requester. Requires `state-profile-summary`; older cores ignore the field and return **and broadcast** the full state. |
 | `get-profile-details` | `{"id": int, "group_id": int}` | `profile-details` (sanitized stream metadata for a managed JSON profile) |
 | `get-group-profiles` | `{"group_id": int, "offset": int?, "limit": int?}` | `group-profiles` page. `offset` indexes the effective profile-ID list; `limit` defaults to 200 and is capped at 1000. Request-scoped; requires `group-profiles`. |
 | `set-log-level` | `{"level": "error" \| "warn" \| "info" \| "debug" \| "trace"}` | No reply (fire-and-forget); an invalid value emits `warn` with key `set-log-level-failed` |
@@ -149,10 +149,14 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 
 ### Request-scoped replies
 
-`db-backups`, `group-profiles`, and an `application-state` requested with
-`profile_mode: "summary"` are sent only to the connection that issued the
-request; they are never broadcast. Full `application-state` replies (including
-the TUI's attach request) and mutation notifications still go to every client.
+On a core that advertises the matching feature (`db-snapshots`,
+`group-profiles`, or `state-profile-summary`), `db-backups`, `group-profiles`,
+and an `application-state` requested with `profile_mode: "summary"` are sent
+only to the connection that issued the request; they are never broadcast. Full
+`application-state` replies (including the TUI's attach request) and mutation
+notifications still go to every client. An older core ignores `profile_mode`
+and broadcasts the full state; it does not know the new commands.
+
 Clients should correlate a reply with their request `id`; a client that does
 not issue one of these requests never sees the frame. This matters because the
 TUI applies any `application-state` it receives and treats an unknown `msg` as
@@ -299,7 +303,7 @@ accounts bypass traffic from firewall counters.
 }
 ```
 
-In `application-state`, each group is wrapped with `profiles`, `profile_count` and optional `routing_profiles`. `profile_count` is present when it is nonzero; absence means zero profiles or an older core that does not send the field. With `profile_mode: "summary"`, `profiles` is an empty array, `profiles_omitted` is true, and `profile_count` is an upper bound: corrupt profile files are counted but skipped by `get-group-profiles` and by the full snapshot. Use `get-group-profiles` to read a page; `offset` indexes the effective profile-ID list and clients advance by the effective `limit`, not by `len(profiles)`. See [IPC & Event Flow](/architecture/ipc-flow) for how clients choose between full and summary state.
+In `application-state`, each group is wrapped with `profiles`, `profile_count` and optional `routing_profiles`. `profile_count` is present when it is nonzero; absence means zero profiles or an older core that does not send the field. In the full state, `profile_count` equals the number of readable profiles. With `profile_mode: "summary"`, `profiles` is an empty array, `profiles_omitted` is true, and `profile_count` is an upper bound: corrupt profile files are counted in `profile_count` and in `get-group-profiles.total`, but skipped from profile arrays and from the full snapshot. Page offset, limit and corruption rules are in the `get-group-profiles` rows above. See [IPC & Event Flow](/architecture/ipc-flow) for how clients choose between full and summary state.
 
 Subscription metadata (`sub_*`) is automatically populated from the standard `subscription-userinfo` HTTP response header. `sub_update_interval` is the provider's `profile-update-interval` value in seconds; `sub_update_interval_override` is a user-set value in seconds that wins over it; `sub_auto_update_disabled` defaults to `false` (auto-update enabled). `sub_last_updated` is the last successful profile merge; `sub_last_checked` is the last successful HTTP check, including a 304, and the scheduler uses the newer of the two.
 

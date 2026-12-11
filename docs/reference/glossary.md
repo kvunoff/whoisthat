@@ -46,7 +46,7 @@ Use these terms consistently in the TUI, CLI, code, and documentation.
 | **status JSON** | The stable `whoisthat status --json` and NDJSON contract. |
 | **warning key** | A machine-readable `warn` reason such as `connect-failed`. |
 | **request id** | The optional `id` echoed on replies and request-scoped notifications. |
-| **summary state** | A complete group/routing snapshot without profile arrays, requested with `profile_mode: "summary"`; it includes `profile_count` and `profiles_omitted`. |
+| **summary state** | A complete group/routing snapshot without profile arrays, requested with `profile_mode: "summary"`; it sets `profiles_omitted` and carries `profile_count` when nonzero. |
 | **profile page** | One `get-group-profiles` response: a slice of a group's profiles with `offset`, `limit` and `total`. |
 | **managed profile** | A profile owned by a JSON subscription; provider routing stays immutable. |
 | **split slice** | The cgroup that `whoisthat run` places applications in. |
