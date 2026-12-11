@@ -144,17 +144,55 @@ func TestCancelSubscriptionStopsStreaming(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer ts.Close()
-	cmd.DB.UpdateGroupConfig(1, "", ts.URL, nil, nil)
 
-	go cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1, Progress: true}, pm)
+	if _, err := cmd.DB.UpdateGroupConfig(1, "", ts.URL, nil, nil); err != nil {
+		t.Fatalf("UpdateGroupConfig: %v", err)
+	}
+
+	// Guards only catch a stuck test; normal completion is signalled by done.
+	const hangGuard = 30 * time.Second
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1, Progress: true}, pm)
+	}()
+	// LIFO: run before ts.Close, otherwise an early Fatal can wait on the
+	// handler forever.
+	defer func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		cmd.CancelSubscription(structs.CancelSubscriptionData{GroupId: 1})
+		select {
+		case <-done:
+		case <-time.After(hangGuard):
+			// The run may have registered after the cancel above. Drop the
+			// connection so ts.Close cannot wait on the handler.
+			ts.CloseClientConnections()
+			t.Errorf("subscription update goroutine did not return after cancel")
+		}
+	}()
+
 	select {
 	case <-started:
-	case <-time.After(2 * time.Second):
+	case <-done:
+		t.Fatal("subscription update returned before the stream started")
+	case <-time.After(hangGuard):
 		t.Fatal("stream did not start")
 	}
 	cmd.CancelSubscription(structs.CancelSubscriptionData{GroupId: 1})
 
-	deadline := time.After(3 * time.Second)
+	select {
+	case <-done:
+	case <-time.After(hangGuard):
+		t.Fatal("subscription update did not stop after cancel")
+	}
+
+	// done closes after sendCancelled, so the terminal frame is already queued.
+	// The timeout only guards against a missing frame.
+	deadline := time.After(hangGuard)
 	for {
 		select {
 		case raw := <-msgChan:
