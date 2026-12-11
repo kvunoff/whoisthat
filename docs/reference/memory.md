@@ -56,10 +56,11 @@ core is a separate process and is not counted there.
 - **Large subscriptions.** The 50k normal-URI test (btrfs, TUI attached, code
   before staged imports) measured the core at about 124 MiB and the TUI at about
   84 MiB; the full `application-state` was 15.5 MB. The TUI requests that full
-  snapshot for its tree. Metadata-only CLI commands request summary state, and
-  `profile list` pages profiles, so they do not decrypt every profile per poll.
-  A staged import writes the new files to disk but still holds O(profiles)
-  metadata in RAM; a URI import
+  snapshot for its tree. Commands that do not need profile data request summary
+  state; `profile list` pages profiles but still reads every selected profile.
+  Neither runs periodically; [IPC & Event Flow](/architecture/ipc-flow)
+  describes when summary state is used. A staged import writes the new files to disk but
+  still holds O(profiles) metadata in RAM; a URI import
   also holds the body string. JSON subscriptions are streamed one configuration
   at a time, so the peak holds one raw config plus indexes, not the full body.
   The exact import limits are in

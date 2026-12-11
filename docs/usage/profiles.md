@@ -106,13 +106,13 @@ group atomically. On a typical btrfs system, 50,000 normal URI profiles import
 in seconds. Streaming a fat JSON subscription keeps only one raw config in
 memory; disk use is still the provider's profile size.
 
-The TUI requests the full profile list in `application-state` because it renders
-the tree. Metadata-only commands — `status`, `sub list`, `sub show`,
-`route list` and `profile list` — request a summary state and, for
-`profile list`, page profiles with `get-group-profiles`, so they do not decrypt
-every profile on each poll. Commands that need a specific profile, such as
-`profile show` or `test`, request the full state. Counts and page semantics are
-owned by [IPC & Wire Protocol](/reference/protocol); a full TUI snapshot on a
+The TUI requests the full profile list because it renders the tree. Commands
+that do not need profile data — `status`, `sub list`, `sub show` and `route list`
+— request a lighter summary. `profile list` pages profiles, but still reads
+every selected profile. Commands that need a specific profile, such as
+`profile show` or `test`, request the full list. The flow is described in
+[IPC & Event Flow](/architecture/ipc-flow), the exact contract in
+[IPC & Wire Protocol](/reference/protocol); a full TUI snapshot on a
 50,000-profile group costs about a second of wall time. See
 [Data & Encryption](/architecture/data-and-encryption) for the storage internals
 and [Memory Footprint](/reference/memory) for measured values and their
