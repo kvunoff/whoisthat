@@ -70,12 +70,21 @@ func (db *DB) GetAllGroupConfigs() ([]structs.Group, error) {
 func (db *DB) GetAllGroupsAndProfiles() ([]structs.GroupWithProfiles, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	return db.getAllGroupsLocked(db.getGroupDataAndProfiles)
+}
 
-	var groups_with_profiles []structs.GroupWithProfiles = []structs.GroupWithProfiles{}
+// GetAllGroupsOverview returns group metadata and profile counts without
+// decrypting profile files. ProfileCount is an upper bound: corrupt profile
+// files are counted but skipped by GetGroupProfiles and the full snapshot.
+func (db *DB) GetAllGroupsOverview() ([]structs.GroupWithProfiles, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.getAllGroupsLocked(db.getGroupOverview)
+}
 
-	dir_path := db.GetGroupsDirPath()
-
-	entries, err := os.ReadDir(dir_path)
+func (db *DB) getAllGroupsLocked(load func(int) (structs.GroupWithProfiles, error)) ([]structs.GroupWithProfiles, error) {
+	groups_with_profiles := []structs.GroupWithProfiles{}
+	entries, err := os.ReadDir(db.GetGroupsDirPath())
 	if err != nil {
 		return groups_with_profiles, fmt.Errorf("Error reading directory: %w", err)
 	}
@@ -89,7 +98,7 @@ func (db *DB) GetAllGroupsAndProfiles() ([]structs.GroupWithProfiles, error) {
 		if err != nil {
 			continue
 		}
-		group, err := db.getGroupDataAndProfiles(group_id)
+		group, err := load(group_id)
 		if err != nil {
 			// A group directory without group_config.json is a stale leftover
 			// from an interrupted delete/import. It is not a loadable group, so
@@ -104,24 +113,21 @@ func (db *DB) GetAllGroupsAndProfiles() ([]structs.GroupWithProfiles, error) {
 	}
 
 	db_config, _ := db.loadDBConfig()
-	var effectiveOrder []int
 	for _, gid := range db_config.GroupOrder {
 		if g, exists := groupsMap[gid]; exists {
 			groups_with_profiles = append(groups_with_profiles, g)
-			effectiveOrder = append(effectiveOrder, gid)
 			delete(groupsMap, gid)
 		}
 	}
 
 	if len(groupsMap) > 0 {
-		var remaining []int
+		remaining := make([]int, 0, len(groupsMap))
 		for gid := range groupsMap {
 			remaining = append(remaining, gid)
 		}
 		sort.Ints(remaining)
 		for _, gid := range remaining {
 			groups_with_profiles = append(groups_with_profiles, groupsMap[gid])
-			effectiveOrder = append(effectiveOrder, gid)
 		}
 	}
 
@@ -167,31 +173,132 @@ func (db *DB) getGroupDataAndProfiles(group_id int) (structs.GroupWithProfiles, 
 		profilesMap[profile_id] = profile
 	}
 
-	var effectiveOrder []int
-	for _, pid := range group_config.ProfileOrder {
-		if p, exists := profilesMap[pid]; exists {
-			group_with_profiles.Profiles = append(group_with_profiles.Profiles, p)
-			effectiveOrder = append(effectiveOrder, pid)
-			delete(profilesMap, pid)
-		}
+	available := make([]int, 0, len(profilesMap))
+	for pid := range profilesMap {
+		available = append(available, pid)
+	}
+	effectiveOrder := orderedProfileIDs(group_config, available)
+	for _, pid := range effectiveOrder {
+		group_with_profiles.Profiles = append(group_with_profiles.Profiles, profilesMap[pid])
 	}
 
-	if len(profilesMap) > 0 {
-		var remaining []int
-		for pid := range profilesMap {
-			remaining = append(remaining, pid)
-		}
-		sort.Ints(remaining)
-		for _, pid := range remaining {
-			group_with_profiles.Profiles = append(group_with_profiles.Profiles, profilesMap[pid])
-			effectiveOrder = append(effectiveOrder, pid)
-		}
-	}
-
+	group_with_profiles.ProfileCount = len(effectiveOrder)
 	group_with_profiles.Group.ProfileOrder = effectiveOrder
 	routingProfiles, _ := db.listRoutingProfileInfos(group_id, group_config.ActiveRoutingProfileId)
 	group_with_profiles.RoutingProfiles = routingProfiles
 	return group_with_profiles, nil
+}
+
+// getGroupOverview is the non-decrypting counterpart of
+// getGroupDataAndProfiles. It counts profile files and keeps the effective
+// order without reading their encrypted contents.
+func (db *DB) getGroupOverview(group_id int) (structs.GroupWithProfiles, error) {
+	overview := structs.GroupWithProfiles{Profiles: []structs.Profile{}}
+	group_config, err := db.loadGroupConfig(group_id)
+	if err != nil {
+		return overview, err
+	}
+	entries, err := os.ReadDir(db.GetGroupDirPath(group_id))
+	if err != nil {
+		return overview, fmt.Errorf("Error reading directory: %w", err)
+	}
+	order := orderedProfileIDs(group_config, profileFileIDs(entries))
+	group_config.ProfileOrder = order
+	overview.Group = group_config
+	overview.ProfileCount = len(order)
+	routingProfiles, _ := db.listRoutingProfileInfos(group_id, group_config.ActiveRoutingProfileId)
+	overview.RoutingProfiles = routingProfiles
+	return overview, nil
+}
+
+const (
+	defaultGroupProfilesLimit = 200
+	maxGroupProfilesLimit     = 1000
+)
+
+func profileFileIDs(entries []os.DirEntry) []int {
+	ids := make([]int, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == "group_config.json" {
+			continue
+		}
+		id, err := strconv.Atoi(strings.TrimSuffix(entry.Name(), ".json"))
+		if err != nil {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	return ids
+}
+
+func orderedProfileIDs(group_config structs.Group, available []int) []int {
+	present := make(map[int]bool, len(available))
+	for _, pid := range available {
+		present[pid] = true
+	}
+	ordered := make([]int, 0, len(available))
+	for _, pid := range group_config.ProfileOrder {
+		if present[pid] {
+			ordered = append(ordered, pid)
+			delete(present, pid)
+		}
+	}
+	remaining := make([]int, 0, len(present))
+	for pid := range present {
+		remaining = append(remaining, pid)
+	}
+	sort.Ints(remaining)
+	return append(ordered, remaining...)
+}
+
+// GetGroupProfiles returns one page of a group's profiles. Offset indexes the
+// effective profile-ID list, not the returned (possibly shorter) profile slice.
+func (db *DB) GetGroupProfiles(group_id int, offset int, limit int) (structs.GroupProfiles, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+
+	result := structs.GroupProfiles{
+		GroupID:  group_id,
+		Profiles: []structs.Profile{},
+	}
+	group_config, err := db.loadGroupConfig(group_id)
+	if err != nil {
+		return result, err
+	}
+	entries, err := os.ReadDir(db.GetGroupDirPath(group_id))
+	if err != nil {
+		return result, fmt.Errorf("Error reading directory: %w", err)
+	}
+	order := orderedProfileIDs(group_config, profileFileIDs(entries))
+	result.Total = len(order)
+
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > result.Total {
+		offset = result.Total
+	}
+	if limit <= 0 {
+		limit = defaultGroupProfilesLimit
+	}
+	if limit > maxGroupProfilesLimit {
+		limit = maxGroupProfilesLimit
+	}
+	end := offset + limit
+	if end > result.Total {
+		end = result.Total
+	}
+	result.Offset = offset
+	result.Limit = limit
+	for _, pid := range order[offset:end] {
+		profile, err := db.getProfile(group_id, pid)
+		if err != nil {
+			continue
+		}
+		result.Profiles = append(result.Profiles, profile)
+	}
+	return result, nil
 }
 
 func (db *DB) DeleteGroup(id int) error {

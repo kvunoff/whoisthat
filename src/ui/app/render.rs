@@ -424,6 +424,7 @@ mod tests {
     fn app_with_profile(uri: &str) -> App {
         let mut app = test_app();
         app.groups = vec![GroupWithProfiles {
+            profile_count: 0,
             group: Group {
                 id: 1,
                 name: "Test Group".to_string(),
@@ -491,6 +492,7 @@ mod tests {
     fn details_show_group_routing_context() {
         let mut app = test_app();
         app.groups = vec![GroupWithProfiles {
+            profile_count: 0,
             group: Group {
                 id: 1,
                 name: "Test Group".to_string(),

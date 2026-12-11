@@ -228,6 +228,7 @@ fn test_render_routing_tab_with_group_shadowed() {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     let cfg = RoutingConfig::default();
     let group = GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 1,
             name: "Test Group".into(),
@@ -273,6 +274,7 @@ fn test_render_routing_tab_manual_mode_not_shadowed() {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     let cfg = RoutingConfig::default();
     let group = GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 1,
             name: "Manual Group".into(),
@@ -333,6 +335,7 @@ fn test_render_routing_tab_inherited_notice() {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     let cfg = RoutingConfig::default();
     let group = GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 1,
             name: "Inheriting Group".into(),
@@ -367,6 +370,7 @@ fn test_render_happ_profiles_popup() {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     let cfg = RoutingConfig::default();
     let group = GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 1,
             name: "Happ Group".into(),
@@ -434,6 +438,7 @@ fn test_render_happ_profiles_popup_with_error() {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     let cfg = RoutingConfig::default();
     let group = GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 1,
             name: "Happ Group".into(),

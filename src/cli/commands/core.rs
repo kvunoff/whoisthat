@@ -70,7 +70,7 @@ async fn restore(g: &GlobalArgs, args: RestoreArgs) -> Result<(), CliError> {
     let day = match args.day.as_deref() {
         Some(day) => day.to_string(),
         None => {
-            let state = session.state().await?;
+            let state = session.state_summary().await?;
             let day = state.db_status.snapshot_at;
             if day.is_empty() {
                 return Err(CliError::Core(
@@ -99,7 +99,7 @@ async fn status(g: &GlobalArgs) -> Result<(), CliError> {
 
     match Session::open(g).await {
         Ok(mut session) => {
-            let state = session.state().await?;
+            let state = session.state_summary().await?;
             let xray = state.xray_status.as_ref().map(|x| {
                 serde_json::json!({
                     "version": x.version,
@@ -199,7 +199,7 @@ async fn start(g: &GlobalArgs) -> Result<(), CliError> {
     crate::core_spawn::spawn_core(&cfg.log_level)
         .map_err(|e| CliError::Offline(format!("failed to start whoisthat-core: {e}")))?;
     let mut session = wait_for_core(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     out.ok(
         format!("Core started (v{}).", state.core_version),
         serde_json::json!({"running": true, "version": state.core_version}),
@@ -291,7 +291,7 @@ async fn restart(g: &GlobalArgs) -> Result<(), CliError> {
             let _ = session.send("die", &serde_json::json!({})).await;
         }
         let mut session = wait_for_core(g).await?;
-        let state = session.state().await?;
+        let state = session.state_summary().await?;
         out.ok(
             format!("Core restarted (v{}).", state.core_version),
             serde_json::json!({"running": true, "version": state.core_version}),
@@ -309,7 +309,7 @@ async fn restart(g: &GlobalArgs) -> Result<(), CliError> {
             return Err(CliError::Core("systemctl --user restart failed".into()));
         }
         let mut session = wait_for_core(g).await?;
-        let state = session.state().await?;
+        let state = session.state_summary().await?;
         out.ok(
             format!("Core restarted (v{}).", state.core_version),
             serde_json::json!({"running": true, "version": state.core_version}),

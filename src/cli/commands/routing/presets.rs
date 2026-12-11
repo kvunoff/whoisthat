@@ -15,7 +15,7 @@ use super::rules::{get_config, update_config};
 pub(super) async fn import(g: &GlobalArgs, args: RouteImportArgs) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let gid = profile_group_id_for(&state, args.group.as_deref())?;
     session.set_timeout(g.timeout.unwrap_or(30));
     let _: serde_json::Value = session
@@ -80,7 +80,7 @@ pub(super) async fn preset_apply(
         .find(|p| p.id == id)
         .ok_or_else(|| CliError::Usage(format!("unknown preset '{id}'")))?;
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let gid = group_id_for(&state, group)?;
     if let Some(warning) = shadow_warning(&state.groups, gid) {
         out.note(warning);

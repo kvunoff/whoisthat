@@ -15,7 +15,7 @@ pub(super) async fn profile_dispatch(
         RouteProfileCmd::List(a) => {
             let out = Out::new(g);
             let mut session = Session::open(g).await?;
-            let state = session.state().await?;
+            let state = session.state_summary().await?;
             let gid = profile_group_id_for(&state, a.group.as_deref())?;
             let group = state
                 .groups
@@ -41,7 +41,7 @@ pub(super) async fn profile_dispatch(
         RouteProfileCmd::Activate(a) => {
             let out = Out::new(g);
             let mut session = Session::open_or_spawn(g).await?;
-            let state = session.state().await?;
+            let state = session.state_summary().await?;
             let gid = profile_group_id_for(&state, a.group.as_deref())?;
             let group = state
                 .groups
@@ -71,7 +71,7 @@ pub(super) async fn profile_dispatch(
         RouteProfileCmd::Off(a) => {
             let out = Out::new(g);
             let mut session = Session::open_or_spawn(g).await?;
-            let state = session.state().await?;
+            let state = session.state_summary().await?;
             let gid = profile_group_id_for(&state, a.group.as_deref())?;
             let _: Group = session
                 .request(
@@ -95,7 +95,7 @@ pub(super) async fn profile_dispatch(
         RouteProfileCmd::Rm(a) => {
             let out = Out::new(g);
             let mut session = Session::open_or_spawn(g).await?;
-            let state = session.state().await?;
+            let state = session.state_summary().await?;
             let gid = profile_group_id_for(&state, a.group.as_deref())?;
             let group = state
                 .groups

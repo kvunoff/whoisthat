@@ -172,6 +172,14 @@ func (s *Server) dispatch(handler cmd.Cmd, raw_tcp_message structs.TCPMessage) b
 		}
 		handler.GetApplicationState(data, s.proxy_manager, s.tun_manager)
 
+	case "get-group-profiles":
+		var data structs.GetGroupProfilesData
+		if err := json.Unmarshal(raw_tcp_message.Data, &data); err != nil {
+			logger.Warnf("Invalid body for %s: %v", raw_tcp_message.Msg, err)
+			return false
+		}
+		handler.GetGroupProfiles(data)
+
 	case "get-profile-details":
 		var data structs.ProfileID
 		if err := json.Unmarshal(raw_tcp_message.Data, &data); err != nil {

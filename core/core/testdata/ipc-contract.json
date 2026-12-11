@@ -19,7 +19,9 @@
     "ipc_features": [
       "operation-result",
       "config-state",
-      "db-snapshots"
+      "db-snapshots",
+      "state-profile-summary",
+      "group-profiles"
     ],
     "proxy_ports": {
       "socks_port": 3090,
@@ -71,6 +73,7 @@
             "provider_key": "provider-key-1"
           }
         ],
+        "profile_count": 1,
         "routing_profiles": [
           {
             "id": "rp-1",
@@ -199,6 +202,177 @@
       "bypass_rate_down": 125
     }
   },
+  "application_state_summary": {
+    "ipc_features": [
+      "operation-result",
+      "config-state",
+      "db-snapshots",
+      "state-profile-summary",
+      "group-profiles"
+    ],
+    "proxy_ports": {
+      "socks_port": 3090,
+      "http_port": 0
+    },
+    "groups": [
+      {
+        "group": {
+          "id": 3,
+          "subscription_url": "https://provider.test/sub/token",
+          "name": "Premium",
+          "last_id": 7,
+          "sub_last_updated": 1712345678,
+          "sub_last_checked": 1712345999,
+          "sub_expires": 1720000000,
+          "sub_upload": 1048576,
+          "sub_download": 52428800,
+          "sub_total": 107374182400,
+          "sub_update_interval": 21600,
+          "sub_update_interval_override": 43200,
+          "sub_auto_update_disabled": true,
+          "profile_order": [
+            7
+          ],
+          "routing_mode": "auto",
+          "manual_routing_mode": "custom",
+          "active_routing_profile_id": "rp-1",
+          "pending_active_routing_profile_id": "rp-2",
+          "subscription_format": "json",
+          "sub_etag": "\"abc123\"",
+          "sub_last_modified": "Wed, 09 Dec 2026 15:00:00 GMT",
+          "sub_validator_url": "https://provider.test/sub/token/json"
+        },
+        "profiles": [],
+        "profile_count": 1,
+        "routing_profiles": [
+          {
+            "id": "rp-1",
+            "name": "Provider Full Bypass",
+            "state": "ready",
+            "last_error": "none",
+            "active": true,
+            "rules_count": 42,
+            "global_proxy": true,
+            "domain_strategy": "IPIfNonMatch",
+            "fake_dns_enabled": true,
+            "remote_dns": "DoH cloudflare-dns.com",
+            "domestic_dns": "DoU 8.8.8.8",
+            "last_updated": 1712345678,
+            "geo_updated_at": 1712345678
+          }
+        ]
+      }
+    ],
+    "profiles_omitted": true,
+    "connection-status": {
+      "connection": "connected",
+      "profile": {
+        "id": 7,
+        "group_id": 3,
+        "name": "Frankfurt VLESS",
+        "protocol": "vless",
+        "uri": "vless://uuid@vpn.example.test:443?security=reality#Frankfurt",
+        "address": "198.51.100.7",
+        "host": "vpn.example.test",
+        "test-result": 42,
+        "tested_at": 1712345678,
+        "loss-pct": 1,
+        "jitter-ms": 3,
+        "port": 443,
+        "managed": true,
+        "provider_key": "provider-key-1"
+      },
+      "connected_at": 1712345678,
+      "reason": "none"
+    },
+    "tun-status": true,
+    "hwid_info": {
+      "enabled": true,
+      "hwid": "1fb1e0141ab3e35a",
+      "user_agent": "whoisthat/v0.4.3",
+      "platform": "linux",
+      "kernel": "6.12.0-arch1-1",
+      "model": "Arch Linux"
+    },
+    "kill_switch": true,
+    "split_tunnel": "exclude",
+    "autoconnect": {
+      "target": {
+        "id": 7,
+        "group_id": 3
+      },
+      "enabled": true,
+      "mode": "tun"
+    },
+    "xray_status": {
+      "version": "v26.11.9",
+      "target_version": "v26.11.9",
+      "status": "ready",
+      "progress": 100,
+      "bytes_downloaded": 1,
+      "total_bytes": 2,
+      "error": "none"
+    },
+    "core_version": "0.4.3",
+    "protocol_version": 5,
+    "tun_name": "whoisthattun",
+    "test_config": {
+      "concurrency": 16,
+      "timeout_seconds": 5,
+      "samples_per_test": 3,
+      "test_endpoint": "https://cp.cloudflare.com/generate_204",
+      "auto_test_on_subscribe": true
+    },
+    "anti_dpi": {
+      "fragment": {
+        "enabled": true,
+        "packets": "tlshello",
+        "length": "100-200",
+        "interval": "10-20"
+      },
+      "noise": {
+        "enabled": true,
+        "type": "rand",
+        "packet": "50-100",
+        "delay": "10-16"
+      }
+    },
+    "network_settings": {
+      "tun_mtu": 1400,
+      "dns_servers": [
+        "9.9.9.9",
+        "2620:fe::fe"
+      ]
+    },
+    "config_status": {
+      "state": "ok",
+      "error": "none"
+    },
+    "db_status": {
+      "state": "ok",
+      "error": "none",
+      "snapshot_at": "20261102"
+    },
+    "traffic": {
+      "session_id": "7-1712345678000",
+      "timestamp_ms": 1712345678000,
+      "interval_ms": 1000,
+      "connected": true,
+      "source": "xray",
+      "proxy_up": 12000,
+      "proxy_down": 48000,
+      "direct_up": 3000,
+      "direct_down": 9000,
+      "bypass_up": 500,
+      "bypass_down": 1500,
+      "proxy_rate_up": 1000,
+      "proxy_rate_down": 4000,
+      "direct_rate_up": 250,
+      "direct_rate_down": 750,
+      "bypass_rate_up": 40,
+      "bypass_rate_down": 125
+    }
+  },
   "cancel_subscription_request": {
     "group_id": 3
   },
@@ -214,6 +388,34 @@
         "day": "20261209",
         "size_bytes": 4096,
         "modified_at": 1712345678
+      }
+    ]
+  },
+  "get_group_profiles_request": {
+    "group_id": 3,
+    "limit": 200
+  },
+  "group_profiles": {
+    "group_id": 3,
+    "offset": 0,
+    "limit": 200,
+    "total": 1,
+    "profiles": [
+      {
+        "id": 7,
+        "group_id": 3,
+        "name": "Frankfurt VLESS",
+        "protocol": "vless",
+        "uri": "vless://uuid@vpn.example.test:443?security=reality#Frankfurt",
+        "address": "198.51.100.7",
+        "host": "vpn.example.test",
+        "test-result": 42,
+        "tested_at": 1712345678,
+        "loss-pct": 1,
+        "jitter-ms": 3,
+        "port": 443,
+        "managed": true,
+        "provider_key": "provider-key-1"
       }
     ]
   },

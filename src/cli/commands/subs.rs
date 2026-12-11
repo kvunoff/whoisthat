@@ -13,7 +13,7 @@ use super::super::resolve;
 pub async fn list(g: &GlobalArgs, reveal: bool) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
 
     if g.json {
         let groups: Vec<serde_json::Value> = state
@@ -39,7 +39,7 @@ pub async fn list(g: &GlobalArgs, reveal: bool) -> Result<(), CliError> {
             vec![
                 gr.id.to_string(),
                 name,
-                g.profiles.len().to_string(),
+                g.profile_count().to_string(),
                 auto_label(gr),
                 format_epoch(gr.sub_last_updated),
                 format_epoch(gr.sub_expires),
@@ -65,7 +65,7 @@ pub async fn list(g: &GlobalArgs, reveal: bool) -> Result<(), CliError> {
 pub async fn show(g: &GlobalArgs, selector: &str, reveal: bool) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group_id = resolve::find_group(&state.groups, selector)?.id;
     let group = state
         .groups
@@ -85,7 +85,7 @@ pub async fn show(g: &GlobalArgs, selector: &str, reveal: bool) -> Result<(), Cl
         gr.name.clone()
     };
     println!("Group #{}: {}", gr.id, name);
-    println!("  profiles:  {}", group.profiles.len());
+    println!("  profiles:  {}", group.profile_count());
     println!("  updated:   {}", format_epoch(gr.sub_last_updated));
     println!("  auto:      {}", auto_detail(gr));
     println!("  expires:   {}", format_epoch(gr.sub_expires));
@@ -221,7 +221,7 @@ pub async fn remove(g: &GlobalArgs, selector: &str, yes: bool) -> Result<(), Cli
     }
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group = resolve::find_group(&state.groups, selector)?;
     if state.connection_status.connection == "connected"
         && state
@@ -261,7 +261,7 @@ pub async fn refresh(
 ) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
 
     let targets: Vec<Group> = if all {
         state.groups.iter().map(|g| g.group.clone()).collect()
@@ -373,7 +373,7 @@ pub async fn refresh(
 pub async fn cancel(g: &GlobalArgs, selector: &str) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group = resolve::find_group(&state.groups, selector)?;
     session
         .send(
@@ -398,7 +398,7 @@ pub async fn rename(
 ) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group = resolve::find_group(&state.groups, selector)?.clone();
     let updated: Group = session
         .request(
@@ -437,7 +437,7 @@ pub async fn url(
 ) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group = resolve::find_group(&state.groups, selector)?.clone();
 
     if let Some(new_url) = set {
@@ -488,7 +488,7 @@ pub async fn url(
 pub async fn reorder(g: &GlobalArgs, selector: &str, new_index: usize) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group = resolve::find_group(&state.groups, selector)?;
     let mut ids: Vec<i32> = state.groups.iter().map(|g| g.group.id).collect();
     let from = ids
@@ -573,7 +573,7 @@ async fn patch_group(
     update_interval: Option<i64>,
 ) -> Result<Group, CliError> {
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     if state.protocol_version != EXPECTED_CORE_PROTOCOL_VERSION {
         return Err(CliError::Offline(format!(
             "whoisthat-core protocol {} does not support auto-update settings; restart the core",
@@ -654,7 +654,7 @@ fn group_json(
     json!({
         "id": gr.id,
         "name": gr.name,
-        "profiles_count": group.profiles.len(),
+        "profiles_count": group.profile_count(),
         "subscription_url": if reveal { Some(gr.subscription_url.as_str()) } else { None },
         "last_updated": gr.sub_last_updated,
         "auto_update": !gr.sub_auto_update_disabled,

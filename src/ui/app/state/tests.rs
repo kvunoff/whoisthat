@@ -20,6 +20,7 @@ fn make_app_with_profile() -> App {
         test_cfg,
     );
     app.groups = vec![GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 1,
             ..Default::default()
@@ -207,6 +208,22 @@ fn apply_state_strips_terminal_escapes() {
 }
 
 #[test]
+fn summary_state_does_not_replace_groups() {
+    let mut app = make_app_with_profile();
+    let before = app.groups.len();
+    let state: ApplicationState = serde_json::from_value(serde_json::json!({
+        "groups": [],
+        "profiles_omitted": true,
+        "connection-status": {"connection": "disconnected"}
+    }))
+    .unwrap();
+
+    app.apply_state(state);
+
+    assert_eq!(app.groups.len(), before);
+}
+
+#[test]
 fn test_apply_profile_updated_overwrites_pending_marker() {
     let mut app = make_app_with_profile();
     app.mark_pending(1, 7);
@@ -223,6 +240,7 @@ fn test_collapsed_group_tree_len_and_node_at() {
     let mut app = make_app_with_profile();
     // Add second group with 2 profiles
     app.groups.push(GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 2,
             ..Default::default()
@@ -402,6 +420,7 @@ fn test_move_profile_up_and_down() {
 fn test_move_group_up_and_down() {
     let mut app = make_app_with_profile();
     app.groups.push(GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 2,
             name: "Group 2".into(),
@@ -458,6 +477,7 @@ fn test_move_blocked_on_search() {
 fn test_apply_profile_moved_and_reordered() {
     let mut app = make_app_with_profile();
     app.groups.push(GroupWithProfiles {
+        profile_count: 0,
         group: Group {
             id: 2,
             name: "Group 2".into(),

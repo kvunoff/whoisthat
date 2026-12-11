@@ -184,6 +184,7 @@ mod tests {
     fn groups() -> Vec<GroupWithProfiles> {
         vec![
             GroupWithProfiles {
+                profile_count: 0,
                 group: Group {
                     id: 1,
                     name: "Work".into(),
@@ -193,6 +194,7 @@ mod tests {
                 routing_profiles: vec![],
             },
             GroupWithProfiles {
+                profile_count: 0,
                 group: Group {
                     id: 2,
                     name: "Home".into(),

@@ -36,8 +36,8 @@ without an id.
 
 | Kind | Examples | Has `id` |
 | :--- | :--- | :---: |
-| Direct command replies | `application-state`, `profile-details`, `group-added`, `group-updated`, `profiles-added`, `subscription-updated`, `routing-updated`, `kill-switch-updated`, `split-tunnel-updated`, `tun-name-updated`, `hwid-updated`, `test-config-updated`, `anti-dpi-updated`, `network-settings-updated`, `is-root-answer` | yes |
-| Request-scoped warnings | `warn` with keys such as `connect-failed`, `update-subscription-failed`, `test-group-failed`, `set-anti-dpi-failed`, `set-network-settings-failed` | yes |
+| Direct command replies | `application-state`, `group-profiles`, `db-backups`, `profile-details`, `group-added`, `group-updated`, `profiles-added`, `subscription-updated`, `routing-updated`, `kill-switch-updated`, `split-tunnel-updated`, `tun-name-updated`, `hwid-updated`, `test-config-updated`, `anti-dpi-updated`, `network-settings-updated`, `is-root-answer` | yes |
+| Request-scoped warnings | `warn` with keys such as `connect-failed`, `update-subscription-failed`, `test-group-failed`, `group-profiles-failed`, `db-backups-failed`, `set-anti-dpi-failed`, `set-network-settings-failed` | yes |
 | Opt-in progress | `subscription-progress` (broadcast to all clients; echoes the request id when the request had one) | yes, if requested with an id |
 | Background/broadcast events | `status-changed`, `tun-status-changed`, `traffic-sample`, `test-progress` (after the first frame), `profile-updated` (test results), `xray-progress`, `warn died` | no |
 | Commands without a reply | `die`, `cancel-tests`, `set-log-level` | — |
@@ -79,7 +79,9 @@ On older cores, use the legacy broadcasts and request-scoped warnings.
 When `ipc_features` contains `config-state`, `application-state.proxy_ports`
 reports the configured `socks_port` and `http_port` on loopback. Zero means
 the listener is disabled. `db-snapshots` advertises `list-db-backups` and the
-optional `day` field on `restore-db`. The `autoconnect.target` field in `application-state`
+optional `day` field on `restore-db`. `state-profile-summary` advertises
+`profile_mode: "summary"` on `get-application-state`. `group-profiles`
+advertises the paginated `get-group-profiles` command. The `autoconnect.target` field in `application-state`
 and the `target` in `autoconnect-updated` hold a profile reference
 `{"group_id": int, "id": int}` when configured. Connecting interactively
 leaves the saved target unchanged. `set-autoconnect-failed` reports a failed
@@ -102,8 +104,9 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | Command (`msg`) | `data` Parameter Object | Expected Response / Notification |
 | :--- | :--- | :--- |
 | `hello` | `{"token": "string", "protocol_version": int}` | `hello-ok` / `hello-error` (TCP only, must be first) |
-| `get-application-state` | `{}` | `application-state` |
+| `get-application-state` | `{"profile_mode": "summary"?}` | `application-state`. Omitted/`"full"` keeps the full profile list and broadcasts; `"summary"` omits profiles, sets `profiles_omitted` and is sent only to the requester. Requires `state-profile-summary`; older cores ignore the field and return the full state. |
 | `get-profile-details` | `{"id": int, "group_id": int}` | `profile-details` (sanitized stream metadata for a managed JSON profile) |
+| `get-group-profiles` | `{"group_id": int, "offset": int?, "limit": int?}` | `group-profiles` page. `offset` indexes the effective profile-ID list; `limit` defaults to 200 and is capped at 1000. Request-scoped; requires `group-profiles`. |
 | `set-log-level` | `{"level": "error" \| "warn" \| "info" \| "debug" \| "trace"}` | No reply (fire-and-forget); an invalid value emits `warn` with key `set-log-level-failed` |
 | `connect` | `{"profile": {"id": int, "group_id": int}}` | `status-changed` |
 | `disconnect` | `{}` | `status-changed` |
@@ -146,10 +149,14 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 
 ### Request-scoped replies
 
-`db-backups` is sent only to the connection that issued `list-db-backups`; it is
-never broadcast. Full `application-state` replies and mutation notifications
-still go to every client. Clients should correlate the reply with their request
-`id`; a client that does not request `list-db-backups` never sees the frame.
+`db-backups`, `group-profiles`, and an `application-state` requested with
+`profile_mode: "summary"` are sent only to the connection that issued the
+request; they are never broadcast. Full `application-state` replies (including
+the TUI's attach request) and mutation notifications still go to every client.
+Clients should correlate a reply with their request `id`; a client that does
+not issue one of these requests never sees the frame. This matters because the
+TUI applies any `application-state` it receives and treats an unknown `msg` as
+an error event.
 
 ---
 
@@ -158,7 +165,8 @@ still go to every client. Clients should correlate the reply with their request
 | Notification (`msg`) | `data` Object Payload | Description |
 | :--- | :--- | :--- |
 | `db-backups` | `{"backups": [{"day": "YYYYMMDD", "size_bytes": int, "modified_at": int?}]}` | Response to `list-db-backups`, newest first. `size_bytes` is the logical size of regular files (hardlinks are counted per path); `modified_at` is the snapshot directory mtime. Request-scoped, never broadcast. |
-| `application-state` | Complete system state | Response to `get-application-state` (the TUI requests it on connect). Includes groups, profiles, active connection, TUN status, `tun_name`, `test_config`, `anti_dpi`, and configurations. `tun_name`/`test_config` are authoritative: the TUI mirrors them into `config.toml` instead of the other way around. `anti_dpi` is absent only when the running core predates global anti-DPI. `network_settings` carries `tun_mtu` and `dns_servers`; it is absent only when the running core predates the TUN/DNS settings block, and clients must then show `unsupported (core)` instead of substituting defaults. `config_status` (`ok`/`missing`/`corrupt`/`repaired`) and `db_status` (`ok`/`read-only` plus `snapshot_at`) report unreadable files so the TUI can offer a one-click restore. |
+| `group-profiles` | `{"group_id": int, "offset": int, "limit": int, "total": int, "profiles": [ ... ]}` | Response to `get-group-profiles`, request-scoped. `total` counts profile IDs, including corrupt files that are skipped in `profiles`; `limit` is the effective clamp. A client advances by `limit`, not by `len(profiles)`. |
+| `application-state` | Complete system state | Response to `get-application-state` (the TUI requests it on connect). Includes groups, profiles, active connection, TUN status, `tun_name`, `test_config`, `anti_dpi`, and configurations. With `profile_mode: "summary"` profiles are empty and `profiles_omitted` is true; `profile_count` carries the count (an upper bound if profile files are corrupt). `tun_name`/`test_config` are authoritative: the TUI mirrors them into `config.toml` instead of the other way around. `anti_dpi` is absent only when the running core predates global anti-DPI. `network_settings` carries `tun_mtu` and `dns_servers`; it is absent only when the running core predates the TUN/DNS settings block, and clients must then show `unsupported (core)` instead of substituting defaults. `config_status` (`ok`/`missing`/`corrupt`/`repaired`) and `db_status` (`ok`/`read-only` plus `snapshot_at`) report unreadable files so the TUI can offer a one-click restore. |
 | `profile-details` | `{"group_id": int, "id": int, "transport": "str"?, "security": "str"?, "sni": "str"?, "flow": "str"?, "alpn": "str"?, "path": "str"?, "host": "str"?, "service_name": "str"?, "mode": "str"?, "fingerprint": "str"?, "public_key": "str"?, "short_id": "str"?, "spider_x": "str"?, "obfs": "str"?, "cipher": "str"?, "allow_insecure": bool?}` | Response to `get-profile-details` for a managed JSON profile. Contains display-only stream metadata extracted from the provider config; credentials are never included. Empty fields mean the provider config does not specify them. |
 | `status-changed` | `{"connection": "connected" \| "disconnected", "profile": { ... }, "connected_at": int, "reason": "string"?}` | Fired when VPN connects or disconnects. `reason` is present when the connection dropped unexpectedly. |
 | `profiles-added` | `{"profiles": [ ... ]}` | Fired when new server profiles are imported. |
@@ -289,6 +297,8 @@ accounts bypass traffic from firewall counters.
   "sub_validator_url": "https://provider.com/sub/token/json"
 }
 ```
+
+In `application-state`, each group is wrapped with `profiles`, `profile_count` and optional `routing_profiles`. `profile_count` is always present from the current core, including the full state. With `profile_mode: "summary"`, `profiles` is an empty array, `profiles_omitted` is true, and `profile_count` is an upper bound: corrupt profile files are counted but skipped by `get-group-profiles` and by the full snapshot. Use `get-group-profiles` to read a page; `offset` indexes the effective profile-ID list and clients advance by the effective `limit`, not by `len(profiles)`.
 
 Subscription metadata (`sub_*`) is automatically populated from the standard `subscription-userinfo` HTTP response header. `sub_update_interval` is the provider's `profile-update-interval` value in seconds; `sub_update_interval_override` is a user-set value in seconds that wins over it; `sub_auto_update_disabled` defaults to `false` (auto-update enabled). `sub_last_updated` is the last successful profile merge; `sub_last_checked` is the last successful HTTP check, including a 304, and the scheduler uses the newer of the two.
 

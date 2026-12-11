@@ -34,8 +34,10 @@ token.
 ## Attach sequence
 
 1. The client connects to the UDS or TCP endpoint.
-2. On attach it sends `get-application-state` with a unique `id` on the same
-   socket it will keep reading.
+2. On attach the TUI sends full `get-application-state` with a unique `id` on
+   the same socket it will keep reading. Read-only CLI commands may instead send
+   `profile_mode: "summary"` and page profiles with `get-group-profiles`; those
+   replies are request-scoped and never broadcast.
 3. The core may emit connection-wide `warn`/`error` frames before the reply; the
    client keeps them, ignores snapshots carrying another client's `id`, and
    applies the matching `application-state` once.
@@ -60,6 +62,7 @@ Two patterns coexist:
 | Pattern | Example | What to wait for |
 | :--- | :--- | :--- |
 | Direct reply | `get-application-state`, `profile-details` | the id-carrying reply |
+| Request-scoped reply | `get-application-state` with `profile_mode: "summary"`, `get-group-profiles`, `list-db-backups` | the id-carrying reply; only the requester receives it |
 | Broadcast reply | `status-changed`, `traffic-sample`, `test-progress` | a matching broadcast, usually with a predicate |
 | Two frames | `update-routing` / `set-manual-routing-source` | `group-updated`, then `routing-updated` |
 | Two frames | `add-group` / `update-group` | `group-added`/`group-updated`, then `subscription-updated` |

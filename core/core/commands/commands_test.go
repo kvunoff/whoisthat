@@ -11,6 +11,7 @@ import (
 	"whoisthat-core/db"
 	appconfig "whoisthat-core/lib/AppConfig"
 	"whoisthat-core/lib/proxy/mainproxy"
+	tunmode "whoisthat-core/lib/proxy/tun"
 	"whoisthat-core/structs"
 )
 
@@ -58,6 +59,96 @@ func waitForMessage(t *testing.T, ch chan []byte, expectedMsg string, timeout ti
 			t.Fatalf("timed out waiting for message %q", expectedMsg)
 			return nil
 		}
+	}
+}
+
+func TestSummaryApplicationStateUsesReply(t *testing.T) {
+	cmd, pm, _ := newTestCmd(t)
+	group, err := cmd.DB.AddGroup("Summary", "")
+	if err != nil {
+		t.Fatalf("AddGroup: %v", err)
+	}
+	for _, name := range []string{"p1", "p2"} {
+		if _, err := cmd.DB.AddProfile(structs.DBAddProfileData{
+			GroupId:  group.Id,
+			Name:     name,
+			Protocol: "vless",
+			Uri:      "vless://" + name,
+		}); err != nil {
+			t.Fatalf("AddProfile(%s): %v", name, err)
+		}
+	}
+
+	var replyMsg string
+	var state structs.ApplicationState
+	cmd.Reply = func(msg string, obj any) {
+		replyMsg = msg
+		state = obj.(structs.ApplicationState)
+	}
+	broadcast := make(chan struct{}, 1)
+	cmd.Broadcast = func([]byte) {
+		broadcast <- struct{}{}
+	}
+
+	cmd.GetApplicationState(structs.GetApplicationStateData{ProfileMode: "summary"}, pm, &tunmode.TunModeManager{})
+
+	if replyMsg != "application-state" {
+		t.Fatalf("reply msg = %q, want application-state", replyMsg)
+	}
+	if !state.ProfilesOmitted {
+		t.Fatal("summary state must set ProfilesOmitted")
+	}
+	if len(state.Groups) != 1 {
+		t.Fatalf("groups = %d, want 1", len(state.Groups))
+	}
+	if len(state.Groups[0].Profiles) != 0 {
+		t.Fatal("summary state must not contain profiles")
+	}
+	if state.Groups[0].ProfileCount != 2 {
+		t.Fatalf("ProfileCount = %d, want 2", state.Groups[0].ProfileCount)
+	}
+	select {
+	case <-broadcast:
+		t.Fatal("summary state must not be broadcast")
+	default:
+	}
+}
+
+func TestGroupProfilesUsesRequestScopedReply(t *testing.T) {
+	cmd, _, _ := newTestCmd(t)
+	group, err := cmd.DB.AddGroup("Paged", "")
+	if err != nil {
+		t.Fatalf("AddGroup: %v", err)
+	}
+	profile, err := cmd.DB.AddProfile(structs.DBAddProfileData{
+		GroupId:  group.Id,
+		Name:     "p1",
+		Protocol: "vless",
+		Uri:      "vless://p1",
+	})
+	if err != nil {
+		t.Fatalf("AddProfile: %v", err)
+	}
+
+	var got structs.GroupProfiles
+	cmd.Reply = func(msg string, obj any) {
+		if msg != "group-profiles" {
+			t.Fatalf("reply msg = %q, want group-profiles", msg)
+		}
+		got = obj.(structs.GroupProfiles)
+	}
+	broadcast := make(chan struct{}, 1)
+	cmd.Broadcast = func([]byte) { broadcast <- struct{}{} }
+
+	cmd.GetGroupProfiles(structs.GetGroupProfilesData{GroupID: group.Id, Offset: 0, Limit: 10})
+
+	if got.Total != 1 || len(got.Profiles) != 1 || got.Profiles[0].Id != profile.Id {
+		t.Fatalf("page = %+v", got)
+	}
+	select {
+	case <-broadcast:
+		t.Fatal("group-profiles must not be broadcast")
+	default:
 	}
 }
 

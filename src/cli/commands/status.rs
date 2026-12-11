@@ -211,14 +211,22 @@ pub async fn run(g: &GlobalArgs, short: bool, watch: bool) -> Result<(), CliErro
     };
 
     let (mut read_half, mut write_half) = conn.into_split();
+    let request_id = super::super::client::next_id();
     write_half
-        .send("get-application-state", &GetApplicationStateData {})
+        .send_with_id(
+            &request_id,
+            "get-application-state",
+            &GetApplicationStateData {
+                profile_mode: "summary".to_string(),
+            },
+        )
         .await?;
 
     let state_timeout = Duration::from_secs(g.timeout.unwrap_or(3));
     let state: ApplicationState = tokio::time::timeout(state_timeout, async {
         while let Ok(msg) = read_half.recv().await {
             if msg.msg == "application-state"
+                && msg.id.as_deref() == Some(request_id.as_str())
                 && let Ok(state) = serde_json::from_value::<ApplicationState>(msg.data)
             {
                 return Ok(state);

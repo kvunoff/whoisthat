@@ -19,7 +19,7 @@ pub(super) enum Action {
 pub(super) async fn list(g: &GlobalArgs, group: Option<&str>) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group_id = group_id_for(&state, group)?;
     let config = get_config(&mut session, group_id).await?;
     let eff = effective_routing(&state.groups, group_id);
@@ -67,7 +67,7 @@ pub(super) async fn list(g: &GlobalArgs, group: Option<&str>) -> Result<(), CliE
 pub(super) async fn add(g: &GlobalArgs, args: RouteAddArgs) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group_id = group_id_for(&state, args.group.as_deref())?;
     if group_id != 0
         && let Some(group) = state.groups.iter().find(|g| g.group.id == group_id)
@@ -120,7 +120,7 @@ pub(super) async fn mutate_indexes(
 ) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group_id = group_id_for(&state, args.group.as_deref())?;
     if let Some(warning) = shadow_warning(&state.groups, group_id) {
         out.note(warning);
@@ -173,7 +173,7 @@ pub(super) async fn mutate_indexes(
 pub(super) async fn move_rule(g: &GlobalArgs, args: RouteMoveArgs) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group_id = group_id_for(&state, args.group.as_deref())?;
     if let Some(warning) = shadow_warning(&state.groups, group_id) {
         out.note(warning);
@@ -201,7 +201,7 @@ pub(super) async fn move_rule(g: &GlobalArgs, args: RouteMoveArgs) -> Result<(),
 pub(super) async fn set_mode(g: &GlobalArgs, args: RouteModeArgs) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let group = resolve::find_group(&state.groups, &args.selector)?;
     match args.mode.as_str() {
         "inherit" | "custom" => {

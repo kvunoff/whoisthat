@@ -10,7 +10,7 @@ pub async fn dispatch(g: &GlobalArgs, cmd: HwidCmd) -> Result<(), CliError> {
     match cmd {
         HwidCmd::Status => {
             let mut session = Session::open(g).await?;
-            let state = session.state().await?;
+            let state = session.state_summary().await?;
             let hwid = state
                 .hwid_info
                 .ok_or_else(|| CliError::Core("core did not return HWID info".into()))?;
