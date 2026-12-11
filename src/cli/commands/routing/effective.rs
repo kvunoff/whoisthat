@@ -199,6 +199,7 @@ mod tests {
     ) -> GroupWithProfiles {
         let active = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
         GroupWithProfiles {
+            profile_count: 0,
             group: Group {
                 id,
                 name: format!("g{id}"),

@@ -6,10 +6,48 @@ use serde_json::json;
 use crate::core_client::protocol::*;
 
 use super::super::args::GlobalArgs;
-use super::super::client::{Reply, Session};
+use super::super::client::{Reply, Session, has_feature};
 use super::super::error::CliError;
 use super::super::output::{Out, redact_url};
 use super::super::resolve;
+
+const GROUP_PROFILES_PAGE: usize = 1000;
+
+fn select_groups<'a>(
+    state: &'a ApplicationState,
+    group_filter: Option<&str>,
+) -> Result<Vec<&'a GroupWithProfiles>, CliError> {
+    match group_filter {
+        Some(sel) => {
+            let group = resolve::find_group(&state.groups, sel)?;
+            Ok(state
+                .groups
+                .iter()
+                .filter(|x| x.group.id == group.id)
+                .collect())
+        }
+        None => Ok(state.groups.iter().collect()),
+    }
+}
+
+async fn load_all_profiles(session: &mut Session, group_id: i32) -> Result<Vec<Profile>, CliError> {
+    let mut profiles = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = session
+            .group_profiles(group_id, offset, GROUP_PROFILES_PAGE)
+            .await?;
+        profiles.extend(page.profiles);
+        if page.limit == 0 {
+            break;
+        }
+        offset = offset.saturating_add(page.limit);
+        if offset >= page.total {
+            break;
+        }
+    }
+    Ok(profiles)
+}
 
 pub async fn list(
     g: &GlobalArgs,
@@ -18,22 +56,30 @@ pub async fn list(
 ) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open(g).await?;
-    let state = session.state().await?;
-    let groups: Vec<&GroupWithProfiles> = match group_filter {
-        Some(sel) => {
-            let group = resolve::find_group(&state.groups, sel)?;
-            state
-                .groups
-                .iter()
-                .filter(|x| x.group.id == group.id)
-                .collect()
+    let mut state = session.state_summary().await?;
+    let mut groups: Vec<GroupWithProfiles> = select_groups(&state, group_filter)?
+        .into_iter()
+        .cloned()
+        .collect();
+
+    if state.profiles_omitted {
+        if has_feature(&state, "group-profiles") {
+            for group in &mut groups {
+                group.profiles = load_all_profiles(&mut session, group.group.id).await?;
+                group.profile_count = group.profiles.len();
+            }
+        } else {
+            state = session.state().await?;
+            groups = select_groups(&state, group_filter)?
+                .into_iter()
+                .cloned()
+                .collect();
         }
-        None => state.groups.iter().collect(),
-    };
+    }
 
     if g.json {
         let mut result = Vec::new();
-        for group in groups {
+        for group in &groups {
             for p in &group.profiles {
                 result.push(profile_json(&state, group, p, reveal));
             }
@@ -43,7 +89,7 @@ pub async fn list(
     }
 
     let mut rows = Vec::new();
-    for group in groups {
+    for group in &groups {
         for p in &group.profiles {
             rows.push(vec![
                 format!("{}:{}", group.group.id, p.id),
@@ -121,7 +167,7 @@ pub async fn show(
 pub async fn add(g: &GlobalArgs, uris: &[String], group: Option<&str>) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
 
     let mut payload = Vec::new();
     for uri in uris {

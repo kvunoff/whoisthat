@@ -18,7 +18,12 @@ pub async fn fetch_core_version_at(endpoint: &Endpoint) -> Option<(String, u32)>
     let conn = CoreConnection::connect_endpoint(endpoint).await.ok()?;
     let (mut read_half, mut write_half) = conn.into_split();
     write_half
-        .send("get-application-state", &GetApplicationStateData {})
+        .send(
+            "get-application-state",
+            &GetApplicationStateData {
+                profile_mode: "summary".to_string(),
+            },
+        )
         .await
         .ok()?;
     // Preflight warnings may arrive before the state reply; wait for the right frame.

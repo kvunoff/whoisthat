@@ -165,6 +165,20 @@ while [ "$SECONDS" -lt "$deadline" ]; do
       *) echo "ipc-e2e: invalid dns-servers changed the stored value: $dns_after" >&2; exit 1 ;;
     esac
 
+    # --- summary state and profile pagination ------------------------------
+    "$TUI_BIN" profile add --group E2E --socket "$SOCKET" \
+      'vless://11111111-2222-3333-4444-555555555555@127.0.0.1:443?type=tcp&security=none#E2E' >/dev/null
+    subs=$("$TUI_BIN" sub list --socket "$SOCKET" --json)
+    case "$subs" in
+      *'"profiles_count":1'*) ;;
+      *) echo "ipc-e2e: summary sub list did not report one profile: $subs" >&2; exit 1 ;;
+    esac
+    profiles=$("$TUI_BIN" profile list --group E2E --socket "$SOCKET" --json)
+    case "$profiles" in
+      *'"name":"E2E"'*) ;;
+      *) echo "ipc-e2e: paginated profile list did not return the seeded profile: $profiles" >&2; exit 1 ;;
+    esac
+
     if command -v python3 >/dev/null 2>&1; then
       python3 - "$SOCKET" <<'PY' || exit 1
 import json, socket, struct, sys, time

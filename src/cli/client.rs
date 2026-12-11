@@ -153,7 +153,7 @@ impl Session {
     pub async fn state(&mut self) -> Result<ApplicationState, CliError> {
         self.request(
             "get-application-state",
-            &GetApplicationStateData {},
+            &GetApplicationStateData::default(),
             Reply::Id {
                 expect: &["application-state"],
                 fatal_warns: &[],
@@ -162,10 +162,47 @@ impl Session {
         .await
     }
 
+    /// Ask for a group/routing-only snapshot. Old cores ignore `profile_mode`
+    /// and return the full state, which is a safe fallback.
+    pub async fn state_summary(&mut self) -> Result<ApplicationState, CliError> {
+        self.request(
+            "get-application-state",
+            &GetApplicationStateData {
+                profile_mode: "summary".to_string(),
+            },
+            Reply::Id {
+                expect: &["application-state"],
+                fatal_warns: &[],
+            },
+        )
+        .await
+    }
+
+    pub async fn group_profiles(
+        &mut self,
+        group_id: i32,
+        offset: usize,
+        limit: usize,
+    ) -> Result<GroupProfiles, CliError> {
+        self.request(
+            "get-group-profiles",
+            &GetGroupProfilesData {
+                group_id,
+                offset,
+                limit,
+            },
+            Reply::Id {
+                expect: &["group-profiles"],
+                fatal_warns: &["group-profiles-failed"],
+            },
+        )
+        .await
+    }
+
     /// List valid database snapshots. Old cores reject the request by timing
     /// out, so check the feature first.
     pub async fn db_backups(&mut self) -> Result<Vec<DbBackup>, CliError> {
-        let state = self.state().await?;
+        let state = self.state_summary().await?;
         if !has_feature(&state, "db-snapshots") {
             return Err(CliError::Core(
                 "the running core does not support listing database snapshots; update whoisthat-core"
@@ -190,7 +227,7 @@ impl Session {
     /// `db-snapshots` feature.
     pub async fn restore_db(&mut self, day: Option<&str>) -> Result<(), CliError> {
         if day.is_some() {
-            let state = self.state().await?;
+            let state = self.state_summary().await?;
             if !has_feature(&state, "db-snapshots") {
                 return Err(CliError::Core(
                     "the running core does not support selecting a database snapshot; update whoisthat-core"
@@ -346,7 +383,7 @@ fn parse_tcp(value: &str) -> Result<Endpoint, CliError> {
     })
 }
 
-fn next_id() -> String {
+pub(crate) fn next_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
@@ -513,6 +550,61 @@ mod tests {
             "connection-status": {"connection": "disconnected", "connected_at": 0},
             "ipc_features": features
         })
+    }
+
+    #[tokio::test]
+    async fn state_summary_requests_profile_mode() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.state_summary();
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            assert_eq!(request.data["profile_mode"], "summary");
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "ipc_features": ["state-profile-summary"]
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(operation, responder);
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn group_profiles_requests_page_and_parses() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.group_profiles(3, 100, 200);
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-group-profiles");
+            assert_eq!(request.data["group_id"], 3);
+            assert_eq!(request.data["offset"], 100);
+            assert_eq!(request.data["limit"], 200);
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "group-profiles",
+                    &json!({"group_id": 3, "offset": 100, "limit": 200, "total": 201, "profiles": []}),
+                )
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(operation, responder);
+        let page = result.unwrap();
+        assert_eq!(page.group_id, 3);
+        assert_eq!(page.total, 201);
+        assert!(page.profiles.is_empty());
     }
 
     #[tokio::test]

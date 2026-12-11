@@ -413,7 +413,11 @@ async fn attach_core(endpoint: &core_client::connection::Endpoint) -> Option<Cor
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     let id = format!("tui-attach-{}-{}", std::process::id(), now.as_nanos());
     write
-        .send_with_id(&id, "get-application-state", &GetApplicationStateData {})
+        .send_with_id(
+            &id,
+            "get-application-state",
+            &GetApplicationStateData::default(),
+        )
         .await
         .ok()?;
 

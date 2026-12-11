@@ -29,7 +29,7 @@ impl CoreClient {
         self.writer
             .lock()
             .await
-            .send("get-application-state", &GetApplicationStateData {})
+            .send("get-application-state", &GetApplicationStateData::default())
             .await
     }
 

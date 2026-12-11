@@ -97,6 +97,7 @@ mod tests {
             TestConfig::default(),
         );
         app.groups = vec![GroupWithProfiles {
+            profile_count: 0,
             group: Group {
                 id: 1,
                 name: "Test Group".to_string(),

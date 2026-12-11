@@ -46,7 +46,11 @@ impl App {
         if let Some(p) = state.connection_status.profile.as_mut() {
             clean_profile(p);
         }
-        self.groups = state.groups;
+        // Summary replies are for read-only CLI commands. A TUI must never
+        // replace its profile tree with a profile-less snapshot.
+        if !state.profiles_omitted {
+            self.groups = state.groups;
+        }
         self.connection_status = state.connection_status;
         self.tun_enabled = state.tun_status;
         self.kill_switch_enabled = state.kill_switch;
@@ -155,6 +159,7 @@ impl App {
     pub fn apply_group_added(&mut self, mut g: Group) {
         clean_group(&mut g);
         self.groups.push(GroupWithProfiles {
+            profile_count: 0,
             group: g,
             profiles: Vec::new(),
             routing_profiles: Vec::new(),

@@ -104,7 +104,25 @@ type ProfileUpdated struct {
 	Profile Profile `json:"profile"`
 }
 
-type GetApplicationStateData struct{}
+type GetApplicationStateData struct {
+	// ProfileMode is empty/"full" for the complete state, or "summary" to
+	// omit profiles and send the reply only to the requesting connection.
+	ProfileMode string `json:"profile_mode,omitempty"`
+}
+
+type GetGroupProfilesData struct {
+	GroupID int `json:"group_id"`
+	Offset  int `json:"offset,omitempty"`
+	Limit   int `json:"limit,omitempty"`
+}
+
+type GroupProfiles struct {
+	GroupID  int       `json:"group_id"`
+	Offset   int       `json:"offset"`
+	Limit    int       `json:"limit"`
+	Total    int       `json:"total"`
+	Profiles []Profile `json:"profiles"`
+}
 
 type XrayStatusInfo struct {
 	Version         string `json:"version"`
@@ -129,6 +147,7 @@ type ApplicationState struct {
 	IPCFeatures      []string            `json:"ipc_features,omitempty"`
 	ProxyPorts       *ProxyPorts         `json:"proxy_ports,omitempty"`
 	Groups           []GroupWithProfiles `json:"groups"`
+	ProfilesOmitted  bool                `json:"profiles_omitted,omitzero"`
 	ConnectionStatus ProxyStatus         `json:"connection-status"`
 	TunStatus        bool                `json:"tun-status"`
 	HwidInfo         HwidData            `json:"hwid_info"`
@@ -333,6 +352,7 @@ type DBConfig struct {
 type GroupWithProfiles struct {
 	Group           Group                `json:"group"`
 	Profiles        []Profile            `json:"profiles"`
+	ProfileCount    int                  `json:"profile_count,omitzero"`
 	RoutingProfiles []RoutingProfileInfo `json:"routing_profiles,omitzero"`
 }
 

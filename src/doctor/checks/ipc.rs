@@ -95,7 +95,7 @@ pub(super) async fn check_ipc_and_daemon(cfg: &AppConfig) -> CheckCategory {
             let (mut read_half, mut write_half) = conn.into_split();
             let query_res = async {
                 write_half
-                    .send("get-application-state", &GetApplicationStateData {})
+                    .send("get-application-state", &GetApplicationStateData::default())
                     .await?;
                 let state = tokio::time::timeout(Duration::from_millis(2000), async {
                     while let Ok(msg) = read_half.recv().await {

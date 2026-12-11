@@ -83,7 +83,7 @@ pub async fn connect(
 pub async fn disconnect(g: &GlobalArgs, wait: bool) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     if state.connection_status.connection != "connected" && !supports_results(&state) {
         out.ok("Disconnected.", serde_json::json!({"connected": false}));
         return Ok(());
@@ -117,7 +117,7 @@ pub async fn disconnect(g: &GlobalArgs, wait: bool) -> Result<(), CliError> {
 
 pub async fn toggle(g: &GlobalArgs, wait: bool) -> Result<(), CliError> {
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
     let connected = state.connection_status.connection == "connected";
     drop(session);
 
@@ -131,7 +131,7 @@ pub async fn toggle(g: &GlobalArgs, wait: bool) -> Result<(), CliError> {
 pub async fn mode(g: &GlobalArgs, cmd: ModeCmd) -> Result<(), CliError> {
     let out = Out::new(g);
     let mut session = Session::open_or_spawn(g).await?;
-    let state = session.state().await?;
+    let state = session.state_summary().await?;
 
     if matches!(cmd, ModeCmd::Status) {
         let mode = if state.connection_status.connection == "connected" {

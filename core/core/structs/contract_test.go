@@ -180,11 +180,12 @@ func ipcContractFixtures() map[string]any {
 		DnsServers: []string{"9.9.9.9", "2620:fe::fe"},
 	}
 	applicationState := ApplicationState{
-		IPCFeatures: []string{"operation-result", "config-state", "db-snapshots"},
+		IPCFeatures: []string{"operation-result", "config-state", "db-snapshots", "state-profile-summary", "group-profiles"},
 		ProxyPorts:  &ProxyPorts{SocksPort: 3090, HttpPort: 0},
 		Groups: []GroupWithProfiles{{
 			Group:           group,
 			Profiles:        []Profile{profile},
+			ProfileCount:    1,
 			RoutingProfiles: []RoutingProfileInfo{routingProfile},
 		}},
 		ConnectionStatus: proxyStatus,
@@ -243,6 +244,21 @@ func ipcContractFixtures() map[string]any {
 		SizeBytes:  4096,
 		ModifiedAt: 1712345678,
 	}}}
+	summaryState := applicationState
+	summaryState.ProfilesOmitted = true
+	summaryState.Groups = []GroupWithProfiles{{
+		Group:           group,
+		Profiles:        []Profile{},
+		ProfileCount:    1,
+		RoutingProfiles: []RoutingProfileInfo{routingProfile},
+	}}
+	groupProfiles := GroupProfiles{
+		GroupID:  3,
+		Offset:   0,
+		Limit:    200,
+		Total:    1,
+		Profiles: []Profile{profile},
+	}
 
 	return map[string]any{
 		"operation_result":             OperationResult{Operation: "enable-tun", ConnectionStatus: proxyStatus, Error: &Warning{Key: "enable-tun-failed", Content: "test failure"}},
@@ -251,6 +267,9 @@ func ipcContractFixtures() map[string]any {
 		"restore_db_request":           RestoreDBData{Day: "20261208"},
 		"restore_db_request_newest":    RestoreDBData{},
 		"application_state":            applicationState,
+		"application_state_summary":    summaryState,
+		"get_group_profiles_request":   GetGroupProfilesData{GroupID: 3, Offset: 0, Limit: 200},
+		"group_profiles":               groupProfiles,
 		"profile_updated":              ProfileUpdated{Profile: profile},
 		"subscription_updated":         SubscriptionUpdated{GroupId: 3, Group: group, Profiles: []Profile{profile}, RoutingProfiles: []RoutingProfileInfo{routingProfile}, Auto: true, Unchanged: true, Cancelled: true},
 		"routing_updated":              RoutingUpdated{GroupId: 3, Config: routingConfig, Source: "happ", Custom: &routingConfig},

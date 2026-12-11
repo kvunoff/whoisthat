@@ -104,11 +104,14 @@ Profile imports are staged: the new profile files, Xray configs and group config
 are written to a temporary directory, synced once, and swapped with the live
 group atomically. On a typical btrfs system, 50,000 normal URI profiles import
 in seconds. Streaming a fat JSON subscription keeps only one raw config in
-memory; disk use is still the provider's profile size. `application-state` still
-reads every profile, so CLI polling on such a group costs about a second of wall
-time per request. See [Data & Encryption](/architecture/data-and-encryption) for
-the storage internals and [Memory Footprint](/reference/memory) for measured
-values and their environments.
+memory; disk use is still the provider's profile size. The TUI still requests
+the full profile list in `application-state`; read-only CLI commands request a
+summary and page profiles with `get-group-profiles`, so `sub list` and `status`
+do not decrypt every profile on each poll. A full TUI snapshot on such a group
+still costs about a second of wall time. See
+[Data & Encryption](/architecture/data-and-encryption) for the storage internals
+and [Memory Footprint](/reference/memory) for measured values and their
+environments.
 
 `whoisthat sub refresh` prints progress phases and byte/profile counters to
 stderr; `--quiet` suppresses them. `--json` keeps stdout clean because progress

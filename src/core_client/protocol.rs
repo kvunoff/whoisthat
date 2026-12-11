@@ -177,8 +177,22 @@ pub struct Group {
 pub struct GroupWithProfiles {
     pub group: Group,
     pub profiles: Vec<Profile>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub profile_count: usize,
     #[serde(default)]
     pub routing_profiles: Vec<RoutingProfileInfo>,
+}
+
+impl GroupWithProfiles {
+    /// Full snapshots and new summary snapshots both expose an exact count.
+    /// An older core only sends the profile array.
+    pub fn profile_count(&self) -> usize {
+        if self.profile_count > 0 {
+            self.profile_count
+        } else {
+            self.profiles.len()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +231,8 @@ pub struct ApplicationState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_ports: Option<ProxyPorts>,
     pub groups: Vec<GroupWithProfiles>,
+    #[serde(rename = "profiles_omitted", default, skip_serializing_if = "is_false")]
+    pub profiles_omitted: bool,
     #[serde(rename = "connection-status")]
     pub connection_status: ProxyStatus,
     #[serde(rename = "tun-status", default)]
@@ -366,8 +382,30 @@ pub struct Warning {
 
 // --- Request types ---
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GetApplicationStateData {}
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GetApplicationStateData {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub profile_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct GetGroupProfilesData {
+    pub group_id: i32,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GroupProfiles {
+    pub group_id: i32,
+    pub offset: usize,
+    pub limit: usize,
+    pub total: usize,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectData {
@@ -819,6 +857,10 @@ fn is_zero_i64(value: &i64) -> bool {
     *value == 0
 }
 
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
 /// Split-tunnel mode: "off", "exclude" (split apps bypass tunnel), or
 /// "include" (only split apps use the tunnel).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -964,6 +1006,9 @@ mod tests {
                 .expect("parse testdata/ipc-contract.json");
 
         assert_ipc_roundtrip::<ApplicationState>(&fixtures, "application_state");
+        assert_ipc_roundtrip::<ApplicationState>(&fixtures, "application_state_summary");
+        assert_ipc_roundtrip::<GetGroupProfilesData>(&fixtures, "get_group_profiles_request");
+        assert_ipc_roundtrip::<GroupProfiles>(&fixtures, "group_profiles");
         assert_ipc_roundtrip::<OperationResult>(&fixtures, "operation_result");
         assert_ipc_roundtrip::<ProfileUpdated>(&fixtures, "profile_updated");
         assert_ipc_roundtrip::<SubscriptionUpdated>(&fixtures, "subscription_updated");

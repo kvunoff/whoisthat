@@ -12,13 +12,26 @@ import (
 )
 
 func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) {
-	groups, err := cmd.DB.GetAllGroupsAndProfiles()
+	summary := data.ProfileMode == "summary"
+	var groups []structs.GroupWithProfiles
+	var err error
+	if summary {
+		groups, err = cmd.DB.GetAllGroupsOverview()
+	} else {
+		groups, err = cmd.DB.GetAllGroupsAndProfiles()
+	}
 	if err != nil {
 		// The TUI mirrors split/tun/autoconnect from this frame, so dropping the
 		// whole reply makes every setting look reset until the next reconnect.
 		// Degrade to an empty profile list instead.
 		logger.Warn("failed to read groups for application state:", err)
-		cmd.warn("read-groups-failed", "failed to read groups")
+		if summary {
+			if !cmd.replyWarn("read-groups-failed", "failed to read groups") {
+				cmd.warn("read-groups-failed", "failed to read groups")
+			}
+		} else {
+			cmd.warn("read-groups-failed", "failed to read groups")
+		}
 		groups = []structs.GroupWithProfiles{}
 	}
 
@@ -27,13 +40,14 @@ func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_
 	cfg := appconfig.GetConfig()
 	application_state := structs.ApplicationState{
 		Groups:           groups,
+		ProfilesOmitted:  summary,
 		ConnectionStatus: proxy_manager.GetStatus(),
 		TunStatus:        tun_manager.IsEnabledLocked(),
 		HwidInfo:         GetHwidInfo(),
 		KillSwitch:       proxy_manager.KillSwitchEnabled(),
 		KillSwitchArmed:  killSwitchArmed(proxy_manager),
 		SplitTunnel:      appconfig.GetConfig().SplitTunnel.Mode,
-		IPCFeatures:      []string{"operation-result", "config-state", "db-snapshots"},
+		IPCFeatures:      []string{"operation-result", "config-state", "db-snapshots", "state-profile-summary", "group-profiles"},
 		ProxyPorts:       &structs.ProxyPorts{SocksPort: max(cfg.SocksPort, 0), HttpPort: max(cfg.HttpPort, 0)},
 		Autoconnect:      autoconnectInfo(cfg),
 		XrayStatus:       xraymgr.GetManager().GetStatus(),
@@ -51,6 +65,12 @@ func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_
 		Traffic:      proxy_manager.GetTraffic(),
 	}
 
+	if summary {
+		if !cmd.reply("application-state", application_state) {
+			logger.Warn("summary application-state: no request-scoped reply channel")
+		}
+		return
+	}
 	cmd.send("application-state", application_state)
 }
 

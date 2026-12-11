@@ -91,8 +91,9 @@ def reply(wire, name, request_id, ignored_warnings=()):
             raise AssertionError(frame)
 
 
-def snapshot(wire, request_id="state"):
-    send(wire, "get-application-state", {}, request_id)
+def snapshot(wire, request_id="state", profile_mode=None):
+    data = {} if profile_mode is None else {"profile_mode": profile_mode}
+    send(wire, "get-application-state", data, request_id)
     return reply(wire, "application-state", request_id)
 
 
@@ -155,7 +156,7 @@ def run(directory, upstream):
             protocol_file = Path(__file__).resolve().parents[1] / "core/core/lib/version/protocol.txt"
             assert state["groups"] == [] and state["protocol_version"] == int(protocol_file.read_text()), state
             assert state["proxy_ports"] == {"socks_port": core_socks, "http_port": core_http}
-            assert {"operation-result", "config-state"} <= set(state["ipc_features"])
+            assert {"operation-result", "config-state", "db-snapshots", "state-profile-summary", "group-profiles"} <= set(state["ipc_features"])
             assert snapshot(legacy)["groups"] == []
 
             def add_profile(label):
@@ -168,6 +169,17 @@ def run(directory, upstream):
 
             target = add_profile("Boot")
             manual = add_profile("Manual")
+
+            summary = snapshot(wire, "summary", "summary")
+            assert summary["profiles_omitted"] is True
+            assert all(group["profiles"] == [] for group in summary["groups"])
+            assert all(group["profile_count"] >= 1 for group in summary["groups"])
+
+            send(wire, "get-group-profiles", {"group_id": target["group_id"], "offset": 0, "limit": 1}, "page")
+            page = reply(wire, "group-profiles", "page")
+            assert page["total"] == 1 and page["offset"] == 0 and page["limit"] == 1
+            assert len(page["profiles"]) == 1 and page["profiles"][0]["id"] == target["id"]
+
             assert operation(wire, "connect", {"profile": target}, "connect")["connection_status"]["connection"] == "connected"
             assert not operation(wire, "enable-tun", {}, "tun", success=False)["tun_enabled"]
             snapshot(legacy, "still-legacy")

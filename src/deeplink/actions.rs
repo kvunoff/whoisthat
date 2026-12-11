@@ -148,7 +148,7 @@ pub async fn run_deeplink_action(action: DeepLinkAction) -> Result<(), Box<dyn s
 
             // Fetch state to find target group
             write_half
-                .send("get-application-state", &GetApplicationStateData {})
+                .send("get-application-state", &GetApplicationStateData::default())
                 .await?;
 
             let mut target_gid = 1;
@@ -232,7 +232,7 @@ pub async fn run_deeplink_action(action: DeepLinkAction) -> Result<(), Box<dyn s
 
             // Fetch state to discover available groups
             write_half
-                .send("get-application-state", &GetApplicationStateData {})
+                .send("get-application-state", &GetApplicationStateData::default())
                 .await?;
 
             let groups = recv_state(&mut read_half).await?.groups;
