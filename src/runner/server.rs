@@ -912,3 +912,117 @@ fn exit_status(status: i32) -> ExitStatus {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::symlink;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("whoisthat-runner-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn uid() -> u32 {
+        unsafe { libc::getuid() }
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn socket_dir_rejects_a_missing_directory() {
+        let dir = test_dir("socket-missing");
+        let socket = dir.join("absent").join("core.sock");
+        assert!(validate_socket_dir(&socket, uid()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn socket_dir_rejects_a_symlink() {
+        let root = test_dir("socket-symlink");
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        set_mode(&real, 0o700);
+        let link = root.join("link");
+        symlink(&real, &link).unwrap();
+
+        let err = validate_socket_dir(&link.join("core.sock"), uid()).unwrap_err();
+        assert!(err.to_string().contains("symlink"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn socket_dir_requires_mode_0700() {
+        let dir = test_dir("socket-mode");
+        set_mode(&dir, 0o755);
+
+        let err = validate_socket_dir(&dir.join("core.sock"), uid()).unwrap_err();
+        assert!(err.to_string().contains("0700"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn socket_dir_accepts_an_owned_0700_directory() {
+        let dir = test_dir("socket-ok");
+        set_mode(&dir, 0o700);
+
+        validate_socket_dir(&dir.join("core.sock"), uid()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_program_keeps_an_absolute_path() {
+        assert_eq!(
+            resolve_program("/bin/sh", &[]).unwrap(),
+            PathBuf::from("/bin/sh")
+        );
+    }
+
+    #[test]
+    fn resolve_program_searches_the_supplied_path() {
+        let dir = test_dir("program");
+        let program = dir.join("tool");
+        fs::write(&program, b"").unwrap();
+        let env = vec![("PATH".to_string(), dir.to_string_lossy().into_owned())];
+
+        assert_eq!(resolve_program("tool", &env).unwrap(), program);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_program_reports_a_missing_program() {
+        let dir = test_dir("program-missing");
+        let env = vec![("PATH".to_string(), dir.to_string_lossy().into_owned())];
+
+        let err = resolve_program("tool", &env).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_program_handles_an_empty_path() {
+        let env = vec![("PATH".to_string(), String::new())];
+        assert!(resolve_program("tool", &env).is_err());
+    }
+
+    #[test]
+    fn exit_status_decodes_exit_code_signal_and_stop() {
+        let exited = exit_status(7 << 8);
+        assert_eq!(exited.code, Some(7));
+        assert_eq!(exited.signal, None);
+
+        let signaled = exit_status(9);
+        assert_eq!(signaled.code, None);
+        assert_eq!(signaled.signal, Some(9));
+
+        let stopped = exit_status(0x7f);
+        assert_eq!(stopped.code, Some(1));
+        assert_eq!(stopped.signal, None);
+    }
+}

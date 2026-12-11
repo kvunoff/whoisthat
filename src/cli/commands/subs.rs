@@ -672,3 +672,92 @@ fn group_json(
         "routing_profiles": group.routing_profiles,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(groups: Vec<GroupWithProfiles>) -> ApplicationState {
+        serde_json::from_value(json!({
+            "groups": groups,
+            "connection-status": {"connection": "disconnected"},
+        }))
+        .unwrap()
+    }
+
+    fn group() -> Group {
+        Group {
+            id: 7,
+            name: "G".into(),
+            ..Group::default()
+        }
+    }
+
+    #[test]
+    fn effective_interval_prefers_the_override() {
+        let mut g = group();
+        g.sub_update_interval = 3600;
+        g.sub_update_interval_override = 7200;
+        assert_eq!(effective_interval(&g), 7200);
+
+        g.sub_update_interval_override = 0;
+        assert_eq!(effective_interval(&g), 3600);
+
+        g.sub_update_interval = 0;
+        assert_eq!(effective_interval(&g), 0);
+    }
+
+    #[test]
+    fn auto_labels_cover_disabled_provider_manual_and_unknown() {
+        let mut g = group();
+        g.sub_update_interval = 86400;
+        g.sub_auto_update_disabled = true;
+        assert_eq!(auto_label(&g), "off");
+        assert_eq!(auto_detail(&g), "off");
+
+        g.sub_auto_update_disabled = false;
+        assert_eq!(auto_label(&g), "on 1d");
+        assert_eq!(auto_detail(&g), "on (provider 1d)");
+
+        g.sub_update_interval_override = 7200;
+        assert_eq!(auto_label(&g), "on 2h");
+        assert_eq!(auto_detail(&g), "on (manual 2h)");
+
+        g.sub_update_interval = 0;
+        g.sub_update_interval_override = 0;
+        assert_eq!(auto_label(&g), "on —");
+        assert_eq!(auto_detail(&g), "on (no interval)");
+    }
+
+    #[test]
+    fn group_json_uses_profile_count_and_hides_the_url() {
+        let mut gw = GroupWithProfiles {
+            group: Group {
+                subscription_url: "https://host/sub/token".into(),
+                ..group()
+            },
+            ..GroupWithProfiles::default()
+        };
+        gw.profile_count = 5;
+
+        let hidden = group_json(&state(vec![gw.clone()]), &gw, false);
+        assert_eq!(hidden["profiles_count"], 5);
+        assert!(hidden["subscription_url"].is_null());
+
+        let revealed = group_json(&state(vec![gw.clone()]), &gw, true);
+        assert_eq!(revealed["subscription_url"], "https://host/sub/token");
+    }
+
+    #[test]
+    fn group_json_falls_back_to_the_profile_array_length() {
+        let mut gw = GroupWithProfiles {
+            group: group(),
+            profiles: vec![Profile::default(), Profile::default()],
+            ..GroupWithProfiles::default()
+        };
+        gw.profile_count = 0;
+
+        let value = group_json(&state(vec![gw.clone()]), &gw, false);
+        assert_eq!(value["profiles_count"], 2);
+    }
+}
