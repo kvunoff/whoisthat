@@ -59,9 +59,9 @@ jobs:
       # The crate has no [lib] target: doc-tests do not run. Add `--doctests`
       # here if a library target ever appears.
       #
-      # Threshold = measured baseline (38.5% lines) - 2.
+      # Threshold = measured baseline (41.3% lines) - 2.
       - name: Rust coverage
-        run: cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines 36
+        run: cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines 39
       - uses: actions/upload-artifact@v7
         with:
           name: rust-coverage

@@ -55,7 +55,7 @@ test-xray:
 # Coverage report with the same line floors as CI.
 # Requires: rustup component add llvm-tools-preview && cargo install cargo-llvm-cov
 coverage:
-	cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines 36
+	cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines 39
 	cd core/core && go test -coverprofile=cover.out ./... && go tool cover -func=cover.out | awk '/^total:/{gsub(/%/,"",$$3); if ($$3+0 < 55) { print "coverage " $$3 "% below 55%"; exit 1 } else { print "go coverage: " $$3 "%" }}'
 
 # Fuzz the untrusted-input parsers; each target needs its own invocation.
