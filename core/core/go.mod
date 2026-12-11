@@ -1,12 +1,12 @@
 module whoisthat-core
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/matoous/go-nanoid/v2 v2.1.0
 	github.com/miekg/dns v1.1.73
 	github.com/xtls/xray-core v1.260327.1-0.20260710210335-64fada32b5b9
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12

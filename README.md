@@ -89,7 +89,7 @@ The TUI also offers a `pkexec` prompt when it starts a capped core. The AUR pack
 <details>
 <summary>Build from source</summary>
 
-Rust 1.88+ and Go 1.26.11+.
+Rust 1.88+ and Go 1.26.12+.
 
 ```bash
 # Build the Go core
