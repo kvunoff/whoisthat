@@ -351,56 +351,66 @@ func (db *DB) isFileEncrypted(path string) bool {
 	return n == 14 && string(head) == `{"ciphertext":`
 }
 
-func (db *DB) migrateFileToEncrypted(path string) {
+func (db *DB) migrateFileToEncrypted(path string) error {
 	if db.isFileEncrypted(path) {
-		return
+		return nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		// A missing file is normal: stale or partially deleted group
 		// directories do not contain every legacy file.
 		if errors.Is(err, os.ErrNotExist) {
-			return
+			return nil
 		}
-		logger.Warnf("migration: failed to read %s: %v", path, err)
-		return
+		return fmt.Errorf("migration: read %s: %w", path, err)
 	}
 	encoded, err := crypto.EncryptToBase64(raw, db.key)
 	if err != nil {
-		logger.Warnf("migration: failed to encrypt %s: %v", path, err)
-		return
+		return fmt.Errorf("migration: encrypt %s: %w", path, err)
 	}
 	wrapperJSON, err := json.Marshal(struct {
 		Ciphertext string `json:"ciphertext"`
 	}{encoded})
 	if err != nil {
-		logger.Warnf("migration: failed to marshal wrapper for %s: %v", path, err)
-		return
+		return fmt.Errorf("migration: marshal wrapper for %s: %w", path, err)
 	}
 	if err := utils.AtomicWriteFile(path, wrapperJSON, 0600); err != nil {
-		logger.Warnf("migration: failed to write %s: %v", path, err)
+		return fmt.Errorf("migration: write %s: %w", path, err)
 	}
+	return nil
 }
 
-func (db *DB) MigrateToEncrypted() {
+// MigrateToEncrypted encrypts legacy plaintext database metadata. A nil error
+// means the whole pass was clean; callers must not snapshot a database after a
+// partial migration.
+//
+// xray/ and routing/ are intentionally not walked: both were introduced after
+// encryption, and every writer uses writeEncryptedJSON. Geo assets are
+// plaintext by design.
+func (db *DB) MigrateToEncrypted() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
 	logger.Info("migrating database to encrypted format")
 
-	db.migrateFileToEncrypted(db.GetDBConfigFile())
+	var errs []error
+	if err := db.migrateFileToEncrypted(db.GetDBConfigFile()); err != nil {
+		errs = append(errs, err)
+	}
 
 	routingPath := db.GetRoutingFilePath()
 	if _, err := os.Stat(routingPath); err == nil {
-		db.migrateFileToEncrypted(routingPath)
+		if err := db.migrateFileToEncrypted(routingPath); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	entries, err := os.ReadDir(db.GetGroupsDirPath())
 	if err != nil {
 		if !os.IsNotExist(err) {
-			logger.Warnf("migration: cannot read groups dir: %v", err)
+			errs = append(errs, fmt.Errorf("migration: read groups dir: %w", err))
 		}
-		return
+		return errors.Join(errs...)
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -411,11 +421,15 @@ func (db *DB) MigrateToEncrypted() {
 			continue
 		}
 		group_cfg_path := db.GetGroupConfigFilePath(group_id)
-		db.migrateFileToEncrypted(group_cfg_path)
+		if err := db.migrateFileToEncrypted(group_cfg_path); err != nil {
+			errs = append(errs, err)
+		}
 
 		group_entries, err := os.ReadDir(db.GetGroupDirPath(group_id))
 		if err != nil {
-			logger.Warnf("migration: cannot read group dir %d: %v", group_id, err)
+			if !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("migration: read group dir %d: %w", group_id, err))
+			}
 			continue
 		}
 		for _, ge := range group_entries {
@@ -423,9 +437,17 @@ func (db *DB) MigrateToEncrypted() {
 				continue
 			}
 			profile_path := filepath.Join(db.GetGroupDirPath(group_id), ge.Name())
-			db.migrateFileToEncrypted(profile_path)
+			if err := db.migrateFileToEncrypted(profile_path); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 
+	if len(errs) > 0 {
+		err := errors.Join(errs...)
+		logger.Warnf("migration incomplete: %v", err)
+		return err
+	}
 	logger.Info("migration complete")
+	return nil
 }

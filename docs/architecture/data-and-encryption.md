@@ -112,13 +112,24 @@ The TUI sees this in `application-state` and offers **Repair WhoisThat**.
 once per day, under `backups/db-YYYYMMDD/`, and keeps the last three. It uses
 `linkTree` to hardlink regular files when the filesystem supports it and falls
 back to copying each file. A snapshot is skipped when the current key cannot
-open the files, because the snapshot would be useless.
+open the files or when the startup encryption migration was not clean, because
+that copy could be useless or contain plaintext.
 
-`RestoreSnapshot` replaces the database with the newest snapshot, or with the
-day requested over IPC, and renames the unreadable copy to
-`db.broken-<timestamp>` for inspection. Only directories matching
+Snapshots are created after the migration. A legacy plaintext JSON snapshot is
+replaced with an encrypted one; older plaintext snapshots are removed after the
+new encrypted snapshot succeeds. `routing/geo/*.dat` assets stay open by design
+and are not treated as plaintext metadata.
+
+`RestoreSnapshot` stages a copy next to the database, syncs it, and swaps it in
+with `RENAME_EXCHANGE` (or the fallback rename pair). The previous database is
+kept as `db.broken-<timestamp>` for inspection. Only directories matching
 `db-YYYYMMDD` count; a `.tmp` left by a crash is ignored and cleaned up. The
 in-app restore uses the newest snapshot; the CLI can select a day.
+
+If a restore is interrupted, the next start finishes it before creating the
+database directory: a complete `db.restore-*` staging directory is installed,
+or the newest `db.broken-*` is put back. An empty database is never created in
+that window.
 
 On current installs `db.key` lives outside the database directory and is not
 part of the snapshot. Legacy layouts keep a `.key` inside the database

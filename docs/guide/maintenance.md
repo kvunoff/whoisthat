@@ -194,15 +194,19 @@ starts, at most once per day; the last three are kept. On filesystems that
 support hardlinks, regular files are hardlinked; otherwise the core falls back
 to copying. Because database writes replace files by rename, later updates do
 not mutate an existing snapshot. A `db-YYYYMMDD.tmp` directory left by a crash
-is not a valid snapshot and is removed on the next start. Restore copies the
-snapshot back, so the live database and the backup do not share inodes.
+is not a valid snapshot and is removed on the next start. Restore stages the
+snapshot next to the database and swaps it in, so the live database and the
+backup do not share inodes. An interrupted restore is finished on the next
+start from `db.restore-*` or the newest `db.broken-*`; an empty database is not
+created in that window.
 
 For an encrypted database the snapshot files stay encrypted and can only be
 restored with the same `db.key`. A snapshot is skipped when the current key
-cannot open the database, so it cannot silently become a useless copy. A
-database from a pre-encryption release may be snapshotted before the startup
-migration; that snapshot can remain plaintext even after the live database is
-migrated, so treat `backups/` as sensitive in that upgrade case.
+cannot open the database or when the startup migration was incomplete. A
+database from a pre-encryption release is migrated before its snapshot; legacy
+plaintext JSON snapshots are replaced with encrypted ones and older plaintext
+days are removed after the new snapshot succeeds. `routing/geo/*.dat` assets
+remain open by design.
 
 If an import is running, restore waits for it to finish. Cancel the import with
 `whoisthat sub cancel <group>` or <kbd>Ctrl+X</kbd> if the repair prompt does not
