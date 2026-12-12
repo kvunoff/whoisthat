@@ -31,6 +31,11 @@ closed without processing commands. The client refuses a non-loopback host (and
 a `localhost` that resolves outside loopback) before reading or sending the
 token.
 
+Broadcasts start only after the handshake succeeds: a pre-auth TCP client
+receives no frames. TCP and UDS connection counts are capped independently
+(32 and 128), and excess connections are closed before a handler starts. A TCP
+flood therefore cannot consume UDS slots.
+
 ## Attach sequence
 
 1. The client connects to the UDS or TCP endpoint.

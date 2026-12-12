@@ -95,7 +95,7 @@ UDS clients are authenticated by filesystem permissions. The opt-in TCP transpor
 {"msg":"hello","data":{"token":"<64 hex chars>","protocol_version":6}}
 ```
 
-The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"msg":"hello-error","data":{"error":"..."}}` and closes the connection. Commands sent before a successful handshake are never processed.
+The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"msg":"hello-error","data":{"error":"..."}}` and closes the connection. Commands sent before a successful handshake are never processed. Broadcasts start only after `hello-ok`; a pre-auth client receives none. TCP and UDS connection counts are capped independently; excess TCP connections are closed before a handler starts.
 
 ---
 

@@ -133,7 +133,9 @@ are.
   checks `SO_PEERCRED` and rejects a client with a different uid. The opt-in TCP
   listener is loopback-only and requires a token from `ipc.token` (`0600`) plus a
   protocol match, with a 5-second handshake deadline. The client also refuses a
-  non-loopback endpoint before sending the token.
+  non-loopback endpoint before sending the token. A TCP client is registered for
+  broadcasts only after the token and protocol checks succeed. TCP and UDS
+  connection limits are independent (32 and 128).
 - **Least privilege.** No setuid binary, and the packages run no root daemon.
   The core runs as your user with `cap_net_admin,cap_net_raw,cap_setpcap`;
   ambient capabilities are raised at startup for the core and its
@@ -203,6 +205,13 @@ at runtime.
 
 **Remote control.** The TCP IPC transport binds loopback only. WhoisThat does not
 expose a remote management API; do not tunnel port 4897 to another machine.
+
+**Local TCP denial of service.** The loopback TCP listener cannot distinguish
+local users. Any local process can occupy TCP connection slots without
+completing the `hello` handshake. The core caps TCP and UDS connections
+independently and times out an unfinished handshake after 5 seconds; this bounds
+resource use, not fairness. Keep `tcp-enabled` off when other local users are
+untrusted. A TCP flood does not consume UDS slots.
 
 ### Hardening checklist
 
