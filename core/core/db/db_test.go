@@ -402,7 +402,9 @@ func TestMigrateToEncryptedHandlesStaleGroupDir(t *testing.T) {
 	}
 
 	// Must be a no-op for the missing group_config.json rather than a warning.
-	db.MigrateToEncrypted()
+	if err := db.MigrateToEncrypted(); err != nil {
+		t.Fatalf("MigrateToEncrypted: %v", err)
+	}
 }
 
 func TestUpdateGroupAndProfilesPreservesIDsAcrossRefresh(t *testing.T) {

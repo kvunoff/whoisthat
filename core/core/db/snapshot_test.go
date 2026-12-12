@@ -243,7 +243,7 @@ func TestSnapshotDailyCleansStaleTempsBeforeEarlyReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d.snapshotDaily()
+	d.snapshotDaily(false)
 
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatal("stale snapshot temp survived the daily early return")
@@ -261,7 +261,9 @@ func TestSnapshotDailyIsIdempotentAndRestorable(t *testing.T) {
 	}
 
 	// The snapshot must not be re-created over an existing one.
-	d.snapshotDaily()
+	if err := d.snapshotDaily(false); err != nil {
+		t.Fatalf("snapshotDaily: %v", err)
+	}
 	if got := d.Status().SnapshotAt; got != day {
 		t.Fatalf("SnapshotAt = %q, want %q", got, day)
 	}

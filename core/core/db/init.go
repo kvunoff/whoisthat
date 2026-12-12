@@ -19,6 +19,17 @@ func (db *DB) Initialize() {
 			db.KeyPath = filepath.Join(utils.ConfigDir(), "db.key")
 		}
 	}
+	liveExisted := false
+	if _, err := os.Stat(db.Path); err == nil {
+		liveExisted = true
+	} else if !os.IsNotExist(err) {
+		logger.Fatal("cannot inspect database directory " + db.Path + ": " + err.Error())
+	}
+	// Finish or roll back an interrupted restore before MkdirAll can create an
+	// empty database that would later be snapshotted as the newest backup.
+	if err := db.recoverRestoreStaging(); err != nil {
+		logger.Fatal("cannot recover an interrupted database restore: " + err.Error())
+	}
 	if err := os.MkdirAll(db.Path, 0700); err != nil {
 		logger.Fatal("failed to create database directory " + db.Path + ": " + err.Error())
 	}
@@ -33,14 +44,8 @@ func (db *DB) Initialize() {
 	// artifact before a snapshot can copy it.
 	recovered := db.recoverGroupStaging() == nil
 	db.cleanupStaleSnapshotTemps()
-	// Keep a daily copy before anything can rewrite the files. Never snapshot a
-	// database the current key cannot open: that copy would be useless.
-	if recovered && db.KeyPath != "" {
-		if matches, checked := db.keyMatchesDatabase(db.key); !checked || matches {
-			db.snapshotDaily()
-		}
-	}
-	db.MigrateToEncrypted()
+	migErr := db.MigrateToEncrypted()
+	db.snapshotAfterStartup(recovered, liveExisted, migErr)
 }
 
 func (db *DB) ensureDBConfigExistance() {
