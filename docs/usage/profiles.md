@@ -106,6 +106,12 @@ group atomically. On a typical btrfs system, 50,000 normal URI profiles import
 in seconds. Streaming a fat JSON subscription keeps only one raw config in
 memory; disk use is still the provider's profile size.
 
+Each refresh has an overall 10-minute download budget and aborts after 60
+seconds without data. A timed-out refresh keeps the previous profiles and lets
+later refreshes and restore proceed. The budget starts after the core acquires
+the subscription lock, so a manual refresh can wait for refreshes already
+queued ahead of it.
+
 The TUI requests the full profile list because it renders the tree. Commands
 that do not need profile data — `status`, `sub list`, `sub show` and `route list`
 — request a lighter summary. `profile list` pages profiles, but still reads

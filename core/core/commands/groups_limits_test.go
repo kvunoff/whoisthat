@@ -255,3 +255,90 @@ func TestUpdateSubscriptionSkipsOversizedConfig(t *testing.T) {
 		t.Fatalf("oversized config was not skipped: %+v", envelope.Data.Profiles)
 	}
 }
+
+// TestUpdateSubscriptionStopsTrickleAtTotalDeadline exercises the overall
+// subscription budget. The provider sends one byte at a time, so the 60s idle
+// watchdog never fires; only subTotalTimeout can stop it.
+func TestUpdateSubscriptionStopsTrickleAtTotalDeadline(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+
+	oldTimeout := subTotalTimeout
+	subTotalTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { subTotalTimeout = oldTimeout })
+
+	stop := make(chan struct{})
+	trickle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+				if _, err := w.Write([]byte("v")); err != nil {
+					return
+				}
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+			}
+		}
+	}))
+	t.Cleanup(func() {
+		close(stop)
+		trickle.Close()
+	})
+
+	if err := cmd.DB.SaveGroup(structs.Group{Id: 1, SubscriptionUrl: trickle.URL}); err != nil {
+		t.Fatalf("SaveGroup: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1}, pm)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not stop at subTotalTimeout")
+	}
+
+	raw := waitForMessage(t, msgChan, "warn", 2*time.Second)
+	var envelope struct {
+		Data structs.Warning `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("decode warn: %v", err)
+	}
+	if envelope.Data.Key != "update-subscription-failed" {
+		t.Fatalf("warn key = %q, want update-subscription-failed", envelope.Data.Key)
+	}
+
+	// The deadline must release the global mutex: a second refresh has to run.
+	subTotalTimeout = oldTimeout
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("vless://uuid@example.com:443#ok"))
+	}))
+	defer good.Close()
+	if _, err := cmd.DB.UpdateGroupConfig(1, "", good.URL, nil, nil); err != nil {
+		t.Fatalf("UpdateGroupConfig: %v", err)
+	}
+
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		cmd.UpdateSubscription(structs.UpdateSubscriptionData{GroupId: 1}, pm)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("subscription mutex was not released after the deadline")
+	}
+}
