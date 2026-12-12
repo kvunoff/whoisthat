@@ -52,7 +52,9 @@ func redactSubscriptionURL(s string) string {
 
 // UpdateSubscription is the manual/foreground refresh path. It blocks on the
 // subscription lock so a CLI `sub refresh` or a just-added group is never
-// dropped because the background scheduler happens to be fetching.
+// dropped because the background scheduler happens to be fetching. The
+// per-refresh download budget starts after the lock is acquired, so a manual
+// refresh can wait for refreshes already queued ahead of it.
 func (cmd *Cmd) UpdateSubscription(data structs.UpdateSubscriptionData, proxy_manager *proxy.ProxyManager) {
 	subscription_mutex.Lock()
 	defer subscription_mutex.Unlock()
@@ -95,7 +97,7 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 		return false
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), subTotalTimeout)
 	defer cancel()
 	run := registerSubscriptionRun(data.GroupId, cancel)
 	defer unregisterSubscriptionRun(data.GroupId, run)
@@ -129,7 +131,7 @@ func (cmd *Cmd) updateSubscriptionLocked(data structs.UpdateSubscriptionData, pr
 	}
 
 	profiles, format, err := importSource(source)
-	if err != nil && !run.cancelled.Load() && source.URL != group.SubscriptionUrl {
+	if err != nil && ctx.Err() == nil && !run.cancelled.Load() && source.URL != group.SubscriptionUrl {
 		// A broken or empty /json endpoint falls back to the main URL.
 		_ = source.Close()
 		progress.bytes, progress.profiles, progress.skipped, progress.lastAt = 0, 0, 0, 0
@@ -307,8 +309,11 @@ const (
 	maxSubBytes      = 64 * 1024 * 1024
 	subHeaderTimeout = 30 * time.Second
 	subIdleTimeout   = 60 * time.Second
-	subTotalTimeout  = 10 * time.Minute
 )
+
+// subTotalTimeout is the overall download budget for one subscription refresh.
+// Tests shorten it; do not add parallel refresh tests that mutate it.
+var subTotalTimeout = 10 * time.Minute
 
 func newSubClient() *http.Client {
 	transport := netmark.Transport()
