@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 
@@ -25,10 +27,16 @@ import (
 	"whoisthat-core/utils"
 )
 
+const (
+	maxTCPClients = 32
+	maxUDSClients = 128
+)
+
 type Server struct {
 	clients         map[string]*clientConn
 	DB              *db.DB
 	mutex           sync.Mutex
+	idSeq           atomic.Uint64
 	proxy_manager   *proxy.ProxyManager
 	tun_manager     *tunmode.TunModeManager
 	stop_sig        chan<- bool
@@ -45,10 +53,14 @@ type Server struct {
 // buffer fills (e.g. the TUI's command connection that never reads) no
 // longer stalls the whole server.
 type clientConn struct {
-	conn    net.Conn
-	out     chan []byte
-	closed  bool
-	closeMu sync.Mutex
+	conn net.Conn
+	out  chan []byte
+	// stop is closed by shutdown; done is closed by writeLoop when it exits.
+	// Keeping them separate lets tests wait for the writer without making
+	// shutdown wait (writeLoop itself calls shutdown on write errors).
+	stop      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
 	// writeMu serialises writeLoop with the synchronous handshake responses
 	// so a broadcast cannot interleave its frame bytes with hello-ok/error.
 	writeMu sync.Mutex
@@ -58,16 +70,27 @@ func newClientConn(conn net.Conn) *clientConn {
 	c := &clientConn{
 		conn: conn,
 		out:  make(chan []byte, 64),
+		stop: make(chan struct{}),
+		done: make(chan struct{}),
 	}
 	go c.writeLoop()
 	return c
 }
 
 func (c *clientConn) writeLoop() {
-	for msg := range c.out {
-		if err := c.writeFrame(msg); err != nil {
-			c.shutdown()
+	defer close(c.done)
+	for {
+		select {
+		case <-c.stop:
 			return
+		case msg, ok := <-c.out:
+			if !ok {
+				return
+			}
+			if err := c.writeFrame(msg); err != nil {
+				c.shutdown()
+				return
+			}
 		}
 	}
 }
@@ -86,12 +109,10 @@ func (c *clientConn) writeFrame(msg []byte) error {
 }
 
 func (c *clientConn) shutdown() {
-	c.closeMu.Lock()
-	defer c.closeMu.Unlock()
-	if !c.closed {
-		c.closed = true
-		c.conn.Close()
-	}
+	c.closeOnce.Do(func() {
+		close(c.stop)
+		_ = c.conn.Close()
+	})
 }
 
 func NewServer(database *db.DB, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager, stop_sig chan<- bool, missingBinaries []MissingBinary) *Server {
@@ -133,24 +154,8 @@ func (s *Server) Start() {
 	// clientID must be unique per connection. UDS peers all report the same
 	// (empty) RemoteAddr, so fall back to a monotonic counter when the address
 	// is not distinguishing.
-	var idSeq uint64
-	accept := func(listener net.Listener, kind string) {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				logger.Warn("failed to accept connection:", err)
-				continue
-			}
-			cc := newClientConn(conn)
-			s.mutex.Lock()
-			seq := idSeq
-			idSeq++
-			clientID := fmt.Sprintf("%s#%d:%s", kind, seq, conn.RemoteAddr())
-			s.clients[clientID] = cc
-			s.mutex.Unlock()
-			go s.handleConnection(cc, clientID, kind != "uds")
-		}
-	}
+	udsSlots := make(chan struct{}, maxUDSClients)
+	tcpSlots := make(chan struct{}, maxTCPClients)
 
 	// Unix domain socket — the secure default transport. Access is gated by
 	// filesystem permissions (0600, user-owned dir), so only the owning user
@@ -174,7 +179,7 @@ func (s *Server) Start() {
 			logger.Warn("failed to chmod socket:", err)
 		}
 		logger.Infof("listening on unix socket %s", sockPath)
-		go accept(uds, "uds")
+		go s.acceptLoop(uds, "uds", udsSlots)
 	}
 
 	// Legacy TCP — opt-in only (remote/advanced use). Every TCP client must
@@ -192,15 +197,44 @@ func (s *Server) Start() {
 		if listen4, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port)); err != nil {
 			logger.Warn("failed to listen on IPv4:", err)
 		} else {
-			go accept(listen4, "tcp4")
+			go s.acceptLoop(listen4, "tcp4", tcpSlots)
 		}
 		if listen6, err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port)); err != nil {
 			logger.Warn("failed to listen on IPv6:", err)
 		} else {
-			go accept(listen6, "tcp6")
+			go s.acceptLoop(listen6, "tcp6", tcpSlots)
 		}
 		logger.Infof("listening on tcp port %d (v4 + v6)", port)
 	}
+}
+
+func (s *Server) acceptLoop(listener net.Listener, kind string, slots chan struct{}) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			logger.Warn("failed to accept connection:", err)
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			logger.Warnf("connection limit reached for %s, closing %s", kind, conn.RemoteAddr())
+			_ = conn.Close()
+			continue
+		}
+
+		cc := newClientConn(conn)
+		clientID := fmt.Sprintf("%s#%d:%s", kind, s.idSeq.Add(1), conn.RemoteAddr())
+		go s.serveAccepted(cc, clientID, kind != "uds", slots)
+	}
+}
+
+func (s *Server) serveAccepted(cc *clientConn, clientID string, requireAuth bool, slots chan struct{}) {
+	defer func() { <-slots }()
+	s.handleConnection(cc, clientID, requireAuth)
 }
 
 // Broadcast enqueues msg onto every client's outbound channel non-blockingly.
@@ -277,6 +311,15 @@ func (s *Server) handleConnection(cc *clientConn, clientID string, requireAuth b
 	if len(s.missingBinaries) > 0 {
 		sendMissingBinaryWarnings(cc, s.missingBinaries)
 	}
+
+	// Register only after authentication and preflight. Until this point the
+	// client must not receive broadcasts (they may contain profile URIs and
+	// subscription tokens). Registration must happen before the read loop:
+	// handlers broadcast replies to the requesting client too, and a TUI attach
+	// would otherwise miss its own full application-state.
+	s.mutex.Lock()
+	s.clients[clientID] = cc
+	s.mutex.Unlock()
 
 	baseHandler := cmd.Cmd{DB: s.DB, Broadcast: s.Broadcast, TunManager: s.tun_manager}
 

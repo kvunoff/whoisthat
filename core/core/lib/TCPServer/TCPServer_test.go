@@ -23,15 +23,12 @@ func newTestServer() *Server {
 	}
 }
 
-// closeClient tears down a test clientConn deterministically: closing the out
-// channel lets writeLoop exit its `for range` (production code never closes
-// out, which is fine for a long-lived server but leaks goroutines in tests),
-// and shutdown closes the underlying conn idempotently.
+// closeClient tears down a test clientConn deterministically: shutdown closes
+// stop so writeLoop exits, and closes the underlying conn idempotently.
 func closeClient(cc *clientConn) {
 	if cc == nil {
 		return
 	}
-	close(cc.out)
 	cc.shutdown()
 }
 
@@ -101,7 +98,7 @@ func TestBroadcast_DropsSlowClient(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
 
-	cc := &clientConn{conn: a, out: make(chan []byte, 64)} // no writeLoop goroutine
+	cc := &clientConn{conn: a, out: make(chan []byte, 64), stop: make(chan struct{})} // no writeLoop goroutine
 	s.clients["slow"] = cc
 
 	// Fill the queue to capacity.
@@ -118,8 +115,10 @@ func TestBroadcast_DropsSlowClient(t *testing.T) {
 		t.Fatal("expected slow client to be dropped from the map")
 	}
 
-	if !cc.closed {
-		t.Fatal("expected dropped client conn to be closed (cc.closed)")
+	select {
+	case <-cc.stop:
+	default:
+		t.Fatal("expected dropped client conn to be stopped (cc.stop)")
 	}
 }
 
@@ -145,8 +144,15 @@ func TestShutdown_Idempotent(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	if !cc.closed {
-		t.Fatal("cc.closed = false, want true after shutdowns")
+	select {
+	case <-cc.stop:
+	case <-time.After(time.Second):
+		t.Fatal("cc.stop was not closed after shutdowns")
+	}
+	select {
+	case <-cc.done:
+	case <-time.After(time.Second):
+		t.Fatal("writeLoop did not exit after shutdown")
 	}
 }
 
@@ -162,22 +168,27 @@ func TestHandleConnection_DeferDeleteGuard(t *testing.T) {
 	defer b1.Close()
 	defer b2.Close()
 
-	cc1 := newClientConn(a1)
+	sig1 := newSignalConn(a1)
+	cc1 := newClientConn(sig1)
 	cc2 := newClientConn(a2)
 	defer closeClient(cc2)
 
-	s.clients["dup"] = cc1
 	handleReturned := make(chan struct{})
 	go func() {
 		s.handleConnection(cc1, "dup", false)
 		close(handleReturned)
 	}()
 
-	// Ensure handleConnection is parked reading from cc1's conn.
-	time.Sleep(50 * time.Millisecond)
+	// The first Read starts only after handleConnection registers the client
+	// and parks in the read loop.
+	waitSignal(t, sig1.readStart, "cc1 read loop")
 
-	// Reuse the id with the replacement clientConn.
 	s.mutex.Lock()
+	if s.clients["dup"] != cc1 {
+		s.mutex.Unlock()
+		t.Fatal("handleConnection did not register cc1 before the read loop")
+	}
+	// Reuse the id with the replacement clientConn.
 	s.clients["dup"] = cc2
 	s.mutex.Unlock()
 
@@ -198,8 +209,7 @@ func TestHandleConnection_DeferDeleteGuard(t *testing.T) {
 		t.Fatalf("clients[dup] = (%p, %v), want cc2 (%p)", cur, ok, cc2)
 	}
 
-	// Stop cc1's writeLoop goroutine deterministically (its conn is already
-	// closed by shutdown; closing out lets `for range` exit).
+	// Stop cc1's writeLoop goroutine deterministically.
 	closeClient(cc1)
 }
 
@@ -412,5 +422,348 @@ func TestTCPAuthRejectsOversizedHello(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("authenticateTCP did not return")
+	}
+}
+
+func TestAcceptLoop_FailedAuthNotRegistered(t *testing.T) {
+	s := newTestServer()
+	s.tcpToken = "secret"
+
+	ln := newTestListener()
+	slots := make(chan struct{}, 1)
+	acceptDone := make(chan struct{})
+	go func() {
+		s.acceptLoop(ln, "tcp", slots)
+		close(acceptDone)
+	}()
+
+	server, client := net.Pipe()
+	target := newSignalConn(server)
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = ln.Close()
+		select {
+		case <-acceptDone:
+		case <-time.After(time.Second):
+			t.Error("acceptLoop did not exit")
+		}
+	})
+
+	ln.conns <- target
+	waitSignal(t, target.readStart, "auth read")
+
+	hello := fmt.Sprintf(
+		`{"msg":"hello","data":{"token":"wrong","protocol_version":%d}}`,
+		version.ProtocolVersion,
+	)
+	writeFramed(t, client, []byte(hello))
+	if got, ok := readFramed(t, client, time.Second); !ok || !strings.Contains(string(got), "hello-error") {
+		t.Fatalf("auth response = %q, want hello-error", got)
+	}
+	waitSignal(t, target.closed, "auth rejection close")
+
+	s.mutex.Lock()
+	n := len(s.clients)
+	s.mutex.Unlock()
+	if n != 0 {
+		t.Fatalf("failed auth left %d registered clients", n)
+	}
+}
+
+func TestAcceptLoop_RejectsOverLimit(t *testing.T) {
+	s := newTestServer()
+	ln := newTestListener()
+	slots := make(chan struct{}, 1)
+	acceptDone := make(chan struct{})
+	go func() {
+		s.acceptLoop(ln, "uds", slots)
+		close(acceptDone)
+	}()
+
+	a1, b1 := net.Pipe()
+	c1 := newSignalConn(a1)
+	a2, b2 := net.Pipe()
+	c2 := newSignalConn(a2)
+
+	t.Cleanup(func() {
+		_ = b1.Close()
+		_ = b2.Close()
+		_ = ln.Close()
+		select {
+		case <-c1.closed:
+		case <-time.After(time.Second):
+			t.Error("first handler did not shut down")
+		}
+		select {
+		case <-acceptDone:
+		case <-time.After(time.Second):
+			t.Error("acceptLoop did not exit")
+		}
+	})
+
+	ln.conns <- c1
+	waitSignal(t, c1.readStart, "first UDS read")
+
+	ln.conns <- c2
+	waitSignal(t, c2.closed, "over-limit close")
+	select {
+	case <-c2.readStart:
+		t.Fatal("over-limit connection reached the handler")
+	default:
+	}
+}
+
+func TestAcceptLoop_LimitsAreIndependent(t *testing.T) {
+	s := newTestServer()
+	tcpLn := newTestListener()
+	udsLn := newTestListener()
+	tcpSlots := make(chan struct{}, 1)
+	tcpSlots <- struct{}{}
+	udsSlots := make(chan struct{}, 1)
+	tcpDone := make(chan struct{})
+	udsDone := make(chan struct{})
+	go func() {
+		s.acceptLoop(tcpLn, "tcp", tcpSlots)
+		close(tcpDone)
+	}()
+	go func() {
+		s.acceptLoop(udsLn, "uds", udsSlots)
+		close(udsDone)
+	}()
+
+	tcpServer, tcpClient := net.Pipe()
+	tcpSig := newSignalConn(tcpServer)
+	udsServer, udsClient := net.Pipe()
+	udsSig := newSignalConn(udsServer)
+
+	t.Cleanup(func() {
+		_ = tcpClient.Close()
+		_ = udsClient.Close()
+		_ = tcpLn.Close()
+		_ = udsLn.Close()
+		select {
+		case <-udsSig.closed:
+		case <-time.After(time.Second):
+			t.Error("UDS handler did not shut down")
+		}
+		select {
+		case <-tcpDone:
+		case <-time.After(time.Second):
+			t.Error("TCP acceptLoop did not exit")
+		}
+		select {
+		case <-udsDone:
+		case <-time.After(time.Second):
+			t.Error("UDS acceptLoop did not exit")
+		}
+	})
+
+	tcpLn.conns <- tcpSig
+	waitSignal(t, tcpSig.closed, "TCP rejection")
+
+	udsLn.conns <- udsSig
+	waitSignal(t, udsSig.readStart, "UDS accepted")
+}
+
+func TestServeAccepted_ReleasesSlot(t *testing.T) {
+	s := newTestServer()
+	server, client := net.Pipe()
+	_ = client.Close()
+	cc := newClientConn(server)
+	defer closeClient(cc)
+
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{}
+	s.serveAccepted(cc, "uds#1", false, slots)
+
+	select {
+	case <-slots:
+		t.Fatal("serveAccepted did not release the slot")
+	default:
+	}
+}
+
+func TestShutdown_StopsWriteLoop(t *testing.T) {
+	a, _ := net.Pipe()
+	cc := newClientConn(a)
+	cc.shutdown()
+
+	select {
+	case <-cc.done:
+	case <-time.After(time.Second):
+		t.Fatal("writeLoop did not exit after shutdown")
+	}
+}
+
+// testListener lets tests feed accepted connections deterministically instead
+// of racing a real listener. acceptLoop only needs net.Listener.
+type testListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newTestListener() *testListener {
+	return &testListener{
+		conns:  make(chan net.Conn),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *testListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *testListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *testListener) Addr() net.Addr { return testAddr{} }
+
+type testAddr struct{}
+
+func (testAddr) Network() string { return "test" }
+func (testAddr) String() string  { return "test" }
+
+// signalConn reports the first Read (handler reached auth/read-loop) and Close
+// (accept loop rejected the connection or the handler shut it down).
+type signalConn struct {
+	net.Conn
+	readOnce  sync.Once
+	readStart chan struct{}
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func newSignalConn(conn net.Conn) *signalConn {
+	return &signalConn{
+		Conn:      conn,
+		readStart: make(chan struct{}),
+		closed:    make(chan struct{}),
+	}
+}
+
+func (c *signalConn) Read(p []byte) (int, error) {
+	c.readOnce.Do(func() { close(c.readStart) })
+	return c.Conn.Read(p)
+}
+
+func (c *signalConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func waitSignal(t *testing.T, ch <-chan struct{}, name string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for %s", name)
+	}
+}
+
+func waitClientCount(t *testing.T, s *Server, want int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		s.mutex.Lock()
+		n := len(s.clients)
+		s.mutex.Unlock()
+		if n == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.mutex.Lock()
+	n := len(s.clients)
+	s.mutex.Unlock()
+	t.Fatalf("client count = %d, want %d", n, want)
+}
+
+func TestAcceptLoop_NoPreAuthBroadcast(t *testing.T) {
+	s := newTestServer()
+	s.tcpToken = "secret"
+	s.missingBinaries = []MissingBinary{{Name: "xray", Hint: "missing"}}
+
+	ln := newTestListener()
+	slots := make(chan struct{}, 1)
+	acceptDone := make(chan struct{})
+	go func() {
+		s.acceptLoop(ln, "tcp", slots)
+		close(acceptDone)
+	}()
+
+	// Control client is already registered and proves Broadcast delivers.
+	controlServer, controlClient := net.Pipe()
+	control := newClientConn(controlServer)
+	s.mutex.Lock()
+	s.clients["control"] = control
+	s.mutex.Unlock()
+
+	targetServer, targetClient := net.Pipe()
+	target := newSignalConn(targetServer)
+
+	t.Cleanup(func() {
+		_ = targetClient.Close()
+		_ = controlClient.Close()
+		closeClient(control)
+
+		select {
+		case <-target.closed:
+		case <-time.After(time.Second):
+			t.Error("target handler did not shut down")
+		}
+		_ = ln.Close()
+		select {
+		case <-acceptDone:
+		case <-time.After(time.Second):
+			t.Error("acceptLoop did not exit")
+		}
+	})
+
+	ln.conns <- target
+	waitSignal(t, target.readStart, "target auth read")
+
+	s.mutex.Lock()
+	n := len(s.clients)
+	s.mutex.Unlock()
+	if n != 1 {
+		t.Fatalf("target registered before auth: %d clients", n)
+	}
+
+	pre := []byte(`{"msg":"pre-auth","data":{}}`)
+	s.Broadcast(pre)
+	if got, ok := readFramed(t, controlClient, time.Second); !ok || string(got) != string(pre) {
+		t.Fatalf("control did not receive pre-auth frame: %q", got)
+	}
+	if got, ok := readFramed(t, targetClient, 100*time.Millisecond); ok {
+		t.Fatalf("target received pre-auth frame: %q", got)
+	}
+	_ = targetClient.SetReadDeadline(time.Time{})
+
+	hello := fmt.Sprintf(
+		`{"msg":"hello","data":{"token":"secret","protocol_version":%d}}`,
+		version.ProtocolVersion,
+	)
+	writeFramed(t, targetClient, []byte(hello))
+	if got, ok := readFramed(t, targetClient, time.Second); !ok || !strings.Contains(string(got), `"hello-ok"`) {
+		t.Fatalf("first frame after hello = %q, want hello-ok", got)
+	}
+	if got, ok := readFramed(t, targetClient, time.Second); !ok || !strings.Contains(string(got), "missing-binary-xray") {
+		t.Fatalf("preflight frame = %q, want missing-binary-xray", got)
+	}
+
+	waitClientCount(t, s, 2)
+
+	post := []byte(`{"msg":"post-auth","data":{}}`)
+	s.Broadcast(post)
+	if got, ok := readFramed(t, targetClient, time.Second); !ok || string(got) != string(post) {
+		t.Fatalf("target did not receive post-auth frame: %q", got)
 	}
 }
