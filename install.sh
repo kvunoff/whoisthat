@@ -283,6 +283,19 @@ download_release_artifacts() {
     fi
 
     verify_release_asset "$dl/$bundle" "$bundle" "$dl/SHA256SUMS" || exit 1
+
+    # Provenance is a bonus over the checksum (same origin): verify when gh
+    # is available, warn and continue when it is not or verification fails.
+    if command -v gh >/dev/null 2>&1; then
+        if gh attestation verify "$dl/$bundle" --repo kvunoff/whoisthat >/dev/null 2>&1; then
+            info "Build provenance verified (gh attestation)."
+        else
+            warn "gh attestation verify failed; continuing on the SHA-256 check alone."
+        fi
+    else
+        warn "gh not found; skipping build-provenance verification (SHA-256 already checked)."
+    fi
+
     extract_tarball "$dl/$bundle" "$ARTIFACT_DIR"
 
     local f
@@ -1000,6 +1013,18 @@ install_binaries() {
         warn "Run 'whoisthat doctor' for the manual setup command."
     fi
 
+    # Back up the previous pair before the swap so verify_installation can
+    # roll back if the new binaries do not run. Fresh installs record no
+    # backup and a failed verify removes the broken pair instead.
+    PREV_DIR="$WORK_DIR/prev-binaries"
+    HAVE_PREV=0
+    mkdir -p "$PREV_DIR"
+    for bin in whoisthat whoisthat-core whoisthat-runner; do
+        if [ -f "$BIN_DIR/$bin" ]; then
+            cp -a "$BIN_DIR/$bin" "$PREV_DIR/$bin" 2>/dev/null && HAVE_PREV=1 || true
+        fi
+    done
+
     $SUDO mv -f "$BIN_DIR/.whoisthat.new" "$BIN_DIR/whoisthat"
     $SUDO mv -f "$BIN_DIR/.whoisthat-core.new" "$BIN_DIR/whoisthat-core"
     if [ -f "$BIN_DIR/.whoisthat-runner.new" ]; then
@@ -1273,9 +1298,29 @@ verify_installation() {
         err "Installed binaries did not run:"
         err "  whoisthat: ${tui:-<no output>}"
         err "  whoisthat-core: ${core:-<no output>}"
+        if [ "${HAVE_PREV:-0}" = "1" ] && [ -d "${PREV_DIR:-}" ]; then
+            warn "Restoring the previous binaries from backup..."
+            for bin in whoisthat whoisthat-core whoisthat-runner; do
+                if [ -f "$PREV_DIR/$bin" ]; then
+                    $SUDO install -Dm755 "$PREV_DIR/$bin" "$BIN_DIR/$bin" || true
+                fi
+            done
+            # Restored core lost its file capabilities in the copy; re-authorize.
+            if [ -f "$PREV_DIR/whoisthat-core" ] && [ -f "$ARTIFACT_DIR/lib/whoisthat/authorize-core" ]; then
+                $SUDO sh "$ARTIFACT_DIR/lib/whoisthat/authorize-core" --bin "$BIN_DIR/whoisthat-core" --add "$TARGET_USER" >/dev/null 2>&1 || \
+                    warn "re-authorization failed; run: sudo /usr/lib/whoisthat/authorize-core --add $TARGET_USER"
+            fi
+            err "Previous working binaries restored. Fix the cause and retry."
+        else
+            $SUDO rm -f "$BIN_DIR/whoisthat" "$BIN_DIR/whoisthat-core" "$BIN_DIR/whoisthat-runner"
+            err "Removed the non-working fresh install. Fix the cause and retry."
+        fi
         exit 1
     fi
     info "Verified: ${tui}; ${core}"
+    if [ -n "${PREV_DIR:-}" ]; then
+        rm -rf "$PREV_DIR"
+    fi
     # doctor exits non-zero on missing capabilities, which is exactly the state
     # after a failed setcap, so it is a hint here, never a failure.
     if ! as_target "$BIN_DIR/whoisthat" doctor >/dev/null 2>&1; then

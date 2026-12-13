@@ -131,22 +131,18 @@ fmt:
 docs:
 	npm run docs:build
 
+# Delegate to install.sh --local: it builds from this tree and owns the
+# full install set (helpers, desktop entries, completions, man page),
+# package-ownership guards, capabilities and legacy cleanup. The old
+# partial copy here could leave a half-installed system and overwrite
+# package-owned files. (BINDIR overrides are intentionally gone.)
 install:
 	@if [ "$$(id -u)" = "0" ]; then \
 		echo "Run 'make install' without sudo: the build needs your rustup toolchain."; \
 		echo "It will ask for sudo only for the install steps."; \
 		exit 1; \
 	fi
-	$(MAKE) build
-	sudo install -Dm755 target/release/whoisthat $(BINDIR)/whoisthat
-	sudo install -Dm755 target/release/whoisthat-runner $(BINDIR)/whoisthat-runner
-	sudo install -Dm755 core/core/whoisthat-core $(BINDIR)/whoisthat-core
-	sudo install -Dm755 scripts/authorize-core /usr/lib/whoisthat/authorize-core
-	sudo /usr/lib/whoisthat/authorize-core --bin $(BINDIR)/whoisthat-core --add "$$(id -un)"
-	@if [ -e /usr/local/bin/whoisthat ] || [ -e /usr/local/bin/whoisthat-core ]; then \
-		echo "Removing legacy /usr/local/bin/whoisthat binaries"; \
-		sudo rm -f /usr/local/bin/whoisthat /usr/local/bin/whoisthat-core; \
-	fi
+	./install.sh --local
 
 clean:
 	cargo clean
