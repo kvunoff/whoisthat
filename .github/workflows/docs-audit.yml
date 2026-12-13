@@ -9,6 +9,10 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: docs-audit
+  cancel-in-progress: false
+
 jobs:
   audit:
     name: Audit documentation
@@ -21,6 +25,21 @@ jobs:
 
       - name: Run audit
         run: ./scripts/docs-audit.sh > "$RUNNER_TEMP/docs-audit.md"
+
+      # External links are schedule-only (flaky, rate-limited), never a PR
+      # gate: internal links/anchors are already gated by check-docs.sh.
+      - name: Check external links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          fail: false
+          args: --no-progress 'docs/**/*.md' README.md CONTRIBUTING.md
+
+      - name: Append link report
+        run: |
+          if [ -s lychee/out.md ]; then
+            printf '\n\n## External links\n\n' >> "$RUNNER_TEMP/docs-audit.md"
+            cat lychee/out.md >> "$RUNNER_TEMP/docs-audit.md"
+          fi
 
       - name: Open or update issue
         env:
