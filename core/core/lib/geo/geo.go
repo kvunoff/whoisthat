@@ -133,7 +133,9 @@ func readGeoTags(dir string) (ipTag, siteTag string, ok bool) {
 
 func writeGeoTags(dir, ipTag, siteTag string) {
 	content := fmt.Sprintf("geoip=%s\ngeosite=%s\n", ipTag, siteTag)
-	_ = os.WriteFile(filepath.Join(dir, geoTagsFile), []byte(content), 0644)
+	if err := os.WriteFile(filepath.Join(dir, geoTagsFile), []byte(content), 0644); err != nil {
+		logger.Warnf("geo: could not write %s: %v", geoTagsFile, err)
+	}
 }
 
 // ensureOneAsset returns (usable, freshForPin). A stale-but-valid file is
