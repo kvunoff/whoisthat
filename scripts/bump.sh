@@ -67,6 +67,7 @@ PUSH=0
 NO_RELEASE=0
 ALLOW_SOURCE=0
 ALLOW_UNTRACKED=0
+SKELETON=0
 BRANCH=main
 
 SNAPS=()
@@ -101,6 +102,8 @@ Options:
   --allow-source         allow kind packaging with src/** or core/core/** changes
   --allow-untracked      allow committing untracked files (default: refuse)
   --branch NAME          branch to release from (default: main)
+  --skeleton             generate a draft release.md from <last tag>..HEAD subjects
+                         (only when release.md is still the template; never publishes)
   -h, --help             show this help
 
 Texts are read from .local/bump/commit.md and .local/bump/release.md.
@@ -143,6 +146,7 @@ while [ $# -gt 0 ]; do
         --tui-bump-type) TUI_LEVEL="$(normalize_level "${2:-}")" || die "bad --tui-bump-type: ${2:-}"; shift 2 ;;
         --protocol)      PROTOCOL_NEW="${2:-}"; shift 2 ;;
         --branch)        BRANCH="${2:-}"; shift 2 ;;
+        --skeleton)      SKELETON=1; shift ;;
         --dry-run)       DRY=1; shift ;;
         --fast)          FAST=1; shift ;;
         --push)          PUSH=1; shift ;;
@@ -271,6 +275,11 @@ if [ "$KIND" = core ]; then
     [ -z "$tui_changes" ] || warn "TUI sources changed; did you mean --kind core-bundle? They will ship in this bundle"
 fi
 
+if [ "$KIND" = tui ]; then
+    core_changes=$(git status --porcelain | sed -e 's/^...//' -e 's/.* -> //' | grep -E '^core/core/' || true)
+    [ -z "$core_changes" ] || warn "core sources changed; did you mean --kind core-bundle? CoreVersion will not bump and no core-v* tag will be created"
+fi
+
 new_tags=()
 case "$KIND" in
     tui|packaging)        new_tags+=("$v_new") ;;
@@ -293,6 +302,10 @@ if [ "$PUSH" -eq 1 ] && [ "$NO_RELEASE" -eq 0 ]; then
             die "GitHub release $tag already exists"
         fi
     done
+    stale_drafts=$(gh release list --limit 20 --json tagName,isDraft -q '.[] | select(.isDraft) | .tagName' 2>/dev/null || true)
+    if [ -n "$stale_drafts" ]; then
+        warn "existing draft releases (check for a failed release.yml): $(printf '%s' "$stale_drafts" | tr '\n' ' ')"
+    fi
 fi
 
 # --- texts -------------------------------------------------------------------
@@ -306,6 +319,31 @@ write_release_template() {
     mkdir -p "$BUMP_DIR"
     printf '<!-- %s: release notes (bullets or prose) -->\n' "$SENTINEL" > "$RELEASE_FILE"
 }
+
+write_release_skeleton() {
+    mkdir -p "$BUMP_DIR"
+    local range=""
+    if tag_exists_local "$v_old_tag"; then
+        range="${v_old_tag}..HEAD"
+    fi
+    {
+        printf '<!-- skeleton from %s: edit into user-facing notes, then remove this comment -->\n' "${range:-last 20 commits}"
+        if [ -n "$range" ]; then
+            git log --format='- %s' "$range"
+        else
+            git log -20 --format='- %s'
+        fi
+    } > "$RELEASE_FILE"
+    warn "--skeleton: drafted $RELEASE_FILE from ${range:-HEAD~20..HEAD}; edit it before releasing"
+}
+
+if [ "$SKELETON" -eq 1 ]; then
+    if [ ! -f "$RELEASE_FILE" ] || grep -q "$SENTINEL" "$RELEASE_FILE"; then
+        write_release_skeleton
+    else
+        warn "--skeleton: $RELEASE_FILE already filled in, leaving it untouched"
+    fi
+fi
 
 [ -f "$COMMIT_FILE" ]  || { write_commit_template;  die "created $COMMIT_FILE; fill it in and rerun"; }
 [ -f "$RELEASE_FILE" ] || { write_release_template; die "created $RELEASE_FILE; fill it in and rerun"; }
@@ -415,11 +453,19 @@ info "summary:     $summary"
 [ -n "$bundle_base" ] && info "bundle base: $bundle_base"
 [ -n "$core_base" ] && info "core base:   $core_base"
 
+step "working tree (everything below is committed by git add -A)"
+git status --short | head -n 50
+status_count=$(git status --porcelain | wc -l | tr -d ' ')
+[ "$status_count" -le 50 ] || info "  ... ($status_count changed entries total)"
+
 minor_range_hint() {
     local base=$1 label=$2
+    local range_file="$BUMP_DIR/range-${label}.txt" count
     step "minor release: $label notes must cover every change since $base"
-    printf 'Committed changes:\n'
-    git log --format='  %h %s' "$base..HEAD" 2>/dev/null | head -n 40
+    git log --format='  %h %s' "$base..HEAD" 2>/dev/null > "$range_file" || true
+    count=$(wc -l < "$range_file" | tr -d ' ')
+    printf 'Full committed range written to %s (%s commits); preview:\n' "$range_file" "$count"
+    head -n 40 "$range_file"
     printf 'Working tree vs %s:\n' "$base"
     git diff --stat "$base" 2>/dev/null | tail -n 20
 }

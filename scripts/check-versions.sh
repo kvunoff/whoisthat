@@ -31,7 +31,9 @@
 #   ./scripts/check-versions.sh --set tui=0.16.0 core=0.4.0 protocol=4 --tag v0.16.0
 #       Write, verify, and confirm the tag in one go.
 #
-# Xray's PinnedVersion is updated by hand: it changes too rarely to automate.
+# Xray's pin is a deliberate maintainer decision, never bumped automatically
+# (bump.sh never passes xray=). `./scripts/check-versions.sh --set xray=vX.Y.Z`
+# only propagates that decision mechanically to every mirror.
 # The script writes files atomically, aborts on invalid or unreadable input,
 # and refuses to write empty content.
 
@@ -62,7 +64,9 @@ Usage:
 --set keys: tui, core, protocol (required), pkgrel (default 1 when tui changes).
 --set rewrites every mirror and then re-runs the checks, so a missed mirror
 cannot slip through. --dry-run only prints the diff.
-Xray's PinnedVersion is updated by hand (xraymgr/version.go, install.sh, docs).
+Xray pin: --set xray=vX.Y.Z on its own (never combined with the keys above,
+never passed by bump.sh) propagates a maintainer-chosen pin to
+xraymgr/version.go, install.sh, the doctor pin, and docs tokens.
 EOF
 }
 
@@ -198,8 +202,15 @@ transform_docs() {
     rm -f "$a"
 }
 
+transform_docs_xray() {
+    local file=$1
+    transform "$file" sed -E \
+        -e "s/\\bv${xray_rx}\\b/${new_xray}/g" \
+        -e "s/(^|[^0-9.])${xray_rx}([^0-9.]|$)/\\1${new_xray#v}\\2/g"
+}
+
 apply_set() {
-    local new_tui="" new_core="" new_protocol="" new_pkgrel="" pair key val
+    local new_tui="" new_core="" new_protocol="" new_pkgrel="" new_xray_raw="" pair key val
     local old_pkgrel tui_rx core_rx f
 
     if [ "${#pairs[@]}" -eq 0 ]; then
@@ -215,13 +226,30 @@ apply_set() {
             core)     new_core=$val ;;
             protocol) new_protocol=$val ;;
             pkgrel)   new_pkgrel=$val ;;
-            *) bad "unknown --set key '$key' (expected tui, core, protocol, pkgrel)" ;;
+            xray)     new_xray_raw=$val ;;
+            *) bad "unknown --set key '$key' (expected tui, core, protocol, pkgrel, xray)" ;;
         esac
     done
 
-    [ -n "$new_tui" ]      || bad "--set needs tui=X"
-    [ -n "$new_core" ]     || bad "--set needs core=Y"
-    [ -n "$new_protocol" ] || bad "--set needs protocol=N"
+    local new_xray="" xray_only=0
+    if [ -n "$new_xray_raw" ]; then
+        new_xray=${new_xray_raw#v}
+        if ! semver "$new_xray"; then
+            bad "xray must be vX.Y.Z or X.Y.Z, got '$new_xray_raw'"
+        fi
+        if [ -n "$new_tui" ] || [ -n "$new_core" ] || [ -n "$new_protocol" ] || [ -n "$new_pkgrel" ]; then
+            bad "xray= must be used on its own (a pin change is a separate maintainer decision)"
+        fi
+        new_xray="v${new_xray#v}"
+        xray_only=1
+        new_tui=$tui; new_core=$core; new_protocol=$protocol
+    fi
+
+    if [ "$xray_only" -eq 0 ]; then
+        [ -n "$new_tui" ]      || bad "--set needs tui=X"
+        [ -n "$new_core" ]     || bad "--set needs core=Y"
+        [ -n "$new_protocol" ] || bad "--set needs protocol=N"
+    fi
     if [ -n "$new_tui" ] && ! semver "$new_tui"; then
         bad "tui must be X.Y.Z, got '$new_tui'"
     fi
@@ -260,10 +288,32 @@ apply_set() {
 
     tui_rx=${tui//./\\.}
     core_rx=${core//./\\.}
+    local xray_rx=${xray#v}
+    xray_rx=${xray_rx//./\\.}
 
     printf '\n%s tui=%s core=%s protocol=%s pkgrel=%s\n' \
         "$([ "$DRY" -eq 1 ] && printf 'Would set' || printf 'Setting')" \
         "$new_tui" "$new_core" "$new_protocol" "$new_pkgrel"
+
+    if [ "$xray_only" -eq 1 ]; then
+        printf 'Xray pin only: %s -> %s (tui/core/protocol unchanged)\n' "$xray" "$new_xray"
+        transform core/core/lib/xraymgr/version.go sed -E \
+            -e "s/^const PinnedVersion = \"[^\"]*\"$/const PinnedVersion = \"${new_xray}\"/"
+        transform install.sh sed -E \
+            -e "s/^XRAY_VERSION=\"[^\"]*\"$/XRAY_VERSION=\"${new_xray}\"/"
+        transform src/doctor/checks/mod.rs sed -E \
+            -e "s/^const PINNED_XRAY_VERSION: &str = \"[^\"]*\";$/const PINNED_XRAY_VERSION: \&str = \"${new_xray#v}\";/"
+        local xf
+        while IFS= read -r xf; do
+            transform_docs_xray "$xf"
+        done < <(find docs README.md -name '*.md' -type f 2>/dev/null)
+        if [ "$DRY" -eq 1 ]; then
+            printf '\nDry run: %d file(s) would change; post-check skipped.\n' "$changed"
+        else
+            printf '\nUpdated %d file(s).\n' "$changed"
+        fi
+        return
+    fi
 
     transform Cargo.toml sed -E \
         -e "s/^version = \"${tui_rx}\"$/version = \"${new_tui}\"/"

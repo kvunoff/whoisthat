@@ -1,0 +1,38 @@
+name: PPA verification
+
+# Async by design: the Release workflow does not wait for Launchpad
+# builders. This weekly check opens/updates one ppa-verify issue if the
+# latest bundle release never appears in the PPA indexes.
+
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify (empty = newest v* tag)'
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ppa-verify
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify PPA publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check PPA indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CREATE_ISSUE: '1'
+          TAG_INPUT: ${{ inputs.tag }}
+        run: ./scripts/check-ppa-published.sh "$TAG_INPUT"

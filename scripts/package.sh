@@ -3,7 +3,7 @@
 #
 #   ./scripts/package.sh aur     [--tag vX.Y.Z] [--publish] [--dry-run]
 #   ./scripts/package.sh aur-bin [...]
-#   ./scripts/package.sh ppa     [... --series noble,resolute]
+#   ./scripts/package.sh ppa     [... --series noble,resolute] [--deb-rev N]
 #
 # Without --publish the target only builds its metadata in a temporary
 # directory, so the same command is safe locally and in CI.
