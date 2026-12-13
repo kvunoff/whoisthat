@@ -362,6 +362,9 @@ whoisthat core restore --day 20261209 --yes
 ```
 
 * Read-only commands never spawn the daemon. `core status` reports `running: false` offline.
+* Commands that talk to the daemon normally verify `protocol_version` before running. If a package upgrade left an older core alive, they exit with `running core protocol N, this client expects 6; ... whoisthat core restart` instead of silently reading stale fields.
+* `core status`, `core start`, `core stop` and `core restart` open the socket without that check so they still work during an upgrade; `core status` prints `running (protocol mismatch: got N, expected 6)` and exits 0.
+* `core start` does not spawn a second daemon when the socket is already reachable.
 * `core backups` lists the daily database snapshots, newest first, with their logical size and
   modification time. `--json` returns `[{day, size_bytes, modified_at}]`. It requires a running
   core; `core start` first if needed.

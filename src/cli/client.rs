@@ -37,7 +37,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// Open a connection and validate the core protocol. Use `open_raw` for
+    /// lifecycle commands that must work against an older core.
     pub async fn open(g: &GlobalArgs) -> Result<Self, CliError> {
+        let mut session = Self::open_raw(g).await?;
+        session.handshake().await?;
+        Ok(session)
+    }
+
+    /// Open the transport without a protocol handshake.
+    pub async fn open_raw(g: &GlobalArgs) -> Result<Self, CliError> {
         let cfg = config::load_config();
         let endpoint = endpoint(g, &cfg)?;
         let conn = CoreConnection::connect_endpoint(&endpoint)
@@ -51,12 +60,47 @@ impl Session {
         Ok(Self::from_conn(conn, cfg, g))
     }
 
+    /// Ask for a summary state and require the same wire protocol. The
+    /// timeout is fixed: a busy core must not turn a CLI call into a 120s wait.
+    pub async fn handshake(&mut self) -> Result<(), CliError> {
+        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+        let previous = self.timeout;
+        self.timeout = HANDSHAKE_TIMEOUT;
+        let result = self
+            .request(
+                "get-application-state",
+                &GetApplicationStateData {
+                    profile_mode: "summary".to_string(),
+                },
+                Reply::Id {
+                    expect: &["application-state"],
+                    fatal_warns: &[],
+                },
+            )
+            .await;
+        self.timeout = previous;
+        let state: ApplicationState = result.map_err(|err| match err {
+            CliError::Timeout(_) => CliError::Timeout(
+                "core did not answer the protocol handshake; it may be busy or older than this client"
+                    .into(),
+            ),
+            other => other,
+        })?;
+        if state.protocol_version != EXPECTED_CORE_PROTOCOL_VERSION {
+            return Err(CliError::Core(format!(
+                "running core protocol {}, this client expects {}; restart or upgrade whoisthat-core: whoisthat core restart",
+                state.protocol_version, EXPECTED_CORE_PROTOCOL_VERSION
+            )));
+        }
+        Ok(())
+    }
+
     /// Connect, optionally spawning a local core. Spawning is only attempted
     /// for the default local endpoint: `--tcp`/`--socket` point elsewhere.
     pub async fn open_or_spawn(g: &GlobalArgs) -> Result<Self, CliError> {
         match Self::open(g).await {
             Ok(session) => Ok(session),
-            Err(err) if !spawn_allowed(g) => Err(err),
+            Err(err) if !spawn_allowed(g) || !should_spawn(&err) => Err(err),
             Err(_) => {
                 let cfg = config::load_config();
                 crate::core_spawn::spawn_core(&cfg.log_level).map_err(|e| {
@@ -64,8 +108,10 @@ impl Session {
                 })?;
                 for _ in 0..300 {
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    if let Ok(session) = Self::open(g).await {
-                        return Ok(session);
+                    match Self::open(g).await {
+                        Ok(session) => return Ok(session),
+                        Err(err) if should_spawn(&err) => {}
+                        Err(err) => return Err(err),
                     }
                 }
                 Err(CliError::Offline(
@@ -343,6 +389,10 @@ pub(crate) fn has_feature(state: &ApplicationState, feature: &str) -> bool {
     state.ipc_features.iter().any(|value| value == feature)
 }
 
+fn should_spawn(err: &CliError) -> bool {
+    matches!(err, CliError::Offline(_))
+}
+
 fn spawn_allowed(g: &GlobalArgs) -> bool {
     !g.no_spawn && g.tcp.is_none() && g.socket.is_none()
 }
@@ -577,6 +627,62 @@ mod tests {
 
         let (result, ()) = tokio::join!(operation, responder);
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn handshake_accepts_expected_protocol() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.handshake();
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "protocol_version": EXPECTED_CORE_PROTOCOL_VERSION
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(operation, responder);
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn handshake_rejects_mismatched_protocol() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.handshake();
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "protocol_version": EXPECTED_CORE_PROTOCOL_VERSION + 1
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(operation, responder);
+        assert!(matches!(result, Err(CliError::Core(message)) if message.contains("expects")));
+    }
+
+    #[test]
+    fn only_offline_errors_spawn_a_core() {
+        assert!(should_spawn(&CliError::Offline("gone".into())));
+        assert!(!should_spawn(&CliError::Core("protocol".into())));
+        assert!(!should_spawn(&CliError::Timeout("busy".into())));
     }
 
     #[tokio::test]

@@ -141,7 +141,19 @@ async fn main() -> io::Result<()> {
     let endpoint = cfg.endpoint();
     log::info!("Core IPC endpoint: {}", endpoint.describe());
 
-    let mut attach = attach_core(&endpoint).await;
+    let mut attach = match attach_core(&endpoint).await {
+        Ok(current) => Some(current),
+        Err(AttachError::Unreachable) => {
+            log::info!("No reachable core, will spawn fresh");
+            None
+        }
+        Err(AttachError::Unresponsive) => {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "whoisthat-core is running but did not answer get-application-state; restart it: whoisthat core restart",
+            ));
+        }
+    };
     let mut core_alive = false;
     if let Some(current) = attach.as_ref() {
         if core_protocol_matches(current.state.protocol_version) {
@@ -185,8 +197,6 @@ async fn main() -> io::Result<()> {
             }
             attach = None;
         }
-    } else {
-        log::info!("No reachable core, will spawn fresh");
     }
 
     if !core_alive {
@@ -206,7 +216,16 @@ async fn main() -> io::Result<()> {
             }
             tokio::time::sleep(Duration::from_millis(1000)).await;
         }
-        attach = attach_core(&endpoint).await;
+        attach = match attach_core(&endpoint).await {
+            Ok(current) => Some(current),
+            Err(AttachError::Unreachable) => None,
+            Err(AttachError::Unresponsive) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the fresh whoisthat-core did not answer get-application-state",
+                ));
+            }
+        };
         if let Some(current) = attach.as_ref() {
             if !current.state.core_version.is_empty() {
                 cfg.core_version = current.state.core_version.clone();
@@ -403,14 +422,35 @@ struct CoreAttach {
     events: Vec<CoreEvent>,
 }
 
+#[derive(Debug)]
+enum AttachError {
+    /// The core is absent or closed the socket before replying; spawning is safe.
+    Unreachable,
+    /// The socket is open but the state did not arrive; do not spawn or kill it.
+    Unresponsive,
+}
+
 /// Attach once: send `get-application-state` with a correlation id and read
 /// until the matching reply, keeping warn/error frames that belong to this
 /// request or the connection-wide preflight. Returns None when no core is
 /// reachable or the handshake fails; `recv_until` is not cancel-safe, so a
 /// timeout drops the whole connection.
-async fn attach_core(endpoint: &core_client::connection::Endpoint) -> Option<CoreAttach> {
-    let (mut read, mut write) = CoreConnection::connect_split(endpoint).await.ok()?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+async fn attach_core(
+    endpoint: &core_client::connection::Endpoint,
+) -> Result<CoreAttach, AttachError> {
+    attach_core_with(endpoint, Duration::from_secs(2)).await
+}
+
+async fn attach_core_with(
+    endpoint: &core_client::connection::Endpoint,
+    timeout: Duration,
+) -> Result<CoreAttach, AttachError> {
+    let (mut read, mut write) = CoreConnection::connect_split(endpoint)
+        .await
+        .map_err(|_| AttachError::Unreachable)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| AttachError::Unresponsive)?;
     let id = format!("tui-attach-{}-{}", std::process::id(), now.as_nanos());
     write
         .send_with_id(
@@ -419,25 +459,25 @@ async fn attach_core(endpoint: &core_client::connection::Endpoint) -> Option<Cor
             &GetApplicationStateData::default(),
         )
         .await
-        .ok()?;
+        .map_err(|_| AttachError::Unreachable)?;
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + timeout;
     let mut events = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             log::warn!("timed out waiting for application-state");
-            return None;
+            return Err(AttachError::Unresponsive);
         }
         let msg = match tokio::time::timeout(left, read.recv()).await {
             Ok(Ok(msg)) => msg,
             Ok(Err(e)) => {
                 log::warn!("core attach read failed: {e}");
-                return None;
+                return Err(AttachError::Unreachable);
             }
             Err(_) => {
                 log::warn!("timed out waiting for application-state");
-                return None;
+                return Err(AttachError::Unresponsive);
             }
         };
 
@@ -452,7 +492,7 @@ async fn attach_core(endpoint: &core_client::connection::Endpoint) -> Option<Cor
         match msg.as_str() {
             "application-state" if ours => match serde_json::from_value::<ApplicationState>(data) {
                 Ok(state) => {
-                    return Some(CoreAttach {
+                    return Ok(CoreAttach {
                         read,
                         write,
                         state,
@@ -461,7 +501,7 @@ async fn attach_core(endpoint: &core_client::connection::Endpoint) -> Option<Cor
                 }
                 Err(e) => {
                     log::warn!("invalid application-state: {e}");
-                    return None;
+                    return Err(AttachError::Unresponsive);
                 }
             },
             "warn" if ours => {
@@ -589,6 +629,39 @@ mod tests {
             _ => panic!("expected error"),
         }
         assert!(!server.await.unwrap().is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn attach_classifies_a_silent_core_as_unresponsive() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let path = std::env::temp_dir().join(format!(
+            "whoisthat-attach-silent-{}-{}.sock",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_server = accepted.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            accepted_server.fetch_add(1, Ordering::SeqCst);
+            let _connection = CoreConnection::from_unix(stream);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+
+        let endpoint = core_client::connection::Endpoint::Unix(path.to_string_lossy().into_owned());
+        let result = attach_core_with(&endpoint, Duration::from_millis(50)).await;
+        assert!(matches!(result, Err(AttachError::Unresponsive)));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+        server.await.unwrap();
         let _ = std::fs::remove_file(path);
     }
 }

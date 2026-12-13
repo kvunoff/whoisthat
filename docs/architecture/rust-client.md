@@ -26,6 +26,18 @@ side renders, collects input, and translates commands and events over IPC.
    the snapshot are queued before live events, and the TUI enters
    `event_loop::run_loop`.
 
+Attach distinguishes two failures. `Unreachable` means the socket is absent or
+the core closed it before replying, so the TUI may spawn a fresh core.
+`Unresponsive` means the socket is open but the state did not arrive within the
+2-second deadline; the TUI exits with a restart instruction instead of spawning
+or killing a core that may be busy. A protocol mismatch is a successful attach;
+the TUI restarts the mismatched core as before.
+
+CLI commands open a session and ask for a summary state as a handshake, with a
+fixed 2-second timeout. Lifecycle commands (`core status/start/stop/restart`)
+and `wait_for_core` use the raw transport instead, so they keep working against
+an older core during an upgrade.
+
 The CLI and TUI share `core_client`; they differ in who owns the terminal and
 whether they keep a long-lived event stream.
 
