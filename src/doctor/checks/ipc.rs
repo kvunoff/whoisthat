@@ -137,6 +137,13 @@ pub(super) async fn check_ipc_and_daemon(cfg: &AppConfig) -> CheckCategory {
                             conn_status, tun_str, prof_str
                         ),
                     ));
+
+                    let urls: Vec<&str> = state
+                        .groups
+                        .iter()
+                        .map(|g| g.group.subscription_url.as_str())
+                        .collect();
+                    items.extend(subscription_url_items(&urls));
                 }
                 Err(e) => {
                     items.push(CheckItem::warn(
@@ -202,4 +209,76 @@ pub(super) async fn check_ipc_and_daemon(cfg: &AppConfig) -> CheckCategory {
     }
 
     CheckCategory::new("IPC & Daemon", items)
+}
+
+fn subscription_url_items(urls: &[&str]) -> Vec<CheckItem> {
+    let urls: Vec<&str> = urls
+        .iter()
+        .map(|u| u.trim())
+        .filter(|u| !u.is_empty())
+        .collect();
+    if urls.is_empty() {
+        return vec![CheckItem::info(
+            "subscription URLs",
+            "no subscription groups",
+        )];
+    }
+    let insecure = urls
+        .iter()
+        .filter(|u| {
+            u.get(..7)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        })
+        .count();
+    if insecure > 0 {
+        vec![CheckItem::warn(
+            "subscription URLs",
+            format!(
+                "{insecure} subscription group(s) use plain HTTP; refreshes fail until the URL uses HTTPS"
+            ),
+            Some("edit the group URL and use a public https:// address".to_string()),
+        )]
+    } else {
+        vec![CheckItem::pass(
+            "subscription URLs",
+            format!("{} subscription group(s) use HTTPS", urls.len()),
+        )]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doctor::types::CheckStatus;
+
+    #[test]
+    fn subscription_urls_warn_without_leaking_urls() {
+        let items = subscription_url_items(&[
+            "https://good.example/sub/token",
+            "http://bad.example/sub/token",
+            "",
+            "HTTP://upper.example/sub/token",
+        ]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, CheckStatus::Warn);
+        assert!(items[0].message.contains('2'));
+        assert!(!items[0].message.contains("http://"));
+        assert!(!items[0].message.contains("example"));
+        assert!(!items[0].message.contains("token"));
+    }
+
+    #[test]
+    fn subscription_urls_pass_when_all_secure() {
+        let items = subscription_url_items(&["https://good.example/sub", ""]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, CheckStatus::Pass);
+        assert!(items[0].message.contains('1'));
+    }
+
+    #[test]
+    fn subscription_urls_info_without_groups() {
+        let items = subscription_url_items(&["", ""]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, CheckStatus::Info);
+    }
 }
