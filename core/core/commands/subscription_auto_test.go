@@ -202,6 +202,7 @@ func TestPlanAutoUpdate(t *testing.T) {
 }
 
 func TestUpdateSubscriptionStoresIntervalAndTimestamp(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	profileURI := "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?type=tcp&security=none#S\n"
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -230,6 +231,7 @@ func TestUpdateSubscriptionStoresIntervalAndTimestamp(t *testing.T) {
 }
 
 func TestAutoUpdateBroadcastMarksBackground(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	profileURI := "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?type=tcp&security=none#S\n"
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +263,7 @@ func TestAutoUpdateBroadcastMarksBackground(t *testing.T) {
 }
 
 func TestUpdateSubscriptionFailureKeepsTimestampAndProfiles(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	profileURI := "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?type=tcp&security=none#S\n"
 	body := base64.StdEncoding.EncodeToString([]byte(profileURI))
@@ -374,6 +377,7 @@ func TestSubscriptionHeaderFromBody(t *testing.T) {
 }
 
 func TestUpdateSubscriptionNotModified(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	const validator = `"v1"`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

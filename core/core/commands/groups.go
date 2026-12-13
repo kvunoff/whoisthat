@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,29 +24,25 @@ import (
 
 var subscription_mutex = sync.Mutex{}
 
-var (
-	userinfoRe = regexp.MustCompile(`://[^/\s@]+@`)
-	queryRe    = regexp.MustCompile(`\?[^\s"']*`)
-)
-
-// redactSecret removes credentials from a URL before it reaches a log line or
-// a notification: provider tokens live in the query string or in userinfo.
-func redactSecret(s string) string {
-	s = userinfoRe.ReplaceAllString(s, "://…@")
-	return queryRe.ReplaceAllString(s, "?…")
-}
-
-// redactSubscriptionURL also hides the path, where providers often put the
-// subscription token.
+// redactSubscriptionURL keeps only the origin of a subscription URL. The path,
+// query, fragment and userinfo are where providers put the token, and a
+// malformed URL must not reach a log line at all.
 func redactSubscriptionURL(s string) string {
 	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return redactSecret(s)
+	if err != nil || u.Hostname() == "" || u.Opaque != "" ||
+		(u.Scheme != "http" && u.Scheme != "https") {
+		return "<invalid subscription URL>"
 	}
+	u.User = nil
 	if u.Path != "" && u.Path != "/" {
 		u.Path = "/..."
 	}
-	return redactSecret(u.String())
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
 }
 
 // UpdateSubscription is the manual/foreground refresh path. It blocks on the
@@ -318,7 +313,7 @@ var subTotalTimeout = 10 * time.Minute
 func newSubClient() *http.Client {
 	transport := netmark.Transport()
 	transport.ResponseHeaderTimeout = subHeaderTimeout
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: transport, CheckRedirect: subscriptionCheckRedirect}
 }
 
 // subClient has no total Client.Timeout: a 64 MiB body on a slow link is

@@ -10,6 +10,7 @@ import (
 	"whoisthat-core/lib/proxy/mainproxy"
 	tunmode "whoisthat-core/lib/proxy/tun"
 	"whoisthat-core/structs"
+	"whoisthat-core/utils"
 )
 
 type Cmd struct {
@@ -59,6 +60,10 @@ func (cmd *Cmd) DeleteGroup(data structs.DeleteGroupData) {
 func (cmd *Cmd) AddGroup(data structs.AddGroupData, proxy_manager *mainproxy.ProxyManager) {
 	group_added, err := cmd.DB.AddGroup(data.Name, data.SubscriptionUrl)
 	if err != nil {
+		if utils.IsSubscriptionURLError(err) {
+			cmd.warn("add-group-failed", err.Error())
+			return
+		}
 		logger.Warnf("failed to add group: %s", err.Error())
 		cmd.warn("add-group-failed", "there was an error adding group")
 		return
@@ -108,6 +113,10 @@ func (cmd *Cmd) UpdateGroup(data structs.UpdateGroupData, proxy_manager *mainpro
 	oldGroup, _ := cmd.DB.LoadGroupConfig(data.Id)
 	group, err := cmd.DB.UpdateGroupConfig(data.Id, data.Name, data.SubscriptionUrl, data.AutoUpdate, data.UpdateInterval)
 	if err != nil {
+		if utils.IsSubscriptionURLError(err) {
+			cmd.warn("update-group-failed", err.Error())
+			return
+		}
 		logger.Warnf("failed to update group %d: %s", data.Id, err.Error())
 		cmd.warn("update-group-failed", "there was an error updating the group")
 		return

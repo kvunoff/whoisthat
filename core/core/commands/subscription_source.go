@@ -11,6 +11,7 @@ import (
 
 	appconfig "whoisthat-core/lib/AppConfig"
 	"whoisthat-core/structs"
+	"whoisthat-core/utils"
 )
 
 // subscriptionSource is either a fully read body (URI subscriptions) or a
@@ -91,9 +92,8 @@ func openSubscriptionURL(ctx context.Context, group structs.Group, rawURL string
 }
 
 func doSubscriptionRequest(ctx context.Context, subscriptionURL, etag, lastModified string) (*http.Response, error) {
-	if !strings.HasPrefix(subscriptionURL, "http://") &&
-		!strings.HasPrefix(subscriptionURL, "https://") {
-		return nil, fmt.Errorf("invalid subscription URL scheme")
+	if err := utils.ValidateSubscriptionURL(subscriptionURL); err != nil {
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", subscriptionURL, nil)
 	if err != nil {
@@ -127,6 +127,36 @@ func doSubscriptionRequest(ctx context.Context, subscriptionURL, etag, lastModif
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
+}
+
+// subscriptionCheckRedirect applies the transport policy to every hop and
+// drops identifying headers when the host changes. Go copies the initial
+// request headers to each redirect, so without this the HWID and the previous
+// URL (Referer) follow a provider redirect to a third party.
+func subscriptionCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if err := utils.ValidateSubscriptionURL(req.URL.String()); err != nil {
+		return err
+	}
+	if req.Header != nil {
+		req.Header.Del("Referer")
+	}
+	if len(via) == 0 || strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return nil
+	}
+
+	var ua string
+	if len(via) > 0 && via[0].Header != nil {
+		ua = via[0].Header.Get("User-Agent")
+	}
+	clear(req.Header)
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	req.Header.Set("User-Agent", ua)
+	return nil
 }
 
 func sniffJSONPrefix(r *bufio.Reader) (bool, bool, error) {

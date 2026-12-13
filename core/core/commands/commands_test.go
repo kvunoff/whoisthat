@@ -215,6 +215,7 @@ func TestListDBBackupsUsesRequestScopedReply(t *testing.T) {
 }
 
 func TestAddGroup_WithSubscriptionUrl_AutoUpdates(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 
 	// Mock subscription server returning a valid base64 subscription
@@ -286,6 +287,7 @@ func TestAddGroup_WithoutSubscriptionUrl_NoAutoUpdate(t *testing.T) {
 }
 
 func TestUpdateGroup_UrlChanged_AutoUpdates(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 
 	// First add an empty group
@@ -331,6 +333,7 @@ func TestUpdateGroup_UrlChanged_AutoUpdates(t *testing.T) {
 }
 
 func TestUpdateSubscription_ExtractsHappRouting(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 
 	happJSON := `{"Name":"HappProvider","GlobalProxy":true,"LastUpdated":"1000","ProxySites":["google.com"]}`
@@ -532,6 +535,7 @@ func subTestServer(t *testing.T, title string) *httptest.Server {
 }
 
 func TestUpdateSubscriptionUsesProfileTitle(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	ts := subTestServer(t, "base64:"+base64.StdEncoding.EncodeToString([]byte("Provider One")))
 
@@ -551,6 +555,7 @@ func TestUpdateSubscriptionUsesProfileTitle(t *testing.T) {
 }
 
 func TestSubscriptionTitleFallsBackToHostAndRenameSurvives(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	ts := subTestServer(t, "")
 
@@ -603,6 +608,7 @@ func jsonSubscriptionFixture() string {
 }
 
 func TestUpdateSubscriptionPrefersJSONFormat(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 
 	linkList := base64.StdEncoding.EncodeToString([]byte(
@@ -652,6 +658,7 @@ func TestUpdateSubscriptionPrefersJSONFormat(t *testing.T) {
 }
 
 func TestUpdateSubscriptionFallsBackWhenJSONMissing(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 
 	linkList := base64.StdEncoding.EncodeToString([]byte(
