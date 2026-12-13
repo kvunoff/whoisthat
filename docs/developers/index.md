@@ -93,7 +93,8 @@ private vulnerability reporting; do not open a public issue with the details.
 ## Getting help
 
 For runtime problems, use `whoisthat doctor` and the troubleshooting guide
-before filing a bug. Open an issue with the `docs` label for documentation gaps.
+before filing a bug. Documentation issues opened from the docs form are
+labelled `documentation` automatically.
 
 ## See also
 
