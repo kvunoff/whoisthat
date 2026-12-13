@@ -2,6 +2,7 @@
 """Exercise a real, capless daemon over raw IPC with a local SOCKS upstream."""
 import json
 import os
+import stat
 from pathlib import Path
 import shutil
 import socket
@@ -116,6 +117,19 @@ def await_runtime(wire):
 
 
 def run(directory, upstream):
+    # Host safety, same reason as ipc-e2e.test.sh: a valid canonical
+    # /run/whoisthat/<uid> wins over XDG_RUNTIME_DIR, so this sandbox core
+    # would collide with (or write into) the host runtime instead.
+    canonical = Path(f"/run/whoisthat/{os.getuid()}")
+    try:
+        st = canonical.lstat()
+    except FileNotFoundError:
+        st = None
+    if (st is not None and stat.S_ISDIR(st.st_mode) and not canonical.is_symlink()
+            and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o700):
+        raise RuntimeError(
+            f"canonical runtime {canonical} is valid and wins over the XDG sandbox; "
+            "stop the host core or run this in CI/a clean container instead")
     runtime = directory / "run"
     runtime.mkdir(mode=0o700)
     sockpath = runtime / "core.sock"

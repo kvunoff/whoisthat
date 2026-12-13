@@ -30,6 +30,20 @@ for bin in "$CORE_BIN" "$TUI_BIN"; do
   fi
 done
 
+# Host safety: RuntimeBase() prefers a valid canonical /run/whoisthat/<uid>
+# over XDG_RUNTIME_DIR on both sides, so this sandbox would not be isolated
+# on a host where systemd/init created that directory. Refuse up front
+# instead of timing out (live core holds the flock) or writing into the
+# host runtime directory (stopped core, valid canonical dir).
+CANONICAL="/run/whoisthat/$(id -u)"
+if [ -d "$CANONICAL" ] && [ ! -L "$CANONICAL" ] &&
+   [ "$(stat -c '%u' "$CANONICAL" 2>/dev/null)" = "$(id -u)" ] &&
+   [ "$(stat -c '%a' "$CANONICAL" 2>/dev/null)" = "700" ]; then
+    echo "ipc-e2e: canonical runtime $CANONICAL is valid and wins over the XDG sandbox;" >&2
+    echo "ipc-e2e: stop the host core or run this in CI/a clean container instead." >&2
+    exit 1
+fi
+
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/whoisthat-ipc-e2e.XXXXXX") || exit 1
 PID=""
 cleanup() {
