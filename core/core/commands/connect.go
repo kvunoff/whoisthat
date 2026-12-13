@@ -23,9 +23,26 @@ func (cmd *Cmd) Disconnect(data structs.DisconnectData, proxy_manager *proxy.Pro
 	return err
 }
 
-func (cmd *Cmd) Connect(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (err error) {
+func (cmd *Cmd) Connect(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) error {
 	ConnectionMutex.Lock()
 	defer ConnectionMutex.Unlock()
+	return cmd.connectLocked(data, proxy_manager, tun_manager)
+}
+
+// ConnectIfIdle connects only when no session is active. skipped=true means an
+// existing connection was left untouched; a failure returns skipped=false and
+// the connect error.
+func (cmd *Cmd) ConnectIfIdle(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (skipped bool, err error) {
+	ConnectionMutex.Lock()
+	defer ConnectionMutex.Unlock()
+	if proxy_manager.GetStatus().Connection == "connected" {
+		return true, nil
+	}
+	return false, cmd.connectLocked(data, proxy_manager, tun_manager)
+}
+
+// connectLocked runs the connect body. The caller must hold ConnectionMutex.
+func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (err error) {
 	defer func() { cmd.finishOperation("connect", err, proxy_manager, tun_manager) }()
 
 	profile, err := cmd.DB.GetProfile(data.Profile.GroupId, data.Profile.Id)

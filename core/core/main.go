@@ -489,15 +489,23 @@ func bootAutoconnect(database *db.DB, proxy_manager *proxy.ProxyManager, tun_man
 	connected := false
 	for attempt := 0; attempt < 3; attempt++ {
 		logger.Infof("boot-autoconnect: connect attempt %d (gid=%d pid=%d)", attempt+1, cfg.AutoconnectGroupId, cfg.AutoconnectProfileId)
-		command_handler.Connect(connectData, proxy_manager, tun_manager)
-		status := proxy_manager.GetStatus()
-		if status.Connection == "connected" {
+		skipped, err := command_handler.ConnectIfIdle(connectData, proxy_manager, tun_manager)
+		switch {
+		case skipped:
+			status := proxy_manager.GetStatus()
+			logger.Infof("boot-autoconnect: already connected to gid=%d pid=%d, leaving it alone",
+				status.Profile.GroupId, status.Profile.Id)
+			return
+		case err != nil:
+			logger.Warnf("boot-autoconnect: attempt %d failed: %v", attempt+1, err)
+			time.Sleep(5 * time.Second)
+		default:
 			logger.Info("boot-autoconnect: connected")
 			connected = true
+		}
+		if connected {
 			break
 		}
-		logger.Warnf("boot-autoconnect: connect attempt %d failed, retrying in 5s", attempt+1)
-		time.Sleep(5 * time.Second)
 	}
 
 	if !connected {

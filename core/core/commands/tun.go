@@ -48,6 +48,12 @@ func (cmd *Cmd) EnableTun(data structs.EnableTunData, proxy_manager *proxy.Proxy
 func (cmd *Cmd) EnableTunForProfile(profile structs.Profile, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) {
 	ConnectionMutex.Lock()
 	defer ConnectionMutex.Unlock()
+	status := proxy_manager.GetStatus()
+	if status.Connection != "connected" ||
+		status.Profile.Id != profile.Id ||
+		status.Profile.GroupId != profile.GroupId {
+		return
+	}
 	if tun_manager.IsEnabledLocked() {
 		return
 	}

@@ -35,30 +35,28 @@ func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_
 		groups = []structs.GroupWithProfiles{}
 	}
 
-	ConnectionMutex.Lock()
-	defer ConnectionMutex.Unlock()
 	cfg := appconfig.GetConfig()
 	application_state := structs.ApplicationState{
 		Groups:           groups,
 		ProfilesOmitted:  summary,
 		ConnectionStatus: proxy_manager.GetStatus(),
-		TunStatus:        tun_manager.IsEnabledLocked(),
+		TunStatus:        tun_manager.Enabled(),
 		HwidInfo:         GetHwidInfo(),
 		KillSwitch:       proxy_manager.KillSwitchEnabled(),
 		KillSwitchArmed:  killSwitchArmed(proxy_manager),
-		SplitTunnel:      appconfig.GetConfig().SplitTunnel.Mode,
+		SplitTunnel:      cfg.SplitTunnel.Mode,
 		IPCFeatures:      []string{"operation-result", "config-state", "db-snapshots", "state-profile-summary", "group-profiles"},
 		ProxyPorts:       &structs.ProxyPorts{SocksPort: max(cfg.SocksPort, 0), HttpPort: max(cfg.HttpPort, 0)},
 		Autoconnect:      autoconnectInfo(cfg),
 		XrayStatus:       xraymgr.GetManager().GetStatus(),
 		CoreVersion:      version.CoreVersion,
 		ProtocolVersion:  version.ProtocolVersion,
-		TunName:          appconfig.GetConfig().TunName,
+		TunName:          cfg.TunName,
 		TestConfig:       proxy_manager.GetTestConfig(),
-		AntiDPI:          appconfig.GetConfig().AntiDPI,
+		AntiDPI:          cfg.AntiDPI,
 		NetworkSettings: structs.NetworkSettings{
-			TunMTU:     appconfig.GetConfig().TunMTU,
-			DnsServers: appconfig.GetConfig().DnsServers,
+			TunMTU:     cfg.TunMTU,
+			DnsServers: cfg.DnsServers,
 		},
 		ConfigStatus: structs.ConfigStatus{State: appconfig.Status().State, Error: appconfig.Status().Error},
 		DBStatus:     structs.DBStatus(cmd.DB.Status()),

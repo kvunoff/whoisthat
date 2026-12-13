@@ -43,6 +43,7 @@ var newCore = func() coreProc {
 
 type ProxyManager struct {
 	status            structs.ProxyStatus
+	statusSnapshot    atomic.Value // structs.ProxyStatus; lock-free GetStatus
 	mu                sync.Mutex
 	core              coreProc
 	StatusChanged     chan structs.ProxyStatus
@@ -156,9 +157,9 @@ func (p *ProxyManager) runPreStartHandler(proxyIPs []string) error {
 }
 
 func (p *ProxyManager) Init() {
-	p.status = structs.ProxyStatus{
+	p.setStatusLocked(structs.ProxyStatus{
 		Connection: "disconnected",
-	}
+	})
 	p.progressGroups = map[int32]*struct {
 		tested int64
 		total  int
@@ -302,10 +303,10 @@ func (p *ProxyManager) watchExit(done chan struct{}, gen uint64, exited <-chan e
 				p.mu.Unlock()
 				return
 			}
-			p.status = structs.ProxyStatus{
+			p.setStatusLocked(structs.ProxyStatus{
 				Connection: "disconnected",
 				Reason:     reason,
-			}
+			})
 			p.stopMeter()
 			status := p.status
 			// Non-blocking send: StatusChanged is buffered (8) and the
@@ -347,9 +348,9 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	p.retireExitWatcher()
 
 	if p.status.Connection == "connected" {
-		p.status = structs.ProxyStatus{
+		p.setStatusLocked(structs.ProxyStatus{
 			Connection: "disconnected",
-		}
+		})
 		select {
 		case p.StatusChanged <- p.status:
 		default:
@@ -509,11 +510,11 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	p.statsApiPort = apiPort
 	p.startMeter(p.newTrafficSource(apiPort, xray_config, tunEnabled))
 
-	p.status = structs.ProxyStatus{
+	p.setStatusLocked(structs.ProxyStatus{
 		Connection:  "connected",
 		Profile:     profile,
 		ConnectedAt: time.Now().Unix(),
-	}
+	})
 	select {
 	case p.StatusChanged <- p.status:
 	default:
@@ -571,26 +572,38 @@ func (p *ProxyManager) stopLocked() {
 		p.statsApiPort = 0
 	}
 	p.core.Stop()
-	p.status = structs.ProxyStatus{
+	p.setStatusLocked(structs.ProxyStatus{
 		Connection: "disconnected",
-	}
+	})
 	select {
 	case p.StatusChanged <- p.status:
 	default:
 	}
 }
 
+// setStatusLocked publishes a copy for lock-free GetStatus reads. Callers must
+// hold p.mu; status remains the source of truth for logic under the lock.
+func (p *ProxyManager) setStatusLocked(next structs.ProxyStatus) {
+	p.status = next
+	p.statusSnapshot.Store(next)
+}
+
 func (p *ProxyManager) GetStatus() structs.ProxyStatus {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.status
+	if snapshot := p.statusSnapshot.Load(); snapshot != nil {
+		return snapshot.(structs.ProxyStatus)
+	}
+	// Before Init the manager is disconnected. Do not take p.mu here: callers
+	// read state while Connect may hold it for the whole Xray start.
+	return structs.ProxyStatus{}
 }
 
 func (p *ProxyManager) UpdateMovedProfile(oldId structs.ProfileID, newProfile structs.Profile) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.status.Connection == "connected" && p.status.Profile.Id == oldId.Id && p.status.Profile.GroupId == oldId.GroupId {
-		p.status.Profile = newProfile
+		next := p.status
+		next.Profile = newProfile
+		p.setStatusLocked(next)
 		select {
 		case p.StatusChanged <- p.status:
 		default:
