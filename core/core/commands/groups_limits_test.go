@@ -28,6 +28,7 @@ func TestReadLimitedBody(t *testing.T) {
 }
 
 func TestUpdateSubscriptionFallsBackFromJSONErrorObject(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/json") {
@@ -57,6 +58,7 @@ func TestUpdateSubscriptionFallsBackFromJSONErrorObject(t *testing.T) {
 }
 
 func TestOpenSubscriptionStreamsJSON(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`[{"remarks":"one","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"example.com","port":443}]}}]}]`))
@@ -74,6 +76,7 @@ func TestOpenSubscriptionStreamsJSON(t *testing.T) {
 }
 
 func TestUpdateSubscriptionStreamsJSONWithProgress(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	body := `[{"remarks":"one","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"one.example","port":443}]}}]},{"remarks":"two","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"two.example","port":443}]}}]}]`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +127,7 @@ func TestUpdateSubscriptionStreamsJSONWithProgress(t *testing.T) {
 }
 
 func TestCancelSubscriptionStopsStreaming(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	if err := cmd.DB.SaveGroup(structs.Group{Id: 1, SubscriptionUrl: "http://example.invalid/sub"}); err != nil {
 		t.Fatalf("SaveGroup: %v", err)
@@ -231,6 +235,7 @@ func TestStreamCounterLimit(t *testing.T) {
 }
 
 func TestUpdateSubscriptionSkipsOversizedConfig(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 	big := `{"remarks":"` + strings.Repeat("x", maxProfileConfigBytes) + `","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"big.example","port":443}]}}]}`
 	good := `{"remarks":"small","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"small.example","port":443}]}}]}`
@@ -260,6 +265,7 @@ func TestUpdateSubscriptionSkipsOversizedConfig(t *testing.T) {
 // subscription budget. The provider sends one byte at a time, so the 60s idle
 // watchdog never fires; only subTotalTimeout can stop it.
 func TestUpdateSubscriptionStopsTrickleAtTotalDeadline(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
 	cmd, pm, msgChan := newTestCmd(t)
 
 	oldTimeout := subTotalTimeout

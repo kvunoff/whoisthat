@@ -344,6 +344,11 @@ func (db *DB) deleteGroup(id int) (trash string, err error) {
 
 func (db *DB) AddGroup(name string, subscription_url string) (structs.GroupAdded, error) {
 	var group_added structs.GroupAdded
+	if subscription_url != "" {
+		if err := utils.ValidateSubscriptionURL(subscription_url); err != nil {
+			return group_added, err
+		}
+	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	db_config, err := db.loadDBConfig()
@@ -499,6 +504,13 @@ func (db *DB) UpdateGroupConfig(group_id int, name string, subscription_url stri
 	group, err := db.loadGroupConfig(group_id)
 	if err != nil {
 		return group, fmt.Errorf("failed to load group %d: %w", group_id, err)
+	}
+	// Validate under the same locks as the write: a concurrent rename used to
+	// be able to write back the URL it read before another client changed it.
+	if subscription_url != "" && subscription_url != group.SubscriptionUrl {
+		if err := utils.ValidateSubscriptionURL(subscription_url); err != nil {
+			return group, err
+		}
 	}
 	if auto_update != nil {
 		group.SubAutoUpdateDisabled = !*auto_update
