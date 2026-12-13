@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use crate::config;
 use crate::core_client::connection::CoreConnection;
+use crate::core_client::protocol::EXPECTED_CORE_PROTOCOL_VERSION;
 use crate::lifecycle::{self, Backend};
 use crate::{platform, systemd};
 
@@ -97,9 +98,10 @@ async fn status(g: &GlobalArgs) -> Result<(), CliError> {
     let caps = crate::core_spawn::has_cap_net(Path::new(&binary));
     let authorized = crate::config::authorized();
 
-    match Session::open(g).await {
+    match Session::open_raw(g).await {
         Ok(mut session) => {
             let state = session.state_summary().await?;
+            let mismatch = state.protocol_version != EXPECTED_CORE_PROTOCOL_VERSION;
             let xray = state.xray_status.as_ref().map(|x| {
                 serde_json::json!({
                     "version": x.version,
@@ -121,7 +123,14 @@ async fn status(g: &GlobalArgs) -> Result<(), CliError> {
                     "xray": xray,
                 }));
             } else {
-                println!("Core:        running");
+                if mismatch {
+                    println!(
+                        "Core:        running (protocol mismatch: got {}, expected {})",
+                        state.protocol_version, EXPECTED_CORE_PROTOCOL_VERSION
+                    );
+                } else {
+                    println!("Core:        running");
+                }
                 println!("Version:     {}", state.core_version);
                 println!("Protocol:    {}", state.protocol_version);
                 println!("Socket:      {}", ep.describe());
@@ -143,10 +152,13 @@ async fn status(g: &GlobalArgs) -> Result<(), CliError> {
                 if let Some(x) = state.xray_status {
                     println!("Xray:        {} ({})", x.version, x.status);
                 }
+                if mismatch {
+                    out.note("run: whoisthat core restart after upgrading whoisthat-core");
+                }
             }
             Ok(())
         }
-        Err(_) => {
+        Err(CliError::Offline(_)) => {
             if g.json {
                 out.json(&serde_json::json!({
                     "running": false,
@@ -169,6 +181,7 @@ async fn status(g: &GlobalArgs) -> Result<(), CliError> {
             }
             Ok(())
         }
+        Err(err) => Err(err),
     }
 }
 
@@ -180,12 +193,16 @@ async fn start(g: &GlobalArgs) -> Result<(), CliError> {
                 .into(),
         ));
     }
-    if Session::open(g).await.is_ok() {
-        out.ok(
-            "Core is already running.",
-            serde_json::json!({"running": true, "started": false}),
-        );
-        return Ok(());
+    match Session::open_raw(g).await {
+        Ok(_) => {
+            out.ok(
+                "Core is already running.",
+                serde_json::json!({"running": true, "started": false}),
+            );
+            return Ok(());
+        }
+        Err(CliError::Offline(_)) => {}
+        Err(err) => return Err(err),
     }
     let backend = lifecycle::effective_backend();
     if backend == Backend::Init && !platform::init_service_running(config::uid()) {
@@ -200,6 +217,7 @@ async fn start(g: &GlobalArgs) -> Result<(), CliError> {
         .map_err(|e| CliError::Offline(format!("failed to start whoisthat-core: {e}")))?;
     let mut session = wait_for_core(g).await?;
     let state = session.state_summary().await?;
+    note_protocol_mismatch(&out, state.protocol_version);
     out.ok(
         format!("Core started (v{}).", state.core_version),
         serde_json::json!({"running": true, "version": state.core_version}),
@@ -220,9 +238,9 @@ async fn stop(g: &GlobalArgs) -> Result<(), CliError> {
         lifecycle::remove_marker("core-stop");
     }
 
-    let mut session = match Session::open(g).await {
+    let mut session = match Session::open_raw(g).await {
         Ok(s) => s,
-        Err(_) => {
+        Err(CliError::Offline(_)) => {
             if init {
                 terminate_core_pidfile().await;
                 out.ok(
@@ -237,7 +255,10 @@ async fn stop(g: &GlobalArgs) -> Result<(), CliError> {
             );
             return Ok(());
         }
+        Err(err) => return Err(err),
     };
+    // A busy core must not delay die for the full default timeout.
+    session.set_timeout(1);
     let kill_switch_enabled = session
         .state()
         .await
@@ -287,11 +308,12 @@ async fn restart(g: &GlobalArgs) -> Result<(), CliError> {
         lifecycle::remove_marker("core-stop");
         lifecycle::write_marker("core-restart")
             .map_err(|e| CliError::Core(format!("cannot write core-restart: {e}")))?;
-        if let Ok(mut session) = Session::open(g).await {
+        if let Ok(mut session) = Session::open_raw(g).await {
             let _ = session.send("die", &serde_json::json!({})).await;
         }
         let mut session = wait_for_core(g).await?;
         let state = session.state_summary().await?;
+        note_protocol_mismatch(&out, state.protocol_version);
         out.ok(
             format!("Core restarted (v{}).", state.core_version),
             serde_json::json!({"running": true, "version": state.core_version}),
@@ -310,6 +332,7 @@ async fn restart(g: &GlobalArgs) -> Result<(), CliError> {
         }
         let mut session = wait_for_core(g).await?;
         let state = session.state_summary().await?;
+        note_protocol_mismatch(&out, state.protocol_version);
         out.ok(
             format!("Core restarted (v{}).", state.core_version),
             serde_json::json!({"running": true, "version": state.core_version}),
@@ -353,14 +376,24 @@ async fn terminate_core_pidfile() {
 
 async fn wait_for_core(g: &GlobalArgs) -> Result<Session, CliError> {
     for _ in 0..300 {
-        if let Ok(session) = Session::open(g).await {
-            return Ok(session);
+        match Session::open_raw(g).await {
+            Ok(session) => return Ok(session),
+            Err(CliError::Offline(_)) => {}
+            Err(err) => return Err(err),
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Err(CliError::Timeout(
         "core did not become reachable within 30s".into(),
     ))
+}
+
+fn note_protocol_mismatch(out: &Out, version: u32) {
+    if version != EXPECTED_CORE_PROTOCOL_VERSION {
+        out.note(format!(
+            "core protocol {version}, this client expects {EXPECTED_CORE_PROTOCOL_VERSION}; upgrade whoisthat-core"
+        ));
+    }
 }
 
 #[allow(dead_code)]

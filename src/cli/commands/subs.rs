@@ -574,12 +574,6 @@ async fn patch_group(
 ) -> Result<Group, CliError> {
     let mut session = Session::open_or_spawn(g).await?;
     let state = session.state_summary().await?;
-    if state.protocol_version != EXPECTED_CORE_PROTOCOL_VERSION {
-        return Err(CliError::Offline(format!(
-            "whoisthat-core protocol {} does not support auto-update settings; restart the core",
-            state.protocol_version
-        )));
-    }
     let group = resolve::find_group(&state.groups, selector)?.clone();
     let updated: Group = session
         .request(

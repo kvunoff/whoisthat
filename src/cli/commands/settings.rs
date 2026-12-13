@@ -89,7 +89,7 @@ async fn list(g: &GlobalArgs) -> Result<(), CliError> {
                 }
             }
         }
-        Err(_) => {
+        Err(CliError::Offline(_)) => {
             for key in core_keys() {
                 entries.push((key.to_string(), Value::String("unknown".into()), "core"));
             }
@@ -97,6 +97,7 @@ async fn list(g: &GlobalArgs) -> Result<(), CliError> {
                 entries.push(((*key).to_string(), Value::String("unknown".into()), "core"));
             }
         }
+        Err(err) => return Err(err),
     }
 
     if g.json {
