@@ -63,6 +63,8 @@ struct Tools {
     dnf: bool,
     zypper: bool,
     rpm: bool,
+    /// The kvunoff Ubuntu PPA is configured in apt sources.
+    ppa: bool,
 }
 
 pub(crate) fn now_unix() -> i64 {
@@ -141,6 +143,17 @@ fn command_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn has_ppa_source() -> bool {
+    let Ok(entries) = std::fs::read_dir("/etc/apt/sources.list.d") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read_to_string(entry.path()).is_ok_and(|text| {
+            text.contains("launchpadcontent.net/kvunoff") || text.contains("ppa.launchpadcontent.net/kvunoff")
+        })
+    })
+}
+
 fn detect_tools() -> Tools {
     Tools {
         paru: command_exists("paru"),
@@ -148,6 +161,7 @@ fn detect_tools() -> Tools {
         dnf: command_exists("dnf"),
         zypper: command_exists("zypper"),
         rpm: command_exists("rpm"),
+        ppa: has_ppa_source(),
     }
 }
 
@@ -247,9 +261,12 @@ fn update_command(
             } else if tools.yay {
                 Some(format!("yay -S {package}"))
             } else {
-                None
+                Some(format!(
+                    "install an AUR helper (paru or yay), then: paru -S {package}"
+                ))
             }
         }
+        InstallSource::Dpkg { .. } if tools.ppa => Some("sudo apt install whoisthat".into()),
         InstallSource::Dpkg { .. } => {
             let asset = format!("whoisthat_{latest}-1_{deb_arch}.deb");
             Some(format!(
@@ -272,7 +289,9 @@ fn update_command(
             ))
         }
         InstallSource::InstallScript | InstallSource::Manual => {
-            Some(format!("curl -fsSL {INSTALL_URL} | bash"))
+            Some(format!(
+                "curl -fsSL {INSTALL_URL} | bash -s -- --release v{latest}"
+            ))
         }
         InstallSource::DevBuild | InstallSource::Other => None,
     }
@@ -492,6 +511,7 @@ mod tests {
             dnf,
             zypper,
             rpm,
+            ppa: false,
         }
     }
 
@@ -525,7 +545,25 @@ mod tests {
                 "x86_64",
                 &tools(false, false, false, false, false)
             ),
-            None
+            Some(
+                "install an AUR helper (paru or yay), then: paru -S whoisthat-bin".into()
+            )
+        );
+
+        let ppa_tools = Tools {
+            ppa: true,
+            ..tools(false, false, false, false, false)
+        };
+        assert_eq!(
+            update_command(
+                &InstallSource::Dpkg {
+                    package: "whoisthat".into(),
+                },
+                "0.18.2",
+                "x86_64",
+                &ppa_tools,
+            ),
+            Some("sudo apt install whoisthat".into())
         );
 
         let deb = update_command(
@@ -605,7 +643,9 @@ mod tests {
                 "x86_64",
                 &tools(false, false, false, false, false)
             ),
-            Some(format!("curl -fsSL {INSTALL_URL} | bash"))
+            Some(format!(
+                "curl -fsSL {INSTALL_URL} | bash -s -- --release v0.18.2"
+            ))
         );
     }
 }

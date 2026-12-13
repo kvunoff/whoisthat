@@ -104,6 +104,15 @@ Set `check_updates = false`, run `whoisthat settings set check-updates=off`, or
 set `WHOISTHAT_NO_UPDATE_CHECK=1` to disable the GitHub release check. The
 environment override is session-only and is not written to `config.toml`.
 
+The check itself is a single unauthenticated `GET` of
+`https://github.com/kvunoff/whoisthat/releases/latest` (the version is read
+from the redirect target; no GitHub token is sent), at most once every four
+hours. Development builds (`cargo run`, `~/.cargo/bin`) never check. When a
+newer release is known, the popup suggests the update command for your
+install source: a pinned `--release vX.Y.Z` install.sh download, `apt install
+whoisthat` when the kvunoff PPA is configured, the direct `.deb`/`.rpm`
+asset otherwise, or your AUR helper package.
+
 ---
 
 ## Core daemon configuration (`config.json`)
