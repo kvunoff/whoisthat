@@ -108,6 +108,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.arch }}
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: core/core/go.mod
