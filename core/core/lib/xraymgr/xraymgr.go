@@ -7,6 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"whoisthat-core/lib/logger"
@@ -93,6 +96,90 @@ func RuntimeDir() (string, error) {
 	return filepath.Join(utils.DataDir(), "runtimes", "xray", PinnedVersion), nil
 }
 
+func parseVersionParts(v string) ([]int, bool) {
+	v = strings.TrimPrefix(v, "v")
+	parts := strings.Split(v, ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, len(out) > 0
+}
+
+func compareVersions(a, b string) int {
+	pa, oka := parseVersionParts(a)
+	pb, okb := parseVersionParts(b)
+	if !oka || !okb {
+		return strings.Compare(a, b)
+	}
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// cleanupOldRuntimesIn keeps the current runtime and the newest other
+// version (rollback target for a still-running old core), and removes
+// every older version directory. Non-version entries are left alone.
+func cleanupOldRuntimesIn(base, current string) {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	var versions []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, ok := parseVersionParts(e.Name()); ok {
+			versions = append(versions, e.Name())
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool { return compareVersions(versions[i], versions[j]) > 0 })
+	keep := map[string]bool{current: true}
+	for _, v := range versions {
+		if v == current {
+			continue
+		}
+		keep[v] = true // newest non-current version
+		break
+	}
+	for _, v := range versions {
+		if keep[v] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(base, v)); err != nil {
+			logger.Warnf("xraymgr: could not remove old runtime %s: %v", v, err)
+		} else {
+			logger.Infof("xraymgr: removed old runtime %s", v)
+		}
+	}
+}
+
+func cleanupOldRuntimes() {
+	runtimeDir, err := RuntimeDir()
+	if err != nil {
+		return
+	}
+	cleanupOldRuntimesIn(filepath.Dir(runtimeDir), PinnedVersion)
+}
+
 // Init inspects existing managed runtimes and system binaries to resolve the pinned Xray binary.
 func (m *Manager) Init() error {
 	m.mu.Lock()
@@ -113,6 +200,7 @@ func (m *Manager) Init() error {
 					m.status.Version = ver
 					m.status.Progress = 100
 					logger.Infof("xraymgr: managed Xray %s verified ready at %s", ver, managedBin)
+					cleanupOldRuntimes()
 					return nil
 				}
 			} else {
@@ -141,6 +229,7 @@ func (m *Manager) Init() error {
 					m.status.Status = "ready"
 					m.status.Version = ver
 					m.status.Progress = 100
+					cleanupOldRuntimes()
 					return nil
 				}
 				// If copying failed, we can still use the system binary directly
@@ -315,6 +404,7 @@ func (m *Manager) downloadAndInstall() error {
 	m.mu.Lock()
 	m.binPath = finalBin
 	m.mu.Unlock()
+	cleanupOldRuntimes()
 
 	return nil
 }
