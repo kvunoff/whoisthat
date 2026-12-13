@@ -111,8 +111,8 @@ When running `whoisthat doctor --json`:
 
 ```json
 {
-  "version": "0.19.14",
-  "core_version": "0.5.16",
+  "version": "0.20.0",
+  "core_version": "0.6.0",
   "core_protocol_version": 6,
   "categories": [
     {
@@ -121,7 +121,7 @@ When running `whoisthat doctor --json`:
         {
           "name": "whoisthat",
           "status": "pass",
-          "message": "/usr/bin/whoisthat (v0.19.14)"
+          "message": "/usr/bin/whoisthat (v0.20.0)"
         },
         {
           "name": "whoisthat-core",
