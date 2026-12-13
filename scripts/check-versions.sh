@@ -376,6 +376,20 @@ run_checks() {
     rust_proto=$(sed -n 's/^pub const EXPECTED_CORE_PROTOCOL_VERSION: u32 = \([0-9]*\);$/\1/p' src/core_client/protocol.rs)
     check_eq "Rust EXPECTED_CORE_PROTOCOL_VERSION" "$protocol" "$rust_proto"
 
+    # update_check.rs hardcodes the package release in deb/rpm asset names;
+    # it must stay equal to the repository pkgrel or the suggested update
+    # command names a nonexistent asset.
+    local upd_rels upd_rel
+    upd_rels=$(grep -oE '\{latest\}-[0-9]+' src/update_check.rs | sort -u)
+    if [ -z "$upd_rels" ]; then
+        bad "update_check.rs package release not found"
+    else
+        while IFS= read -r upd_rel; do
+            upd_rel=$(printf '%s' "$upd_rel" | sed 's/{latest}-//')
+            check_eq "update_check.rs package release" "$pkgrel" "$upd_rel"
+        done <<< "$upd_rels"
+    fi
+
     # Every `vX.Y.Z` token in the shipped markdown must be one of the three
     # versions this project publishes (TUI, core, pinned Xray). This catches
     # stale examples without hardcoding line numbers.

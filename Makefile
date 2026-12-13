@@ -2,7 +2,7 @@ SHELL := /bin/bash
 BINDIR ?= /usr/bin
 FUZZTIME ?= 30s
 
-.PHONY: all build core rust test test-go test-race test-rust test-scripts test-e2e test-core-e2e test-xray test-fuzz test-ppa lint lint-shell version-check docs-check fmt integration docs install clean coverage package-aur package-aur-bin package-ppa
+.PHONY: all build core rust test test-go test-race test-rust test-scripts test-bump test-e2e test-core-e2e test-xray test-fuzz test-ppa lint lint-shell version-check docs-check fmt integration docs install clean coverage package-aur package-aur-bin package-ppa hooks check audit vuln tidy-check actionlint
 
 all: build
 
@@ -25,12 +25,42 @@ test-race:
 	cd core/core && go test -race ./...
 
 test-rust:
-	cargo test
+	cargo test --locked
 
 # Every scripts/*.test.sh plus the init-detection check. ipc-e2e needs built
 # binaries, so it runs through `make test-e2e` instead.
 test-scripts:
 	./scripts/run-tests.sh
+
+# Release-driver tests in throwaway clones with a fake gh.
+test-bump:
+	./scripts/bump.test.sh
+
+# Install the tracked git hooks (blocking pre-commit/pre-push). Opt-in per clone.
+hooks:
+	git config core.hooksPath .githooks
+	@echo "hooks installed: git config core.hooksPath .githooks"
+
+# Fast host-safe aggregate: lint + shell lint + unit/script tests.
+# Deliberately excludes e2e/integration/test-xray: those spawn a real core
+# and on a development host can collide with a running host core (the
+# canonical /run/whoisthat/<uid> wins over XDG_RUNTIME_DIR). Run those in CI
+# or a clean container instead.
+check: lint lint-shell test
+
+# Vulnerability audits, same pins as CI. Network access required.
+audit:
+	@command -v cargo-audit >/dev/null 2>&1 || { echo "cargo-audit not installed (CI pins cargo-audit 0.22.2; cargo install cargo-audit --locked --version 0.22.2)"; exit 1; }
+	cargo audit
+
+vuln:
+	cd core/core && go run github.com/google/govulncheck/cmd/govulncheck@v1.9.0 ./...
+
+tidy-check:
+	cd core/core && go mod tidy -diff
+
+actionlint:
+	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 package-%:
 	./scripts/package.sh $*
