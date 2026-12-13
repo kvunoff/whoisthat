@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Blocking pre-push gate: the fast host-safe aggregate.
+# Deliberately excludes e2e/integration/test-xray (they spawn a real core
+# and must run in CI or a clean container, not on a development host with
+# a live core). Bypass consciously with `git -n push` only if you accept
+# that CI becomes the first real gate.
+set -uo pipefail
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT" || exit 1
+
+exec make check

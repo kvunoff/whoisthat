@@ -198,6 +198,19 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Check version mirrors
         run: ./scripts/check-versions.sh
+      - name: Reject tracked personal agent files
+        # Personal agent tooling deliberately lives only in the local
+        # .git/info/exclude, never in repo .gitignore and never tracked.
+        run: |
+          if git ls-files | grep -E '^(\.opencode/|\.agents/|\.codex/|AGENTS\.md$|CLAUDE\.md$|opencode\.json$|skills-lock\.json$)'; then
+            echo "personal agent files must not be tracked" >&2
+            exit 1
+          fi
+      - name: Conventional PR title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: ./scripts/check-pr-title.sh "$PR_TITLE"
 
   scripts-test:
     name: Scripts / tests
@@ -297,6 +310,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: core/core/go.mod
