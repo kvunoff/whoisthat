@@ -18,12 +18,14 @@ import (
 // channel — Start (which execs the real xray binary) is never called. This
 // isolates the watcher/retire/StatusChanged plumbing from the xray subprocess.
 func newTestProxyManager() *ProxyManager {
-	return &ProxyManager{
+	p := &ProxyManager{
 		status:        structs.ProxyStatus{Connection: "disconnected"},
 		StatusChanged: make(chan structs.ProxyStatus, 8),
 		StatsChanged:  make(chan structs.TrafficSample, 8),
 		core:          &xray.XrayCore{Exited: make(chan error)},
 	}
+	p.setStatusLocked(p.status)
+	return p
 }
 
 // drainStatus reads and returns up to n status updates, or fails if the
@@ -230,6 +232,24 @@ func TestReloadRouting_Hysteria(t *testing.T) {
 	}
 	if p.status.Connection != "connected" {
 		t.Errorf("status = %v, want connected", p.status.Connection)
+	}
+}
+
+func TestGetStatusDoesNotWaitForMutex(t *testing.T) {
+	p := newTestProxyManager()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	got := make(chan structs.ProxyStatus, 1)
+	go func() { got <- p.GetStatus() }()
+
+	select {
+	case status := <-got:
+		if status.Connection != "disconnected" {
+			t.Fatalf("status = %q, want disconnected", status.Connection)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("GetStatus waited for p.mu")
 	}
 }
 

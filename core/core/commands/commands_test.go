@@ -122,6 +122,31 @@ func TestSummaryApplicationStateUsesReply(t *testing.T) {
 	}
 }
 
+func TestApplicationStateDoesNotWaitForConnectionMutex(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
+	cmd, pm, _ := newTestCmd(t)
+	tm := &tunmode.TunModeManager{}
+
+	ConnectionMutex.Lock()
+	defer ConnectionMutex.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cmd.GetApplicationState(
+			structs.GetApplicationStateData{ProfileMode: "summary"},
+			pm,
+			tm,
+		)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("GetApplicationState waited for ConnectionMutex")
+	}
+}
+
 func TestGroupProfilesUsesRequestScopedReply(t *testing.T) {
 	cmd, _, _ := newTestCmd(t)
 	group, err := cmd.DB.AddGroup("Paged", "")

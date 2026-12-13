@@ -389,9 +389,9 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 	newCore := &xray.XrayCore{Exited: make(chan error, 1)}
 	if err := newCore.Start(xray_config, selection.GeoDir); err != nil {
 		p.core = newCore
-		p.status = structs.ProxyStatus{
+		p.setStatusLocked(structs.ProxyStatus{
 			Connection: "disconnected",
-		}
+		})
 		select {
 		case p.StatusChanged <- p.status:
 		default:

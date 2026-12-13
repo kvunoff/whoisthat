@@ -52,6 +52,11 @@ flood therefore cannot consume UDS slots.
 5. The TUI applies the snapshot, then keeps the read loop open for `CoreEvent`s.
    It does not send a second immediate `get-application-state`.
 
+`application-state` does not wait for an in-progress `connect`. Connection and
+TUN fields may therefore be transiently inconsistent with each other; clients
+apply the later `status-changed` and `tun-status-changed` frames instead of
+treating one snapshot as an atomic transition.
+
 Read-only CLI commands do not spawn a core. Mutating commands call
 `open_or_spawn`, which starts a local core only for the default endpoint;
 `--tcp`/`--socket` never spawn, because the new daemon would listen elsewhere.

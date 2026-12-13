@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	appconfig "whoisthat-core/lib/AppConfig"
 	"whoisthat-core/lib/logger"
 	"whoisthat-core/utils"
@@ -23,6 +24,7 @@ type TunModeManager struct {
 	sudoUid                int
 	StatusChanged          chan bool
 	IsEnabled              bool
+	enabled                atomic.Bool // lock-free mirror for application-state
 	cleanupPending         bool
 }
 
@@ -38,6 +40,12 @@ func (t *TunModeManager) IsEnabledLocked() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.IsEnabled
+}
+
+// Enabled is the lock-free mirror for application-state reads. It must not be
+// used by commands that need to serialise with TUN start/stop.
+func (t *TunModeManager) Enabled() bool {
+	return t.enabled.Load()
 }
 
 func (t *TunModeManager) Start(proxyIPv4s, proxyIPv6s []string, dns DnsHijack) error {
@@ -182,6 +190,7 @@ func (t *TunModeManager) StartWith(proxy_ipv4s []string, proxy_ipv6s []string, d
 		}
 	}
 	t.IsEnabled = true
+	t.enabled.Store(true)
 	t.StatusChanged <- t.IsEnabled
 	logger.Info("tun: network rules enabled")
 
@@ -214,6 +223,7 @@ func (t *TunModeManager) stopNetwork() error {
 	logger.Info("tun: disabling...")
 	err := t.clearNetworkRules()
 	t.IsEnabled = false
+	t.enabled.Store(false)
 	t.cleanupPending = err != nil
 	if err == nil {
 		t.dnsHijack = DnsHijack{}
