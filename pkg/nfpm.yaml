@@ -94,6 +94,7 @@ contents:
     expand: true
 
 scripts:
+  preinstall: debian/preinst
   postinstall: debian/postinst
   postremove: debian/postrm
 

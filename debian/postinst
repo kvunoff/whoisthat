@@ -25,7 +25,21 @@ if [ ! -e /var/lib/whoisthat/run.lock ]; then
     : > /var/lib/whoisthat/run.lock
 fi
 chmod 0644 /var/lib/whoisthat/run.lock
-echo "Authorize your user with: sudo /usr/lib/whoisthat/authorize-core --add <user>" >&2
+
+# Like the AUR packages: authorize the invoking sudo user when we know who
+# it is, otherwise print the exact command. Failure is a warning, not an
+# install failure.
+if [ -n "${SUDO_USER:-}" ] && [ -x /usr/lib/whoisthat/authorize-core ] &&
+   id "$SUDO_USER" >/dev/null 2>&1; then
+    if /usr/lib/whoisthat/authorize-core --add "$SUDO_USER" >/dev/null 2>&1; then
+        echo "Authorized user $SUDO_USER for whoisthat-core." >&2
+    else
+        echo "warning: could not authorize $SUDO_USER automatically; run:" >&2
+        echo "  sudo /usr/lib/whoisthat/authorize-core --add $SUDO_USER" >&2
+    fi
+else
+    echo "Authorize your user with: sudo /usr/lib/whoisthat/authorize-core --add <user>" >&2
+fi
 
 # Refresh the caches so the menu entry and icon appear without a re-login.
 command -v update-desktop-database >/dev/null 2>&1 &&

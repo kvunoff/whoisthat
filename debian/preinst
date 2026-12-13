@@ -1,14 +1,37 @@
 #!/bin/sh
-# install.sh and manual copies are invisible to dpkg. Refuse to overwrite them:
-# the user must remove the script install first, exactly like the AUR packages.
+# install.sh and manual copies are invisible to dpkg/rpm. Refuse to overwrite
+# them: the user must remove the script install first, exactly like the AUR
+# packages. Runs on first install only (dpkg: $1=install; rpm: $1=new package
+# count, where 1 means a fresh install).
 set -e
 
-[ "$1" = install ] || exit 0
+case "${1:-}" in
+    install) ;;
+    upgrade|failed-upgrade) exit 0 ;;
+    ''|*[!0-9]*) exit 0 ;;
+    *)
+        [ "$1" -eq 1 ] 2>/dev/null || exit 0
+        ;;
+esac
+
+owned() {
+    bin=$1
+    if command -v dpkg-query >/dev/null 2>&1; then
+        dpkg-query -S "$bin" >/dev/null 2>&1
+    elif command -v rpm >/dev/null 2>&1; then
+        case "$(rpm -qf "$bin" 2>/dev/null)" in
+            whoisthat-*) return 0 ;;
+            *) return 1 ;;
+        esac
+    else
+        return 1
+    fi
+}
 
 for bin in /usr/bin/whoisthat /usr/bin/whoisthat-core; do
     [ -e "$bin" ] || continue
-    if ! dpkg-query -S "$bin" >/dev/null 2>&1; then
-        echo "WhoisThat is already installed outside dpkg (install.sh or a manual copy)." >&2
+    if ! owned "$bin"; then
+        echo "WhoisThat is already installed outside the package manager (install.sh or a manual copy)." >&2
         echo "Remove it first:" >&2
         echo "  curl -fsSL https://raw.githubusercontent.com/kvunoff/whoisthat/main/install.sh | sudo bash -s -- --uninstall" >&2
         exit 1
