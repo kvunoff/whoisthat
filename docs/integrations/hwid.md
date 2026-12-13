@@ -26,6 +26,9 @@ When HWID is enabled, subscription requests include:
 Disabling HWID omits all four `x-*` headers. The `user-agent` is still sent
 because providers use it to select the subscription format.
 
+On a redirect to a different hostname, the four `x-*` headers are dropped; the
+`user-agent` is kept on every hop.
+
 ## Response headers
 
 WhoisThat reads `subscription-userinfo` (traffic, expiry, last update) and
@@ -62,9 +65,13 @@ new token is used by the next subscription fetch.
 
 ## Privacy
 
-HWID is an identifier, not a secret. It is sent only to the subscription URL,
-not to the VPN server. If a provider does not require it, disable it. Keep
-`user-agent` overrides minimal; a custom value is visible to the provider.
+HWID is an identifier, not a secret. It is sent only to the original
+subscription hostname (port ignored, case-insensitive); a redirect to a
+different hostname drops the four `x-*` headers, and no `Referer` is sent on
+redirects. The `user-agent` is kept on every hop. HWID is never sent to the VPN
+server. If a provider does not require it, disable it. Keep `user-agent`
+overrides minimal; a custom value is visible to the provider and follows a
+cross-host redirect.
 
 ## See also
 

@@ -84,6 +84,10 @@ throwaway XDG sandbox and reads its state back through
 reconcile and subscription updates, so the test needs neither root nor network
 and leaves the user's config and nftables alone.
 
+Subscription unit tests that use a plain-HTTP `httptest` server must set
+`WHOISTHAT_TEST_MODE=1` for the test; the subscription validator allows
+loopback HTTP only in test mode.
+
 ```bash
 make core && cargo build   # both binaries are required
 make test-e2e

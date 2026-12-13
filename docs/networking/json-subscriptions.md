@@ -52,6 +52,9 @@ On every refresh (`u`) WhoisThat probes `<subscription-url>/json` first:
 - a URL that already ends in `/json` is fetched directly;
 - a `304 Not Modified` on the `/json` endpoint ends the refresh as unchanged; it does not fall back to the main URL.
 
+The main URL and the `/json` endpoint follow the same HTTPS-only transport
+policy; see [Profiles & Subscription Groups](/usage/profiles#subscription-transport).
+
 The core stores `ETag` and `Last-Modified` with the URL that produced them and sends them only to that endpoint. A 304 refreshes `subscription-userinfo`, `profile-title` and `profile-update-interval` (when present) plus the last-checked timestamp, but not the profile list. Changing the subscription URL clears the stored validators.
 
 The provider's `routing` response header is still imported. JSON configs often reference custom `geosite:` / `geoip:` codes (for example `geosite:win-spy`), and that header carries the matching `Geoipurl` / `Geositeurl` assets. The `routing` header is not re-read on a 304.

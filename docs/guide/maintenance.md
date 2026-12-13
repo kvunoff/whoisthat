@@ -161,6 +161,13 @@ whoisthat logs --level error --lines 200
   data and runtimes live in the user's home and are untouched.
 - If a profile suddenly fails, check that no stale `whoisthat-core` shadows the
   new one: `which -a whoisthat-core` should not list `/usr/local/bin`.
+- Subscription groups that still use plain HTTP or a loopback address stop
+  refreshing; their profiles stay, and renaming the group still works. Move the
+  URL to a public HTTPS address in Edit Group or with
+  `whoisthat sub url <group> --set https://…`. If the provider cannot serve
+  HTTPS, the subscription cannot refresh; rotate the token because it may have
+  been fetched in cleartext. `whoisthat doctor` reports groups that need a new
+  URL.
 
 ## Downgrade and rollback
 
@@ -180,6 +187,10 @@ sudo apt install whoisthat=<version>-1~ubuntu24.04.1
 
 When TUI and core versions no longer match the same protocol, the TUI respawns
 the daemon instead of attaching to it.
+
+An older core accepts plain HTTP subscription URLs again. The database format
+does not change, so downgrading keeps profiles; rotate a token that may have
+been fetched over HTTP while the old core was running.
 
 ## What gets backed up
 
