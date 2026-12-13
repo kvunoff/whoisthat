@@ -73,6 +73,11 @@ Creates a subscription group and fetches it. Latency tests follow the normal
   wit://https://provider.com/api/sub?token=xyz
   ```
 
+Only `https://` subscription URLs are accepted. `wit://http://…`,
+`wit://sub/http://…`, an encoded `http%3A%2F%2F` path and an `http://` `url=`
+parameter are rejected before any request; the error never echoes the URL or
+its token. The core applies the same rule.
+
 ---
 
 ### Single profile import (`import`)

@@ -71,6 +71,7 @@ The diagnostic engine performs comprehensive, non-destructive system inspections
 * **`XDG_RUNTIME_DIR`**: Validates the user runtime directory environment variable and permissions.
 * **Unix Domain Socket**: Resolves the runtime path (`/run/whoisthat/<uid>/whoisthat/core.sock`, then `$XDG_RUNTIME_DIR/whoisthat/core.sock`, then `/tmp/whoisthat-<uid>/whoisthat/core.sock`), verifying mode `0600` and ownership.
 * **Daemon Handshake**: Transmits an IPC `get-application-state` probe to verify the daemon is responsive. The reported `core_version`/`protocol_version` are shown in the report header but are not interpreted as a pass/fail gate.
+* **Subscription URLs**: When the daemon is online, counts subscription groups that still use plain HTTP. Reports a warning with the count and a fix hint, a pass when every subscription group uses HTTPS, and an informational item when there are no subscription groups. Group names, URLs and tokens are never printed.
 * **Systemd User Service**: Reports `systemctl --user is-active` / `is-enabled` for `whoisthat-core.service` as informational.
 * **Legacy TCP Port**: If TCP is enabled, reports the configured `host:port`.
 
