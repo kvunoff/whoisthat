@@ -1,0 +1,32 @@
+# Release-notes categories for `gh release create --generate-notes`
+# (used for core-v* releases by scripts/bump.sh).
+#
+# GitHub matches categories by PR labels only; it cannot fall back to
+# Conventional Commit title prefixes natively. The intended combination
+# is therefore: maintainer labels (or issue-form labels) win, and titles
+# are kept conventional so an unlabelled PR still reads clearly in the
+# fallback section. Dependabot PRs arrive labelled already.
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: Features
+      labels:
+        - enhancement
+        - feature
+    - title: Fixes
+      labels:
+        - bug
+        - fix
+        - bugfix
+    - title: Documentation
+      labels:
+        - documentation
+        - docs
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: Other Changes
+      labels:
+        - "*"
