@@ -1,0 +1,24 @@
+# Informational ownership map (request-review assignment only).
+# Deliberately NOT enforced via "require review from Code Owners" while
+# there is a single maintainer: an author cannot approve their own PR.
+# See CONTRIBUTING.md (release exception) and docs/developers/documentation.md.
+
+# IPC contract pair: these two must always be reviewed together.
+core/core/structs/              @kvunoff
+core/core/commands/             @kvunoff
+src/core_client/                @kvunoff
+
+# Core daemon
+core/core/                      @kvunoff
+
+# Rust client
+src/                            @kvunoff
+
+# Release machinery and CI
+scripts/bump.sh                 @kvunoff
+scripts/check-versions.sh       @kvunoff
+scripts/package/                @kvunoff
+.github/workflows/              @kvunoff
+
+# Documentation
+docs/                           @kvunoff
