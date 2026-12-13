@@ -108,7 +108,16 @@ fi
 if [ "$systemd" = 1 ]; then
     if [ "$service" = 1 ]; then
         install -Dm644 "$lib/init/systemd/whoisthat-core.service" "$unit"
-        echo "As $user, run: systemctl --user daemon-reload && systemctl --user enable --now whoisthat-core.service"
+        # Enable on the target user's behalf when their user bus exists;
+        # enable-linger also works before first login and starts the user
+        # manager at boot. Fall back to the printed manual command.
+        loginctl enable-linger "$user" >/dev/null 2>&1 || true
+        if runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+            systemctl --user daemon-reload enable whoisthat-core.service >/dev/null 2>&1; then
+            echo "Enabled whoisthat-core.service for $user (starts at login; run: systemctl --user start whoisthat-core.service)"
+        else
+            echo "As $user, run: systemctl --user daemon-reload && systemctl --user enable --now whoisthat-core.service"
+        fi
     fi
 else
     if [ "$service" = 1 ] || [ "$split" = 1 ]; then
