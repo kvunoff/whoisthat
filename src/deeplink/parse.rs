@@ -24,12 +24,31 @@ pub fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out_bytes).to_string()
 }
 
+fn has_http_scheme(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+}
+
+fn has_https_scheme(url: &str) -> bool {
+    url.get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+fn ensure_https_subscription(url: &str) -> Result<(), String> {
+    if has_https_scheme(url) {
+        Ok(())
+    } else {
+        Err("subscription URL must use https://".to_string())
+    }
+}
+
 /// Helper to derive a friendly group name from a subscription URL (e.g. "example.com").
 fn derive_name_from_url(url: &str) -> String {
-    let trimmed = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
+    let trimmed = if has_https_scheme(url) {
+        &url[8..]
+    } else {
+        url
+    };
     let host = trimmed
         .split(['/', '?', '#', ':'])
         .next()
@@ -53,7 +72,8 @@ fn derive_name_from_url(url: &str) -> String {
 /// 2. Direct subscription URL:
 ///    `wit://sub/https://example.com/sub`
 ///    `wit://https://example.com/sub`
-///    `wit://http://example.com/sub`
+///
+/// HTTP subscription URLs are rejected.
 ///
 /// 3. Direct profile URIs:
 ///    `wit://vless://...`
@@ -90,9 +110,7 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
     } else if let Some(stripped) = raw.strip_prefix("wit:") {
         stripped
     } else {
-        return Err(format!(
-            "Invalid scheme in deep link (expected wit:// or happ://routing/...): {raw}"
-        ));
+        return Err("Invalid deep link scheme (expected wit:// or happ://routing/...)".to_string());
     };
 
     let without_leading_slashes = after_scheme.trim_start_matches('/');
@@ -125,10 +143,11 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
         }
     }
 
-    // Check direct http/https subscription URLs
-    if without_leading_slashes.starts_with("https://")
-        || without_leading_slashes.starts_with("http://")
-    {
+    // Check direct HTTPS subscription URLs. HTTP is rejected before any request.
+    if has_http_scheme(without_leading_slashes) {
+        return Err("subscription URL must use https://".to_string());
+    }
+    if has_https_scheme(without_leading_slashes) {
         let url = without_leading_slashes.to_string();
         let name = derive_name_from_url(&url);
         return Ok(DeepLinkAction::AddSubscription { name, url });
@@ -140,13 +159,16 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
         .or_else(|| without_leading_slashes.strip_prefix("subscription/"))
         .or_else(|| without_leading_slashes.strip_prefix("add-sub/"))
     {
-        let url = if rest.starts_with("https://") || rest.starts_with("http://") {
-            rest.to_string()
-        } else if rest.starts_with("https%3A%2F%2F") || rest.starts_with("http%3A%2F%2F") {
+        let lower = rest.to_ascii_lowercase();
+        let encoded = lower.starts_with("https%3a%2f%2f") || lower.starts_with("http%3a%2f%2f");
+        let url = if encoded {
             url_decode(rest)
+        } else if has_https_scheme(rest) || has_http_scheme(rest) {
+            rest.to_string()
         } else {
             format!("https://{rest}")
         };
+        ensure_https_subscription(&url)?;
         let name = derive_name_from_url(&url);
         return Ok(DeepLinkAction::AddSubscription { name, url });
     }
@@ -190,11 +212,7 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
                 .cloned()
                 .ok_or_else(|| "Missing 'url' parameter in subscription deep link".to_string())?;
 
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                return Err(format!(
-                    "Subscription URL must use http:// or https://: {url}"
-                ));
-            }
+            ensure_https_subscription(&url)?;
 
             let name = query_params
                 .get("name")
@@ -234,6 +252,7 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
 
             // Fallback: If query contains url, treat as subscription
             if let Some(url) = query_params.get("url").or_else(|| query_params.get("sub")) {
+                ensure_https_subscription(url)?;
                 let name = query_params
                     .get("name")
                     .cloned()
@@ -363,6 +382,24 @@ mod tests {
         assert!(parse_deeplink("").is_err());
         assert!(parse_deeplink("http://example.com").is_err());
         assert!(parse_deeplink("wit://unknown-action").is_err());
+    }
+
+    #[test]
+    fn test_parse_http_subscription_rejected() {
+        let links = [
+            "wit://http://example.com/sub?token=secret-token",
+            "wit://HTTP://example.com/sub?token=secret-token",
+            "wit://sub/http://example.com/sub?token=secret-token",
+            "wit://sub/http%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dsecret-token",
+            "wit://sub?url=http%3A%2F%2Fexample.com%2Fsub%3Ftoken%3Dsecret-token",
+            "wit://unknown?url=http://example.com/sub?token=secret-token",
+        ];
+        for link in links {
+            let err = parse_deeplink(link).expect_err("http subscription must be rejected");
+            assert_eq!(err, "subscription URL must use https://");
+            assert!(!err.contains("secret-token"));
+            assert!(!err.contains("example.com"));
+        }
     }
 
     #[test]

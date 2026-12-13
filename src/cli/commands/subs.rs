@@ -136,7 +136,7 @@ pub async fn add(
 ) -> Result<(), CliError> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(CliError::Usage(
-            "subscription URL must start with http:// or https://".into(),
+            "subscription URL must be an http(s) URL".into(),
         ));
     }
     let out = Out::new(g);
@@ -443,7 +443,7 @@ pub async fn url(
     if let Some(new_url) = set {
         if !new_url.starts_with("http://") && !new_url.starts_with("https://") {
             return Err(CliError::Usage(
-                "subscription URL must start with http:// or https://".into(),
+                "subscription URL must be an http(s) URL".into(),
             ));
         }
         let updated: Group = session

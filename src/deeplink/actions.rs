@@ -24,6 +24,14 @@ fn warn_content(msg: &TcpMessage) -> String {
         .unwrap_or_else(|_| "core reported a warning".to_string())
 }
 
+fn subscription_warning_message(name: &str, added: bool, warn: &str) -> String {
+    if added {
+        format!("Subscription '{name}' added, but update reported: {warn}")
+    } else {
+        format!("Subscription '{name}' was not added: {warn}")
+    }
+}
+
 async fn recv_state(
     read_half: &mut crate::core_client::connection::CoreReadHalf,
 ) -> Result<ApplicationState, Box<dyn std::error::Error>> {
@@ -111,11 +119,16 @@ pub async fn run_deeplink_action(action: DeepLinkAction) -> Result<(), Box<dyn s
                         }
                     }
                     "warn" => {
-                        if let Ok(w) = serde_json::from_value::<Warning>(msg.data)
-                            && (w.key.contains("subscription") || w.key.contains("add-group"))
-                        {
-                            warning_msg = Some(w.content);
-                            break;
+                        if let Ok(w) = serde_json::from_value::<Warning>(msg.data) {
+                            let expected = if group_id.is_some() {
+                                w.key == "update-subscription-failed"
+                            } else {
+                                w.key == "add-group-failed"
+                            };
+                            if expected {
+                                warning_msg = Some(w.content);
+                                break;
+                            }
                         }
                     }
                     _ => {}
@@ -127,7 +140,7 @@ pub async fn run_deeplink_action(action: DeepLinkAction) -> Result<(), Box<dyn s
                 println!("✓ {msg}");
                 notify_desktop("WhoisThat: Subscription Added", &msg);
             } else if let Some(warn) = warning_msg {
-                let msg = format!("Subscription '{name}' added, but update reported: {warn}");
+                let msg = subscription_warning_message(&name, group_id.is_some(), &warn);
                 println!("⚠ {msg}");
                 notify_desktop("WhoisThat: Warning", &msg);
             } else if group_id.is_some() {
@@ -417,5 +430,17 @@ mod tests {
         let mut broken = warn("key", "boom");
         broken.data = serde_json::json!("not an object");
         assert_eq!(warn_content(&broken), "core reported a warning");
+    }
+
+    #[test]
+    fn subscription_warning_message_distinguishes_add_and_update_failures() {
+        assert_eq!(
+            subscription_warning_message("Sub", false, "subscription URL must use https://"),
+            "Subscription 'Sub' was not added: subscription URL must use https://"
+        );
+        assert_eq!(
+            subscription_warning_message("Sub", true, "HTTP 500"),
+            "Subscription 'Sub' added, but update reported: HTTP 500"
+        );
     }
 }
