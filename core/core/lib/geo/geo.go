@@ -110,6 +110,61 @@ func WaitReady(timeout time.Duration) bool {
 	}
 }
 
+// geoTagsFile records which pinned geo tags the on-disk assets were
+// accepted for. Without it, bumping a pinned tag in a new release would
+// never refresh existing installs: size checks alone keep passing.
+const geoTagsFile = ".geo-tags"
+
+func readGeoTags(dir string) (ipTag, siteTag string, ok bool) {
+	data, err := os.ReadFile(filepath.Join(dir, geoTagsFile))
+	if err != nil {
+		return "", "", false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch {
+		case strings.HasPrefix(line, "geoip="):
+			ipTag = strings.TrimSpace(strings.TrimPrefix(line, "geoip="))
+		case strings.HasPrefix(line, "geosite="):
+			siteTag = strings.TrimSpace(strings.TrimPrefix(line, "geosite="))
+		}
+	}
+	return ipTag, siteTag, ipTag != "" && siteTag != ""
+}
+
+func writeGeoTags(dir, ipTag, siteTag string) {
+	content := fmt.Sprintf("geoip=%s\ngeosite=%s\n", ipTag, siteTag)
+	_ = os.WriteFile(filepath.Join(dir, geoTagsFile), []byte(content), 0644)
+}
+
+// ensureOneAsset returns (usable, freshForPin). A stale-but-valid file is
+// refreshed in place; if the refresh download fails the old file stays
+// usable for this run but freshForPin is false, so the sidecar is not
+// rewritten and the next start retries.
+func ensureOneAsset(dest, name string, minSize int64, urls []string, stale bool) (bool, bool) {
+	if validFile(dest, minSize) && !stale {
+		logger.Infof("geo: %s already exists and looks valid", name)
+		return true, true
+	}
+	if validFile(dest, minSize) && stale {
+		logger.Infof("geo: %s predates the pinned geo tag, refreshing", name)
+		if err := downloadWithRetry(urls, dest, minSize); err != nil {
+			logger.Warnf("geo: refresh of %s failed (%v); keeping the existing file", name, err)
+			return true, false
+		}
+		return true, true
+	}
+	if findAndCopy(dest, name) {
+		logger.Infof("geo: %s found on system", name)
+		return true, true
+	}
+	logger.Infof("geo: downloading %s...", name)
+	if err := downloadWithRetry(urls, dest, minSize); err != nil {
+		logger.Warnf("geo: failed to download %s: %v", name, err)
+		return validFile(dest, minSize), false
+	}
+	return true, true
+}
+
 func EnsureAssets(dir string) (string, error) {
 	geoIPURLs, geoSiteURLs = ResolveGeoURLs()
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -121,26 +176,14 @@ func EnsureAssets(dir string) (string, error) {
 	geoIPPath := filepath.Join(dir, "geoip.dat")
 	geoSitePath := filepath.Join(dir, "geosite.dat")
 
-	if validFile(geoIPPath, minGeoIPSize) {
-		logger.Info("geo: geoip.dat already exists and looks valid")
-	} else if found := findAndCopy(geoIPPath, "geoip.dat"); found {
-		logger.Info("geo: geoip.dat found on system")
-	} else {
-		logger.Info("geo: downloading geoip.dat...")
-		if err := downloadWithRetry(geoIPURLs, geoIPPath, minGeoIPSize); err != nil {
-			logger.Warnf("geo: failed to download geoip.dat: %v", err)
-		}
-	}
+	ipTag := geoTag("WHOISTHAT_GEOIP_TAG", defaultGeoIPTag)
+	siteTag := geoTag("WHOISTHAT_GEOSITE_TAG", defaultGeoSiteTag)
+	recordedIP, recordedSite, tagsOK := readGeoTags(dir)
 
-	if validFile(geoSitePath, minGeoSiteSize) {
-		logger.Info("geo: geosite.dat already exists and looks valid")
-	} else if found := findAndCopy(geoSitePath, "geosite.dat"); found {
-		logger.Info("geo: geosite.dat found on system")
-	} else {
-		logger.Info("geo: downloading geosite.dat...")
-		if err := downloadWithRetry(geoSiteURLs, geoSitePath, minGeoSiteSize); err != nil {
-			logger.Warnf("geo: failed to download geosite.dat: %v", err)
-		}
+	_, ipFresh := ensureOneAsset(geoIPPath, "geoip.dat", minGeoIPSize, geoIPURLs, !tagsOK || recordedIP != ipTag)
+	_, siteFresh := ensureOneAsset(geoSitePath, "geosite.dat", minGeoSiteSize, geoSiteURLs, !tagsOK || recordedSite != siteTag)
+	if ipFresh && siteFresh {
+		writeGeoTags(dir, ipTag, siteTag)
 	}
 
 	if validFile(geoIPPath, minGeoIPSize) && verifyGeoIP(geoIPPath) {

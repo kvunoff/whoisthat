@@ -21,3 +21,24 @@ func TestVerifyGeoIP(t *testing.T) {
 		t.Errorf("verifyGeoIP(%q) = false, want true", geoPath)
 	}
 }
+
+func TestGeoTagsSidecar(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, ok := readGeoTags(dir); ok {
+		t.Fatal("missing sidecar must not read as ok")
+	}
+	writeGeoTags(dir, "202601010000", "20260102000000")
+	ip, site, ok := readGeoTags(dir)
+	if !ok || ip != "202601010000" || site != "20260102000000" {
+		t.Fatalf("round trip = %q %q ok=%v", ip, site, ok)
+	}
+	// A valid file matching the recorded pin is fresh without downloading.
+	dest := filepath.Join(dir, "geosite.dat")
+	if err := os.WriteFile(dest, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	usable, fresh := ensureOneAsset(dest, "geosite.dat", 1, []string{"http://127.0.0.1:1/none"}, false)
+	if !usable || !fresh {
+		t.Fatalf("non-stale valid file: usable=%v fresh=%v, want true/true", usable, fresh)
+	}
+}
