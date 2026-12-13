@@ -3,36 +3,177 @@ name: Sync core to whoisthat-core
 # Mirrors the contents of core/core into the root of kvunoff/whoisthat-core.
 # Source of truth is always this repository; the mirror is one-way.
 #
-# Path filters are not evaluated for tag pushes, so core-v* always syncs.
+# Nothing reaches the mirror before CI is green for the exact source SHA:
+#   - push to main: via workflow_run after a successful CI run, and only
+#     when the commit actually touched core/core/** or LICENSE;
+#   - core-v* tag (push or manual dispatch): the workflow polls the CI run
+#     for the tagged SHA until it succeeds, then syncs. bump.sh pushes the
+#     branch and tags back to back, so CI is still running at tag time.
+# All mirror-side validation (monotonic Source-SHA, existing tag tree)
+# happens before any push, and the mirror tag is created last.
 
 on:
   push:
-    branches: [main]
     tags: ['core-v*']
-    paths:
-      - 'core/core/**'
-      - 'LICENSE'
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag (core-v*) or branch (main) to sync'
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
-# Serialize runs so two quick pushes cannot interleave commits.
+# Serialize runs so a tag run and the workflow_run for the same SHA cannot
+# interleave commits in the mirror. A late, older run is additionally
+# rejected by the monotonicity check in the sync job.
 concurrency:
   group: core-sync
   cancel-in-progress: false
 
 jobs:
-  sync:
+  decide:
+    name: Decide sync
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 60
+    outputs:
+      should_sync: ${{ steps.decide.outputs.should_sync }}
+      mode: ${{ steps.decide.outputs.mode }}
+      sha: ${{ steps.decide.outputs.sha }}
+      ref_name: ${{ steps.decide.outputs.ref_name }}
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Resolve mode, SHA and CI gate
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          WR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          WR_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_REF: ${{ inputs.ref }}
+          PUSH_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          out() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
+          no_sync() { out should_sync false; out mode none; out sha ''; out ref_name ''; exit 0; }
+
+          wait_for_ci() {
+            # Poll the CI run for this exact SHA on main. The run may not
+            # exist yet (bump.sh pushed branch and tag seconds apart).
+            local sha="$1" deadline=$((SECONDS + 2700)) seen=0 status conclusion rid
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              rid=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${sha}&branch=main&event=push&per_page=10" \
+                --jq '[.workflow_runs[] | select(.name == "CI")] | first | "\(.id) \(.status) \(.conclusion // "")"' \
+                2>/dev/null || true)
+              if [ -n "${rid:-}" ]; then
+                seen=1
+                read -r _ status conclusion <<< "$rid"
+                if [ "$status" = "completed" ]; then
+                  if [ "$conclusion" = "success" ]; then
+                    echo "CI green for $sha (run ${rid%% *})"
+                    return 0
+                  fi
+                  echo "CI failed for $sha (run $rid); mirror untouched" >&2
+                  return 1
+                fi
+              fi
+              sleep 30
+            done
+            if [ "$seen" -eq 0 ]; then
+              echo "no CI run found for $sha; push main or dispatch CI, then re-dispatch sync" >&2
+            else
+              echo "timed out waiting for CI for $sha" >&2
+            fi
+            return 1
+          }
+
+          touches_core() {
+            local sha="$1" changed
+            if git rev-parse -q --verify "${sha}^1" >/dev/null 2>&1; then
+              changed=$(git diff --name-only "${sha}^1" "$sha")
+            else
+              changed=$(git ls-tree -r --name-only "$sha")
+            fi
+            printf '%s\n' "$changed" | grep -qE '^(core/core/|LICENSE$)'
+          }
+
+          case "$EVENT_NAME" in
+            workflow_run)
+              [ "$WR_CONCLUSION" = "success" ] || no_sync
+              [ "$WR_EVENT" = "push" ] || no_sync
+              [ "$WR_BRANCH" = "main" ] || no_sync
+              [ "$WR_REPO" = "$GITHUB_REPOSITORY" ] || no_sync
+              git fetch -q origin "$WR_SHA"
+              if touches_core "$WR_SHA"; then
+                out should_sync true; out mode main; out sha "$WR_SHA"; out ref_name main
+              else
+                echo "commit $WR_SHA did not touch core/core or LICENSE"
+                no_sync
+              fi
+              ;;
+            push)
+              # Tag push: github.sha is the tagged commit, checkout is the tag.
+              ./scripts/check-versions.sh --tag "$PUSH_REF_NAME"
+              wait_for_ci "$GITHUB_SHA"
+              out should_sync true; out mode tag; out sha "$GITHUB_SHA"; out ref_name "$PUSH_REF_NAME"
+              ;;
+            workflow_dispatch)
+              case "$DISPATCH_REF" in
+                core-v*)
+                  git fetch -q origin "refs/tags/${DISPATCH_REF}"
+                  sha=$(git rev-parse "${DISPATCH_REF}^{commit}")
+                  git checkout -q "$sha"
+                  ./scripts/check-versions.sh --tag "$DISPATCH_REF"
+                  wait_for_ci "$sha"
+                  out should_sync true; out mode tag; out sha "$sha"; out ref_name "$DISPATCH_REF"
+                  ;;
+                main)
+                  sha=$(git ls-remote origin refs/heads/main | cut -f1)
+                  git fetch -q origin "$sha"
+                  if touches_core "$sha"; then
+                    wait_for_ci "$sha"
+                    out should_sync true; out mode main; out sha "$sha"; out ref_name main
+                  else
+                    echo "main HEAD $sha did not touch core/core or LICENSE"
+                    no_sync
+                  fi
+                  ;;
+                *)
+                  echo "dispatch ref must be main or a core-v* tag, got: $DISPATCH_REF" >&2
+                  exit 1
+                  ;;
+              esac
+              ;;
+          esac
+
+  sync:
+    name: Sync mirror
+    needs: decide
+    if: needs.decide.outputs.should_sync == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Stage core/core at the repository root
+        env:
+          SOURCE_SHA: ${{ needs.decide.outputs.sha }}
         run: |
           set -euo pipefail
           STAGE="$RUNNER_TEMP/stage"
@@ -40,7 +181,7 @@ jobs:
           mkdir -p "$STAGE"
 
           # archive the tree, not the directory: the mirror has no core/core prefix
-          git archive HEAD:core/core | tar -x -C "$STAGE"
+          git archive "${SOURCE_SHA}:core/core" | tar -x -C "$STAGE"
           if [ -f LICENSE ]; then cp LICENSE "$STAGE/LICENSE"; fi
 
           find "$STAGE" -type f | wc -l | xargs echo "staged files:"
@@ -48,22 +189,43 @@ jobs:
       - name: Mirror into whoisthat-core
         env:
           CORE_SYNC_TOKEN: ${{ secrets.CORE_SYNC_TOKEN }}
-          SOURCE_SHA: ${{ github.sha }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ needs.decide.outputs.sha }}
+          MODE: ${{ needs.decide.outputs.mode }}
+          REF_NAME: ${{ needs.decide.outputs.ref_name }}
         run: |
           set -euo pipefail
           STAGE="$RUNNER_TEMP/stage"
           DST="$RUNNER_TEMP/whoisthat-core"
-          SUBJECT=$(git log -1 --format=%s)
+          SUBJECT=$(git log -1 --format=%s "$SOURCE_SHA")
 
           rm -rf "$DST"
-          git clone --depth 1 \
+          git clone \
             "https://x-access-token:${CORE_SYNC_TOKEN}@github.com/kvunoff/whoisthat-core.git" \
             "$DST"
           cd "$DST"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # --- validation before any push -----------------------------------
+          recorded=$(git log -1 --format=%b | sed -n 's/^Source-SHA: //p' | head -n1)
+          if [ -z "$recorded" ]; then
+            echo "mirror HEAD has no Source-SHA trailer; bootstrap manually" >&2
+            exit 1
+          fi
+          if [ "$recorded" != "$SOURCE_SHA" ]; then
+            # Ancestry is judged in the source history (full fetch above):
+            # the recorded SHA is a source commit.
+            git -C "$GITHUB_WORKSPACE" fetch -q origin "$recorded" "$SOURCE_SHA" || true
+            if git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$recorded" "$SOURCE_SHA" 2>/dev/null; then
+              : # forward move: recorded is an ancestor of incoming
+            elif git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$SOURCE_SHA" "$recorded" 2>/dev/null; then
+              echo "incoming $SOURCE_SHA is behind mirror $recorded; refusing to regress mirror main" >&2
+              exit 1
+            else
+              echo "mirror $recorded and incoming $SOURCE_SHA are unrelated; refusing" >&2
+              exit 1
+            fi
+          fi
 
           # Keep the mirror's own service files; everything else is generated.
           rsync -a --delete \
@@ -73,6 +235,18 @@ jobs:
             "$STAGE"/ ./
 
           git add -A
+
+          # Existing mirror tag must point at exactly this tree, checked
+          # before commit/push so a mismatched tag can never move content.
+          if [ "$MODE" = "tag" ] && git rev-parse -q --verify "refs/tags/${REF_NAME}" >/dev/null; then
+            would_tree=$(git write-tree)
+            tag_tree=$(git rev-parse "refs/tags/${REF_NAME}^{tree}")
+            if [ "$would_tree" != "$tag_tree" ]; then
+              echo "mirror tag $REF_NAME already exists on a different tree; refusing" >&2
+              exit 1
+            fi
+          fi
+
           if git diff --cached --quiet; then
             echo "core content unchanged, no commit"
           else
@@ -83,11 +257,9 @@ jobs:
             git push origin HEAD:main
           fi
 
-          if [ "$REF_TYPE" = tag ]; then
-            # shortcut: a tag on an older commit would sync that content over
-            # main; release tags always point at HEAD, revisit if that changes.
+          # Tag last, on the mirror HEAD after content is in place.
+          if [ "$MODE" = "tag" ]; then
             if git rev-parse -q --verify "refs/tags/${REF_NAME}" >/dev/null; then
-              # Refuse to move an existing tag: it would rewrite published history.
               test "$(git rev-parse "refs/tags/${REF_NAME}^{commit}")" = "$(git rev-parse HEAD)" \
                 || { echo "tag ${REF_NAME} already exists on another commit" >&2; exit 1; }
               echo "tag ${REF_NAME} already up to date"
