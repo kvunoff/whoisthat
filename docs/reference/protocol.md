@@ -37,7 +37,7 @@ without an id.
 | Kind | Examples | Has `id` |
 | :--- | :--- | :---: |
 | Direct command replies | `application-state`, `group-profiles`, `db-backups`, `profile-details`, `group-added`, `group-updated`, `profiles-added`, `subscription-updated`, `routing-updated`, `kill-switch-updated`, `split-tunnel-updated`, `tun-name-updated`, `hwid-updated`, `test-config-updated`, `anti-dpi-updated`, `network-settings-updated`, `is-root-answer` | yes |
-| Request-scoped warnings | `warn` with keys such as `connect-failed`, `update-subscription-failed`, `test-group-failed`, `group-profiles-failed`, `db-backups-failed`, `set-anti-dpi-failed`, `set-network-settings-failed` | yes |
+| Request-scoped warnings | `warn` with keys such as `connect-failed`, `add-group-failed`, `update-group-failed`, `update-subscription-failed`, `test-group-failed`, `group-profiles-failed`, `db-backups-failed`, `set-anti-dpi-failed`, `set-network-settings-failed` | yes |
 | Opt-in progress | `subscription-progress` (broadcast to all clients; echoes the request id when the request had one) | yes, if requested with an id |
 | Background/broadcast events | `status-changed`, `tun-status-changed`, `traffic-sample`, `test-progress` (after the first frame), `profile-updated` (test results), `xray-progress`, `warn died` | no |
 | Commands without a reply | `die`, `cancel-tests`, `set-log-level` | — |
@@ -50,6 +50,17 @@ Some commands emit **two** id-carrying frames. Wait for the terminal one, not th
 * `add-group` / `update-group` → `group-added` / `group-updated`, then a background `subscription-updated`;
 * `set-active-routing-profile` → `group-updated`, then an async `subscription-updated`;
 * `test-group` → the first `test-progress` carries the id, later progress frames are broadcasts.
+
+`add-group` and `update-group` may terminate with a request-scoped `warn`
+instead of the success frame. The keys are `add-group-failed` and
+`update-group-failed`; no group is created or changed, and no background refresh
+starts. The core rejects a non-empty subscription URL unless it is a public
+HTTPS URL; plain HTTP and loopback are test-only. `update-group` with an empty
+`subscription_url` keeps the current URL, which lets a client rename a legacy
+group; a non-empty different URL must be HTTPS. `update-subscription` on a
+legacy HTTP group returns `update-subscription-failed` immediately, without
+waiting for the download budget, and leaves the profile list unchanged. Warning
+`content` is human-readable and not stable; match the key.
 
 `set-kill-switch` and `set-split-tunnel` are special: the reply is authoritative and may be followed
 (or preceded) by a `*-failed` warning. Compare the requested value with the reply; do not treat

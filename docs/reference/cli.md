@@ -139,6 +139,10 @@ whoisthat sub interval 12 none         # clear the override, use the provider va
 ```
 
 Subscription URLs are masked in output (`https://provider/…`); `--reveal` prints the token.
+The local `sub add` check only validates the `http(s)://` shape. The core
+accepts only a public `https://` URL; plain HTTP and loopback are rejected with
+a fatal warning and no group is created. `sub url --set` follows the same rule.
+
 `sub add`/`sub refresh` wait for `subscription-updated` unless `--no-wait` is given. `sub refresh` requests `subscription-progress` frames and prints phases and byte/profile counters to stderr; `--quiet` suppresses that progress, and `--json` keeps stdout clean because progress stays on stderr. A `304 Not Modified` ends with a “not modified” result instead of waiting for a timeout. For URI subscriptions the byte/profile counters can stay at zero; the phases still show progress.
 
 Successful mutations in JSON mode use the `{"ok":true,"result":{...}}` wrapper. For `sub refresh`, `result` contains `group_id`, `profiles`, `unchanged` and `cancelled`. `sub refresh --all --json` prints one such object per group (NDJSON). For `sub cancel`, `result` is `{"group_id": n, "cancelling": true}`.

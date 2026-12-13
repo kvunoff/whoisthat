@@ -148,6 +148,13 @@ are.
 - **Provider input.** Happ payloads are size-capped (1 MiB) and geo downloads are
   HTTPS-only, size-capped and validated before use. Provider labels are stripped
   of control characters before they reach the terminal.
+- **Subscription transport.** Subscription URLs are credentials, so the core
+  accepts only public HTTPS endpoints and requires HTTPS on every redirect hop.
+  Redirects never carry a `Referer`; a change of hostname also drops the HWID
+  and device headers (`x-hwid`, `x-device-os`, `x-ver-os`, `x-device-model`) and
+  the conditional headers. The `user-agent` is kept for provider compatibility.
+  Subscription-fetch logs keep only the origin; a malformed URL is replaced with
+  a fixed placeholder.
 
 ### What it does not protect
 
@@ -169,10 +176,17 @@ the core runs, decrypted credentials and the generated Xray configuration exist
 in process memory and are passed to Xray over stdin.
 
 **Logs and URLs.** The core and the TUI redact userinfo and query strings before
-logging. Subscription URLs also hide the path in the TUI, the CLI and core
-subscription-fetch logs, where providers often put a token; other paths may
-still be visible. Log files are `0600`, but treat `whoisthat logs`,
-`doctor --json` and `core.log` as sensitive when pasting them into an issue.
+logging. Subscription URLs are reduced to their origin (scheme, host and port):
+path, query, fragment, userinfo and malformed input never reach a log line.
+Other profile paths may still be visible. Log files are `0600`, but treat
+`whoisthat logs`, `doctor --json` and `core.log` as sensitive when pasting them
+into an issue.
+
+**Subscription redirects are not an SSRF boundary.** Loopback endpoints are
+rejected outside the automated test mode, but a DNS name that resolves to a
+private or loopback address is not resolved before the request, and an HTTPS
+endpoint on a private address is still reachable. Treat subscription URLs from
+untrusted sources as code you chose to fetch.
 
 **Update checks.** When `check_updates` is enabled (the default), the TUI
 requests `github.com/kvunoff/whoisthat/releases/latest` at most once every 4

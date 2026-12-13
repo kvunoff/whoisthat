@@ -70,6 +70,33 @@ The Details panel dynamically displays:
 
 ---
 
+## Subscription transport
+
+Subscription URLs are credentials: providers often put the access token in the
+path, so every request must stay on HTTPS. The core accepts only public
+`https://` URLs. Plain `http://` and every loopback host — HTTP or HTTPS — are
+rejected outside the automated test mode, including URLs arriving through a
+[deep link](/integrations/deeplinks). A rejected `add-group` creates no group,
+and a rejected `update-group` leaves the name, URL and profiles untouched.
+
+When a provider redirects, every hop must also be HTTPS. The core never sends a
+`Referer` on a redirect, and when the hostname changes it drops the HWID and
+device headers (`x-hwid`, `x-device-os`, `x-ver-os`, `x-device-model`) plus
+`If-None-Match`/`If-Modified-Since`; the `user-agent` is kept because providers
+use it to select the subscription format. A subdomain counts as a different
+host. If a provider redirects to a CDN that requires HWID, use the final URL
+directly. See [HWID & Device Fingerprinting](/integrations/hwid) and
+[Security & Cryptography](/architecture/security).
+
+Groups created before this rule keep their profiles. Their refresh fails fast
+with a clear error instead of hanging or sending the token in cleartext; renaming
+the group, or changing only its auto-update interval, still works. Open the Edit
+Group modal (<kbd>e</kbd>) or run `whoisthat sub url <group> --set https://…` to
+move the group to HTTPS. If the provider does not offer HTTPS, the subscription
+cannot be refreshed; rotate the token because it may have been exposed.
+
+---
+
 ## Profile Operations
 
 | Action | Shortcut | Description |
