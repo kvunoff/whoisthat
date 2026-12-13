@@ -12,6 +12,10 @@ on:
       series:
         description: 'PPA series to publish (e.g. noble or resolute); empty = noble,resolute'
         required: false
+      deb-rev:
+        description: 'PPA revision suffix for retrying an already-uploaded series (default 1)'
+        required: false
+        default: '1'
 
 permissions:
   contents: write
@@ -413,10 +417,14 @@ jobs:
           LAUNCHPAD_GPG_PASSPHRASE: ${{ secrets.LAUNCHPAD_GPG_PASSPHRASE }}
           LAUNCHPAD_GPG_KEYID: ${{ secrets.LAUNCHPAD_GPG_KEYID }}
           SERIES: ${{ inputs.series }}
+          DEB_REV: ${{ inputs.deb-rev || '1' }}
         run: |
           args=(--tag "$TAG" --publish)
           if [ -n "${SERIES:-}" ]; then
             args+=(--series "$SERIES")
+          fi
+          if [ "${{ matrix.target }}" = "ppa" ]; then
+            args+=(--deb-rev "${DEB_REV:-1}")
           fi
           ./scripts/package.sh "${{ matrix.target }}" "${args[@]}"
 
@@ -457,3 +465,47 @@ jobs:
           bash /tmp/install.sh --release "$TAG"
           whoisthat --version
           whoisthat-core --version
+
+  verify-published:
+    name: Verify published channels
+    needs: [publish-packages, install-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Verify GitHub release and AUR packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ env.TAG }}
+        run: |
+          set -euo pipefail
+          VERSION=${VERSION#v}
+          [ "$(gh release view "v$VERSION" --json isDraft -q .isDraft)" = "false" ] ||
+            { echo "release v$VERSION is still a draft" >&2; exit 1; }
+          [ "$(gh release view "v$VERSION" --json isLatest -q .isLatest)" = "true" ] ||
+            { echo "release v$VERSION is not GitHub Latest" >&2; exit 1; }
+          for asset in "whoisthat-linux-amd64.tar.gz" "whoisthat-linux-arm64.tar.gz"; do
+            gh release view "v$VERSION" --json assets --jq '.assets[].name' |
+              grep -qx "$asset" || { echo "missing asset $asset" >&2; exit 1; }
+          done
+
+          check_aur() {
+            local repo="$1" dir="$RUNNER_TEMP/aur-$1" attempt
+            for attempt in 1 2 3 4 5; do
+              rm -rf "$dir"
+              if git clone -q --depth 1 "https://aur.archlinux.org/${repo}.git" "$dir" 2>/dev/null &&
+                 grep -qx "pkgver=$VERSION" "$dir/PKGBUILD" &&
+                 grep -Eq '^pkgrel=[0-9]+$' "$dir/PKGBUILD"; then
+                echo "$repo: pkgver=$VERSION ok"
+                return 0
+              fi
+              echo "$repo: not visible yet (attempt $attempt), retrying" >&2
+              sleep 10
+            done
+            echo "$repo: pkgver=$VERSION not found in live AUR repo" >&2
+            return 1
+          }
+          check_aur whoisthat
+          check_aur whoisthat-bin
+          echo "Published channels verified for v$VERSION (PPA is verified asynchronously by ppa-verify.yml)."

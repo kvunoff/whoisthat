@@ -12,6 +12,8 @@ ARTIFACT_DIR="$ROOT/dist"
 WORKDIR=""
 # shellcheck disable=SC2034  # read by package/ppa.sh
 SERIES="noble,resolute"
+# shellcheck disable=SC2034  # read by package/ppa.sh
+DEB_REV=1
 TAG=""
 VERSION=""
 PKGREL=""
@@ -37,6 +39,8 @@ Options:
   --artifacts DIR    release artifacts directory (default: dist)
   --workdir DIR      keep generated files in DIR
   --series LIST      PPA series, comma-separated (default: noble,resolute)
+  --deb-rev N        PPA revision suffix .N (default: 1; bump only to retry
+                     an already-uploaded series upload)
   -h, --help
 EOF
 }
@@ -88,6 +92,11 @@ parse_args() {
                 SERIES=$2
                 shift 2
                 ;;
+            --deb-rev)
+                [ $# -ge 2 ] || die "--deb-rev needs a value"
+                DEB_REV=$2
+                shift 2
+                ;;
             -h|--help)
                 usage
                 exit 0
@@ -112,6 +121,9 @@ parse_args() {
     VERSION=${TAG#v}
     printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
         die "tag must look like vX.Y.Z (got '$TAG')"
+
+    printf '%s' "$DEB_REV" | grep -Eq '^[1-9][0-9]*$' ||
+        die "--deb-rev must be a positive integer (got '$DEB_REV')"
 
     PKGREL=$(sed -n 's/^pkgrel=//p' "$ROOT/pkg/aur/PKGBUILD" | head -n1)
     printf '%s' "$PKGREL" | grep -Eq '^[0-9]+$' ||

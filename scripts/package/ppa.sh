@@ -111,7 +111,7 @@ build() {
         series=$(printf '%s' "$series" | tr -d '[:space:]')
         [ -n "$series" ] || continue
 
-        debver="${VERSION}-${PKGREL}~ubuntu$(series_version "$series").1"
+        debver="${VERSION}-${PKGREL}~ubuntu$(series_version "$series").${DEB_REV:-1}"
         src="$WORKDIR/ppa/$series/whoisthat-$VERSION"
         rm -rf "$WORKDIR/ppa/$series"
         mkdir -p "$src"
