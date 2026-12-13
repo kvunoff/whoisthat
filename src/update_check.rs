@@ -149,7 +149,8 @@ fn has_ppa_source() -> bool {
     };
     entries.flatten().any(|entry| {
         std::fs::read_to_string(entry.path()).is_ok_and(|text| {
-            text.contains("launchpadcontent.net/kvunoff") || text.contains("ppa.launchpadcontent.net/kvunoff")
+            text.contains("launchpadcontent.net/kvunoff")
+                || text.contains("ppa.launchpadcontent.net/kvunoff")
         })
     })
 }
@@ -288,11 +289,9 @@ fn update_command(
                 "curl -fsSLO {base}/SHA256SUMS && curl -fsSLO {base}/{asset} && sha256sum -c --ignore-missing SHA256SUMS && {install}"
             ))
         }
-        InstallSource::InstallScript | InstallSource::Manual => {
-            Some(format!(
-                "curl -fsSL {INSTALL_URL} | bash -s -- --release v{latest}"
-            ))
-        }
+        InstallSource::InstallScript | InstallSource::Manual => Some(format!(
+            "curl -fsSL {INSTALL_URL} | bash -s -- --release v{latest}"
+        )),
         InstallSource::DevBuild | InstallSource::Other => None,
     }
 }
@@ -545,9 +544,7 @@ mod tests {
                 "x86_64",
                 &tools(false, false, false, false, false)
             ),
-            Some(
-                "install an AUR helper (paru or yay), then: paru -S whoisthat-bin".into()
-            )
+            Some("install an AUR helper (paru or yay), then: paru -S whoisthat-bin".into())
         );
 
         let ppa_tools = Tools {
