@@ -1,6 +1,7 @@
 name: Documentation issue
 description: Report a wrong, missing, or outdated documentation page
 title: "[docs]: "
+labels: ["documentation"]
 body:
   - type: markdown
     attributes:

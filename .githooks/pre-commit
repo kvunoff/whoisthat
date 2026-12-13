@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Fast pre-commit checks. Install with `make hooks`.
+# Keep this quick: heavy suites belong to pre-push and CI.
+set -uo pipefail
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT" || exit 1
+
+staged=$(git diff --cached --name-only)
+
+# Personal agent tooling must never be tracked (see CI hygiene job).
+if printf '%s\n' "$staged" | grep -qE '^(\.opencode/|\.agents/|\.codex/|AGENTS\.md$|CLAUDE\.md$|opencode\.json$|skills-lock\.json$)'; then
+    echo "pre-commit: personal agent files must not be committed" >&2
+    exit 1
+fi
+
+if printf '%s\n' "$staged" | grep -q '\.rs$'; then
+    if command -v cargo >/dev/null 2>&1; then
+        cargo fmt --all --check || exit 1
+    else
+        echo "pre-commit: warning: cargo not found, skipping rustfmt" >&2
+    fi
+fi
+
+go_files=$(printf '%s\n' "$staged" | grep '\.go$' || true)
+if [ -n "$go_files" ] && command -v gofmt >/dev/null 2>&1; then
+    unformatted=$(printf '%s\n' "$go_files" | xargs gofmt -l 2>/dev/null || true)
+    # gofmt -l on staged paths reports working-tree files; acceptable here.
+    if [ -n "$unformatted" ]; then
+        echo "pre-commit: gofmt needed for:" >&2
+        printf '%s\n' "$unformatted" >&2
+        exit 1
+    fi
+fi
+
+./scripts/check-swallowed-errors.sh || exit 1
+./scripts/check-versions.sh >/dev/null || { ./scripts/check-versions.sh; exit 1; }
+
+if command -v shellcheck >/dev/null 2>&1; then
+    ./scripts/lint-shell.sh || exit 1
+fi
+
+exit 0
