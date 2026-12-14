@@ -157,7 +157,7 @@ func (t *TunModeManager) StartWith(proxy_ipv4s []string, proxy_ipv6s []string, d
 		return fmt.Errorf("there was an error setting up dns hijack rules %w", err)
 	}
 	if t.dnsHijack.Enabled {
-		if err2 := setupResolvectlDns(t.tun_name, t.dnsHijack.Sink4); err2 != nil {
+		if err2 := setupResolvectlDns(t.tun_name, t.dnsHijack.Sink4, t.dnsHijack.Happ); err2 != nil {
 			logger.Warnf("tun: resolvectl dns setup: %v", err2)
 		}
 	}
@@ -286,7 +286,7 @@ func (t *TunModeManager) setDnsHijackLocked(dns DnsHijack) error {
 	}
 	if dns.Enabled {
 		errs = append(errs, setupDnsHijackRules(t.default_interface, dns))
-		errs = append(errs, setupResolvectlDns(t.tun_name, dns.Sink4))
+		errs = append(errs, setupResolvectlDns(t.tun_name, dns.Sink4, dns.Happ))
 	}
 	return errors.Join(errs...)
 }

@@ -6,7 +6,7 @@ import (
 )
 
 func TestBuildResolvectlScript(t *testing.T) {
-	script := buildResolvectlScript("whoisthattun", "198.18.0.53")
+	script := buildResolvectlScript("whoisthattun", "198.18.0.53", true)
 	if script == "" {
 		t.Fatal("empty script for valid inputs")
 	}
@@ -43,6 +43,24 @@ func TestBuildResolvectlScript(t *testing.T) {
 	}
 }
 
+func TestBuildResolvectlScriptLegacyKeepsDoT(t *testing.T) {
+	script := buildResolvectlScript("whoisthattun", "1.1.1.1", false)
+	if script == "" {
+		t.Fatal("empty script for valid inputs")
+	}
+	if strings.Contains(script, "dnsovertls") {
+		t.Errorf("legacy script must not change DNS-over-TLS:\n%s", script)
+	}
+	for _, want := range []string{
+		`resolvectl dns "whoisthattun" "1.1.1.1"`,
+		`resolvectl domain "whoisthattun" "~."`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script missing %q:\n%s", want, script)
+		}
+	}
+}
+
 func TestBuildResolvectlScriptRejectsInvalid(t *testing.T) {
 	for _, tc := range []struct{ tun, dns string }{
 		{"", "198.18.0.53"},
@@ -53,7 +71,7 @@ func TestBuildResolvectlScriptRejectsInvalid(t *testing.T) {
 		{"whoisthattun", "198.18.0.53; evil"},
 		{"whoisthattun", "not-an-ip"},
 	} {
-		if script := buildResolvectlScript(tc.tun, tc.dns); script != "" {
+		if script := buildResolvectlScript(tc.tun, tc.dns, true); script != "" {
 			t.Errorf("buildResolvectlScript(%q, %q) = %q, want empty", tc.tun, tc.dns, script)
 		}
 	}

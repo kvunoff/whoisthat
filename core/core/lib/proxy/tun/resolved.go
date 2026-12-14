@@ -10,15 +10,17 @@ import (
 // ---------------------------------------------------------------------------
 
 // buildResolvectlScript points systemd-resolved at the DNS sink for the TUN
-// link. It also disables DNS-over-TLS for the link only: the sink serves
-// plain port 53, so a global DNSOverTLS=yes would otherwise make resolved
-// attempt TLS to the sink and resolution would time out. The global setting
-// is left untouched; revert clears the per-link values on hijack reapply,
-// and removing the link on stop drops them.
+// link. For the Happ sink (disableDoT) it also disables DNS-over-TLS for the
+// link only: the sink serves plain port 53, so a global DNSOverTLS=yes would
+// otherwise make resolved attempt TLS to the sink and resolution would time
+// out. Legacy profiles keep their per-link DNS-over-TLS setting because their
+// sink is the configured resolver, not the Happ sink. The global setting is
+// left untouched; revert clears the per-link values on hijack reapply, and
+// removing the link on stop drops them.
 // Returns "" for an invalid interface name or DNS address — both values end
 // up in a root shell script, so they are re-validated here like in the
 // kill-switch builders. Pure function so tests can assert the script.
-func buildResolvectlScript(tunName string, dnsIp string) string {
+func buildResolvectlScript(tunName string, dnsIp string, disableDoT bool) string {
 	if !validTunNameRe.MatchString(tunName) {
 		return ""
 	}
@@ -26,18 +28,21 @@ func buildResolvectlScript(tunName string, dnsIp string) string {
 	if ip == nil {
 		return ""
 	}
+	dot := ""
+	if disableDoT {
+		dot = fmt.Sprintf("resolvectl dnsovertls %q no 2>/dev/null || true\n", tunName)
+	}
 	return fmt.Sprintf(`
-resolvectl dnsovertls %[1]q no 2>/dev/null || true
-resolvectl dns %[1]q %[2]q 2>/dev/null || true
+%[3]sresolvectl dns %[1]q %[2]q 2>/dev/null || true
 resolvectl domain %[1]q "~." 2>/dev/null || true
-`, tunName, ip.String())
+`, tunName, ip.String(), dot)
 }
 
-func setupResolvectlDns(tunName string, dnsIp string) error {
+func setupResolvectlDns(tunName string, dnsIp string, disableDoT bool) error {
 	if tunName == "" || dnsIp == "" {
 		return nil
 	}
-	script := buildResolvectlScript(tunName, dnsIp)
+	script := buildResolvectlScript(tunName, dnsIp, disableDoT)
 	if script == "" {
 		return nil
 	}

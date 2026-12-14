@@ -63,7 +63,7 @@ In short:
 
 - **Legacy**: port 53 is DNATed to the configured `dns-servers` and leaves through the physical gateway.
 - **Happ DNS**: queries are DNATed to the unassigned sinks `198.18.0.53` / `fd00::53` and resolved by Xray's tagged `domestic-dns` / `remote-dns` servers.
-- **systemd-resolved**: the TUN link is pointed at the sink with per-link `dnsovertls=no`, so a global `DNSOverTLS=yes` cannot break resolution against the plain-DNS sink.
+- **systemd-resolved (Happ DNS)**: the TUN link is pointed at the sink with per-link `dnsovertls=no`, so a global `DNSOverTLS=yes` cannot break resolution against the plain-DNS sink. The legacy path is left untouched.
 - **FakeDNS** additionally requires TUN, `GlobalProxy=true` and split mode `off`/`exclude`.
 
 In `include` split mode the Happ hijack and `resolvectl` changes are disabled; the legacy hijack remains independent.
