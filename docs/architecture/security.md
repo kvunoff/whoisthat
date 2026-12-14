@@ -84,6 +84,7 @@ In TUN mode, misconfigured DNS servers or local resolvers can lead to DNS leaks.
 * All outbound UDP and TCP traffic on destination port 53 is intercepted.
 * **Legacy mode** (manual routing, or profiles without DNS fields): queries are DNATed to the configured `dns-servers` and leave through the physical gateway.
 * **Happ DNS mode**: queries are redirected to the sink addresses `198.18.0.53` / `fd00::53` and then resolved by Xray's tagged remote/domestic resolvers, so proxied domains are resolved through the VPN outbound.
+* **Per-link `dnsovertls=no`**: the TUN link is marked so systemd-resolved never attempts TLS against the plain-DNS sink, even under a global `DNSOverTLS=yes`. The global resolver configuration is not changed.
 * Split `include` disables the Happ hijack; the legacy hijack remains active for non-excluded traffic.
 
 The full flow, FakeDNS rules and known limits are in [DNS & FakeDNS](/networking/dns).
