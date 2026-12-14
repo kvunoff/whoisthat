@@ -73,11 +73,11 @@ domestic/remote resolvers. Split-excluded apps deliberately keep resolving
 directly. DoH/DoT to another port, or an application with its own resolver, is
 not intercepted.
 
-If DNS times out in TUN mode on a host where systemd-resolved uses
-`DNSOverTLS=yes`, check `resolvectl dnsovertls <tun>`: the core sets it to
-`no` per link at connect (the sink serves plain port 53 only), leaving the
-global setting unchanged; the per-link values are dropped when the TUN link
-is removed on stop.
+If DNS times out in TUN mode with a Happ DNS profile on a host where
+systemd-resolved uses `DNSOverTLS=yes`, check `resolvectl dnsovertls <tun>`:
+the core sets it to `no` per link at connect (the sink serves plain port 53
+only), leaving the global setting unchanged; the per-link values are dropped
+when the TUN link is removed on stop. The legacy path is left untouched.
 
 ### Why does `ping <fake-ip>` sometimes get a reply?
 FakeDNS replaces the address with a virtual one from `198.19.0.0/16` or `fc00::/18`. ICMP has no domain name to sniff, so it is never forwarded to the real host. The TUN stack may answer the echo locally instead (typically `ttl 64` and sub-millisecond latency); this synthetic reply proves nothing about remote reachability. Use TCP-based tools (`curl`, browser) to verify fake-IP routing.
