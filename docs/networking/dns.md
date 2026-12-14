@@ -84,6 +84,10 @@ The hijack installs early returns so it never captures:
 
 `resolvectl dns <tun> 198.18.0.53` + `resolvectl domain <tun> "~."` points systemd-resolved at the same sink.
 
+Alongside those, the core sets per-link `resolvectl dnsovertls <tun> no`. Without it, a global `DNSOverTLS=yes` makes systemd-resolved attempt TLS to the sink on port 853, where nothing listens — the sink and Xray's TUN inbound serve plain port 53 — and resolution times out.
+
+The setting is per-link only: the global `resolved.conf` is not changed. `resolvectl revert <tun>` clears it when the hijack is reapplied, and removing the link on stop drops it with the other per-link values. On systemd versions without per-link `dnsovertls`, the command fails silently and behavior is unchanged.
+
 ### Resolver selection and bootstrap
 
 - `GlobalProxy = true`: `domestic-dns` is emitted only for the profile's direct domains (with `skipFallback`); `remote-dns` is the fallback for everything else.
