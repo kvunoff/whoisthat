@@ -36,6 +36,12 @@ this client release). The runtime lives under:
 A second core does not download into the same directory: the single-instance
 lock and the runtime directory layout prevent a race.
 
+When a managed runtime becomes verifiably ready (an existing managed binary,
+an adopted system binary, or a fresh download), `cleanupOldRuntimes` keeps the
+current pinned version and the newest other version directory as a rollback
+target, and deletes older version directories. Non-version entries and files
+are left alone; removal errors are logged and do not fail initialization.
+
 ## Download and verification
 
 `downloadAndInstall`:
