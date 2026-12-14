@@ -155,10 +155,13 @@ whoisthat logs --level error --lines 200
 - The encrypted database and `config.toml` are migrated automatically when
   needed; nothing is rewritten until it parses.
 - A new pinned Xray release gets its own directory under
-  `~/.local/share/whoisthat/runtimes/xray/`. Old version directories are not
-  deleted automatically and can be removed once no longer referenced.
+  `~/.local/share/whoisthat/runtimes/xray/`. Once a managed runtime is verified
+  ready, the core keeps the current version and the newest other version
+  directory as a rollback target, and removes older version directories.
+  Non-version entries and files are left alone; removal failures are logged.
 - Package installs upgrade the binaries through dpkg/rpm/pacman; the encrypted
-  data and runtimes live in the user's home and are untouched.
+  data and runtime directory live in the user's home, outside the package
+  manager.
 - If a profile suddenly fails, check that no stale `whoisthat-core` shadows the
   new one: `which -a whoisthat-core` should not list `/usr/local/bin`.
 - Subscription groups that still use plain HTTP or a loopback address stop
