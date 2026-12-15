@@ -297,6 +297,7 @@ mod tests {
         assert!(Cli::try_parse_from(["whoisthat", "mode", "tun"]).is_ok());
         assert!(Cli::try_parse_from(["whoisthat", "sub", "list"]).is_ok());
         assert!(Cli::try_parse_from(["whoisthat", "core", "backups"]).is_ok());
+        assert!(Cli::try_parse_from(["whoisthat", "core", "repair"]).is_ok());
         assert!(
             Cli::try_parse_from(["whoisthat", "core", "restore", "--day", "20261209", "--yes"])
                 .is_ok()

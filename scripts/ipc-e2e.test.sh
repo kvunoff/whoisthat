@@ -179,6 +179,29 @@ while [ "$SECONDS" -lt "$deadline" ]; do
       *) echo "ipc-e2e: invalid dns-servers changed the stored value: $dns_after" >&2; exit 1 ;;
     esac
 
+    # --- core repair ------------------------------------------------------
+    config_file="$XDG_CONFIG_HOME/whoisthat/config.json"
+    cp "$config_file" "$config_file.bak"
+    printf '{"broken":' > "$config_file"
+    repair=$("$TUI_BIN" core repair --socket "$SOCKET" --json) || {
+      echo "ipc-e2e: core repair --json failed" >&2
+      exit 1
+    }
+    case "$repair" in
+      *'"ok":true'*'"config_status":"ok"'*) ;;
+      *) echo "ipc-e2e: core repair returned unexpected JSON: $repair" >&2; exit 1 ;;
+    esac
+    grep -q '"tun-mtu": 1280' "$config_file" ||
+      { echo "ipc-e2e: core repair did not restore config.json" >&2; exit 1; }
+    rm -f "$config_file.bak" "$config_file.bak.prev"
+    if timeout 5 "$TUI_BIN" core repair --socket "$SOCKET" --json \
+        >"$TMP/repair-fail.out" 2>"$TMP/repair-fail.err"; then
+      echo "ipc-e2e: core repair succeeded without a backup" >&2
+      exit 1
+    fi
+    grep -q 'no settings backup available' "$TMP/repair-fail.err" ||
+      { echo "ipc-e2e: core repair did not report the missing backup" >&2; cat "$TMP/repair-fail.err" >&2; exit 1; }
+
     # --- summary state and profile pagination ------------------------------
     "$TUI_BIN" profile add --group E2E --socket "$SOCKET" \
       'vless://11111111-2222-3333-4444-555555555555@127.0.0.1:443?type=tcp&security=none#E2E' >/dev/null

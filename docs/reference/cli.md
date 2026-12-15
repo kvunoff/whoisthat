@@ -363,6 +363,7 @@ whoisthat core restart
 whoisthat core version
 whoisthat core backups
 whoisthat core restore --day 20261209 --yes
+whoisthat core repair
 ```
 
 * Read-only commands never spawn the daemon. `core status` reports `running: false` offline.
@@ -377,6 +378,11 @@ whoisthat core restore --day 20261209 --yes
   and does not spawn a stopped core. `--json` returns `{"ok":true,"result":{"day":"YYYYMMDD"}}`.
   Restoring needs the same `db.key` that encrypted the snapshot. An active connection keeps
   running with the old Xray config until you reconnect.
+* `core repair` restores `config.json` from the core's last known good backup (`config.json.bak`,
+  then `.bak.prev`) through the running core, waits for the resulting `application-state`, and
+  prints the config status. It requires a running core and does not spawn one. `--json` returns
+  `{"ok":true,"result":{"config_status":"ok"}}`; a missing or unreadable backup fails immediately
+  with the core's `config-repair-failed` message.
 * Mutating commands (`connect`, `sub *`, `settings set` for core keys, …) start the daemon unless
   `--no-spawn` is set.
 * `core restart` uses `systemctl --user restart whoisthat-core.service` when the unit is enabled;

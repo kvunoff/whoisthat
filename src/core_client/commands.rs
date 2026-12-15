@@ -1,8 +1,11 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
 
 use super::connection::CoreWriteHalf;
 use super::protocol::*;
+
+static REPAIR_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct CoreClient {
     writer: Arc<Mutex<CoreWriteHalf>>,
@@ -245,7 +248,16 @@ impl CoreClient {
 
     /// Restore config.json from the core's last known good copy.
     pub async fn repair_config(&self) -> std::io::Result<()> {
-        self.writer.lock().await.send("repair-config", &()).await
+        let id = format!(
+            "repair-config-{}-{}",
+            std::process::id(),
+            REPAIR_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        self.writer
+            .lock()
+            .await
+            .send_with_id(&id, "repair-config", &serde_json::json!({}))
+            .await
     }
 
     /// Restore the encrypted database from a daily snapshot. `None` restores
@@ -565,5 +577,25 @@ mod tests {
         assert_eq!(msg.msg, "set-log-level");
         assert_eq!(msg.data["level"], "debug");
         assert!(msg.id.is_none(), "must not await a reply");
+    }
+
+    #[tokio::test]
+    async fn repair_config_sends_an_id_with_the_request() {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (_, write) = CoreConnection::from_unix(client_stream).into_split();
+        let client = CoreClient::new(write);
+        let (mut peer_read, _) = CoreConnection::from_unix(server_stream).into_split();
+
+        client.repair_config().await.unwrap();
+        let msg = peer_read.recv().await.unwrap();
+
+        assert_eq!(msg.msg, "repair-config");
+        assert_eq!(msg.data, serde_json::json!({}));
+        assert!(
+            msg.id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("repair-config-")),
+            "repair-config must carry a correlation id"
+        );
     }
 }
