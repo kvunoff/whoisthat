@@ -20,11 +20,7 @@ pub(super) fn check_capabilities() -> CheckCategory {
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
             .unwrap_or_default();
 
-        let has_net_admin = caps_output.contains("cap_net_admin");
-        let has_net_raw = caps_output.contains("cap_net_raw");
-        let has_setpcap = caps_output.contains("cap_setpcap");
-
-        if has_net_admin && has_net_raw && has_setpcap {
+        if caps_have_network(&caps_output) {
             let caps_str = caps_output.split_whitespace().last().unwrap_or("verified");
             items.push(CheckItem::pass(
                 "whoisthat-core caps",
@@ -37,9 +33,35 @@ pub(super) fn check_capabilities() -> CheckCategory {
             );
             items.push(CheckItem::fail(
                 "whoisthat-core caps",
-                "missing required network capabilities for rootless TUN mode",
+                "missing required network capabilities (need cap_net_admin, cap_net_raw, cap_setpcap with effective flag)",
                 Some(fix),
             ));
+        }
+
+        match fs::symlink_metadata(core_path) {
+            Ok(meta)
+                if meta.file_type().is_symlink()
+                    || !meta.is_file()
+                    || meta.uid() != 0
+                    || meta.permissions().mode() & 0o022 != 0 =>
+            {
+                items.push(CheckItem::fail(
+                    "whoisthat-core binary",
+                    format!(
+                        "{} must be a real root-owned file not writable by group/others",
+                        core_bin
+                    ),
+                    Some("Reinstall whoisthat with a package or installer".into()),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                items.push(CheckItem::warn(
+                    "whoisthat-core binary",
+                    format!("cannot inspect {core_bin}: {e}"),
+                    None,
+                ));
+            }
         }
     } else {
         items.push(CheckItem::fail(
@@ -51,7 +73,29 @@ pub(super) fn check_capabilities() -> CheckCategory {
 
     // 1b. Root-owned allowlist and host-wide lock. Only matter with caps.
     if crate::core_spawn::has_cap_net(core_path) {
-        if crate::config::authorized() && crate::config::run_lock_present() {
+        if let Some(problem) = crate::config::authorization_problem() {
+            items.push(CheckItem::fail(
+                "core authorization",
+                format!(
+                    "allowlist check failed: {problem}; whoisthat-core would refuse to start with capabilities"
+                ),
+                Some(format!(
+                    "sudo /usr/lib/whoisthat/authorize-core --add {}",
+                    crate::config::effective_uid()
+                )),
+            ));
+        } else if let Some(problem) = crate::config::run_lock_problem() {
+            items.push(CheckItem::fail(
+                "core authorization",
+                format!(
+                    "host-wide lock check failed: {problem}; whoisthat-core would refuse to start with capabilities"
+                ),
+                Some(format!(
+                    "sudo /usr/lib/whoisthat/authorize-core --add {}",
+                    crate::config::effective_uid()
+                )),
+            ));
+        } else {
             items.push(CheckItem::pass(
                 "core authorization",
                 format!(
@@ -59,20 +103,6 @@ pub(super) fn check_capabilities() -> CheckCategory {
                     crate::config::effective_uid(),
                     crate::config::AUTH_DIR
                 ),
-            ));
-        } else {
-            let detail = if !crate::config::authorized() {
-                "this user is not in the allowlist"
-            } else {
-                "the host-wide lock is missing"
-            };
-            items.push(CheckItem::fail(
-                "core authorization",
-                format!("{detail}; whoisthat-core would refuse to start with capabilities"),
-                Some(format!(
-                    "sudo /usr/lib/whoisthat/authorize-core --add {}",
-                    crate::config::effective_uid()
-                )),
             ));
         }
     }
@@ -230,6 +260,18 @@ pub(super) fn check_capabilities() -> CheckCategory {
     CheckCategory::new("Linux Capabilities & Kernel", items)
 }
 
+pub(super) fn caps_have_network(output: &str) -> bool {
+    output.lines().any(|line| {
+        let Some((_, flags)) = line.rsplit_once('=') else {
+            return false;
+        };
+        line.contains("cap_net_admin")
+            && line.contains("cap_net_raw")
+            && line.contains("cap_setpcap")
+            && flags.contains('e')
+    })
+}
+
 fn owner_writable_dir(path: &Path, uid: u32) -> bool {
     fs::metadata(path)
         .map(|meta| meta.is_dir() && meta.uid() == uid && meta.permissions().mode() & 0o200 != 0)
@@ -320,6 +362,24 @@ fn check_native_cgroup(
                 user_run.display()
             ),
             Some(setup_hint.to_string()),
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caps_have_network;
+
+    #[test]
+    fn caps_require_all_three_and_effective_flag() {
+        assert!(caps_have_network(
+            "/usr/bin/whoisthat-core cap_net_admin,cap_net_raw,cap_setpcap=ep\n"
+        ));
+        assert!(!caps_have_network(
+            "/usr/bin/whoisthat-core cap_net_admin,cap_net_raw,cap_setpcap=p\n"
+        ));
+        assert!(!caps_have_network(
+            "/usr/bin/whoisthat-core cap_net_admin,cap_net_raw=ep\n"
         ));
     }
 }

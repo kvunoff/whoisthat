@@ -1172,6 +1172,24 @@ xray_version() {
         | grep -oE '[0-9]+(\.[0-9]+)+' || true
 }
 
+# Validate a system Xray candidate before executing/copying it: resolve
+# packaging symlinks, then require a regular root-owned file that is not
+# group/other writable. Prints the resolved path on success.
+validate_xray_candidate() {
+    local path=$1 expected_owner=${2:-0} resolved owner mode
+    [ -e "$path" ] || return 1
+    resolved=$(readlink -f -- "$path" 2>/dev/null) || return 1
+    [ -f "$resolved" ] || return 1
+    owner=$(stat -c %u "$resolved" 2>/dev/null || echo "") || return 1
+    [ "$owner" = "$expected_owner" ] || return 1
+    mode=$(stat -c %a "$resolved" 2>/dev/null || echo "") || return 1
+    case "$mode" in
+        ''|*[!0-7]*) return 1 ;;
+    esac
+    [ $(( 0$mode & 0022 )) -eq 0 ] || return 1
+    printf '%s\n' "$resolved"
+}
+
 # --- step 5: install Xray-core -----------------------------------------------
 install_xray() {
     step "Isolated Xray-core runtime (${XRAY_VERSION})"
@@ -1195,16 +1213,16 @@ install_xray() {
         fi
     fi
 
-    # 2. Check if a system binary matches pinned version and can be adopted
-    local sys_xray=""
+    # 2. Check if a validated system binary matches pinned version and can be adopted
+    local sys_xray="" resolved_candidate
     for candidate in /usr/local/bin/xray /usr/bin/xray; do
-        if [ -x "$candidate" ]; then
-            local cand_out
-            cand_out="$(as_target "$candidate" version 2>&1 || true)"
-            if [ "$(xray_version "$cand_out")" = "${XRAY_VERSION#v}" ]; then
-                sys_xray="$candidate"
-                break
-            fi
+        resolved_candidate=$(validate_xray_candidate "$candidate" 0) || continue
+        [ -x "$resolved_candidate" ] || continue
+        local cand_out
+        cand_out="$(as_target "$resolved_candidate" version 2>&1 || true)"
+        if [ "$(xray_version "$cand_out")" = "${XRAY_VERSION#v}" ]; then
+            sys_xray="$resolved_candidate"
+            break
         fi
     done
 
@@ -1239,6 +1257,12 @@ install_xray() {
         fi
 
         extract_zip "${tmp_dir}/${xray_zip}" "$tmp_dir"
+        extracted_version=$(xray_version "$(as_target "${tmp_dir}/xray" version 2>&1 || true)")
+        if [ "$extracted_version" != "${XRAY_VERSION#v}" ]; then
+            rm -rf "$tmp_dir"
+            err "Extracted Xray version '${extracted_version:-unknown}' does not match pinned ${XRAY_VERSION}."
+            exit 1
+        fi
         install -Dm755 "${tmp_dir}/xray" "$xray_bin"
 
         # Install bundled geo assets into isolated runtime & config geo directory

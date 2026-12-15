@@ -104,6 +104,38 @@ func TestCheckAuthorizationNotRegular(t *testing.T) {
 	}
 }
 
+func TestCheckAuthorizationRejectsUnsafeDirectory(t *testing.T) {
+	dir := setupAuth(t)
+	if err := os.WriteFile(authPath(dir), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAuthorization(); err == nil || !strings.Contains(err.Error(), "writable") {
+		t.Fatalf("want unsafe-directory error, got %v", err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	realDir := t.TempDir()
+	if err := os.WriteFile(authPath(realDir), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "authorized.d")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	coreAuthDir = link
+	if err := CheckAuthorization(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("want symlink-directory error, got %v", err)
+	}
+}
+
 func setupLock(t *testing.T) (string, func(bool)) {
 	t.Helper()
 	dir := t.TempDir()
@@ -164,6 +196,28 @@ func TestAcquireGlobalLockWrongOwner(t *testing.T) {
 	runLockUid = os.Getuid() + 1
 	if _, err := AcquireGlobalLock(); err == nil || !strings.Contains(err.Error(), "owned by uid") {
 		t.Fatalf("want owner error, got %v", err)
+	}
+}
+
+func TestAcquireGlobalLockRejectsSymlinkAndUnsafeDir(t *testing.T) {
+	path, setCaps := setupLock(t)
+	setCaps(true)
+	target := filepath.Join(filepath.Dir(path), "real.lock")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AcquireGlobalLock(); err == nil {
+		t.Fatal("symlinked run.lock must be refused")
+	}
+	_ = os.Remove(path)
+	if err := os.Chmod(filepath.Dir(path), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AcquireGlobalLock(); err == nil || !strings.Contains(err.Error(), "writable") {
+		t.Fatalf("want unsafe lock directory error, got %v", err)
 	}
 }
 

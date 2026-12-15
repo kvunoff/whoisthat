@@ -63,27 +63,47 @@ func verifyDigest(dir, bin string) error {
 	return nil
 }
 
+// openValidatedSystemBinary resolves packaging symlinks first, then opens the
+// target without following a final symlink and validates the opened inode.
+// Returning the open file avoids a validation/use race: the caller copies from
+// this exact descriptor and must not execute an unvalidated path.
+func openValidatedSystemBinary(path string) (*os.File, string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, "", err
+	}
+	f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, "", err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, "", fmt.Errorf("%s is not a regular file", resolved)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(stat.Uid) != trustedSystemOwner {
+		f.Close()
+		return nil, "", fmt.Errorf("%s must be owned by uid %d", resolved, trustedSystemOwner)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		f.Close()
+		return nil, "", fmt.Errorf("%s must not be group/other writable", resolved)
+	}
+	return f, resolved, nil
+}
+
 // validateSystemBinary accepts a root-owned regular file that is not writable
 // by group or others. Symlinks are resolved first so packaging alternatives
 // still work.
 func validateSystemBinary(path string) error {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
+	f, _, err := openValidatedSystemBinary(path)
+	if err == nil {
+		f.Close()
 	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", resolved)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(stat.Uid) != trustedSystemOwner {
-		return fmt.Errorf("%s must be owned by uid %d", resolved, trustedSystemOwner)
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s must not be group/other writable", resolved)
-	}
-	return nil
+	return err
 }

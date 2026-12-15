@@ -14,12 +14,30 @@ umask 022
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-ETCDIR=${WHOISTHAT_ETCDIR:-/etc}
-VARLIB=${WHOISTHAT_VARLIB:-/var/lib/whoisthat}
-BINDIR=${WHOISTHAT_BINDIR:-/usr/bin}
-SETCAP=${SETCAP:-setcap}
-GETCAP=${GETCAP:-getcap}
-EXPECTED_OWNER=${EXPECTED_OWNER:-0}
+TEST_MODE=0
+[ "${WHOISTHAT_TEST_MODE:-}" = 1 ] && TEST_MODE=1
+
+env_etcdir=${WHOISTHAT_ETCDIR:-}
+env_varlib=${WHOISTHAT_VARLIB:-}
+env_bindir=${WHOISTHAT_BINDIR:-}
+env_setcap=${SETCAP:-}
+env_getcap=${GETCAP:-}
+env_expected_owner=${EXPECTED_OWNER:-}
+
+ETCDIR=/etc
+VARLIB=/var/lib/whoisthat
+BINDIR=/usr/bin
+SETCAP=setcap
+GETCAP=getcap
+EXPECTED_OWNER=0
+if [ "$TEST_MODE" = 1 ]; then
+    [ -n "$env_etcdir" ] && ETCDIR=$env_etcdir
+    [ -n "$env_varlib" ] && VARLIB=$env_varlib
+    [ -n "$env_bindir" ] && BINDIR=$env_bindir
+    [ -n "$env_setcap" ] && SETCAP=$env_setcap
+    [ -n "$env_getcap" ] && GETCAP=$env_getcap
+    [ -n "$env_expected_owner" ] && EXPECTED_OWNER=$env_expected_owner
+fi
 
 warn() { echo "whoisthat: $*" >&2; }
 die() { echo "whoisthat: $*" >&2; exit 1; }
@@ -84,15 +102,45 @@ validate_bin() {
 
 auth_file() { echo "$ETCDIR/whoisthat/authorized.d/$1"; }
 
-ensure_dirs() {
-    mkdir -p "$ETCDIR/whoisthat/authorized.d"
-    chmod 0755 "$ETCDIR/whoisthat" "$ETCDIR/whoisthat/authorized.d"
-    mkdir -p "$VARLIB"
-    chmod 0755 "$VARLIB"
-    if [ ! -e "$VARLIB/run.lock" ]; then
-        : > "$VARLIB/run.lock"
-        chmod 0644 "$VARLIB/run.lock"
+check_safe_dir() {
+    dir=$1
+    [ -L "$dir" ] && die "refusing symlinked directory: $dir"
+    [ -d "$dir" ] || die "directory missing: $dir"
+    owner=$(stat -c %u "$dir" 2>/dev/null || echo "")
+    [ "$owner" = "$EXPECTED_OWNER" ] ||
+        die "directory $dir must be owned by uid $EXPECTED_OWNER (found ${owner:-?})"
+    mode=$(stat -c %a "$dir" 2>/dev/null || echo "")
+    case "$mode" in
+        ''|*[!0-7]*) die "cannot read mode of $dir" ;;
+    esac
+    [ $(( 0$mode & 0022 )) -eq 0 ] || chmod 0755 "$dir"
+}
+
+ensure_safe_dir() {
+    dir=$1
+    [ -L "$dir" ] && die "refusing symlinked directory: $dir"
+    if [ ! -e "$dir" ]; then
+        mkdir -p "$dir" || die "cannot create $dir"
+        chmod 0755 "$dir"
     fi
+    check_safe_dir "$dir"
+}
+
+ensure_dirs() {
+    ensure_safe_dir "$ETCDIR/whoisthat"
+    ensure_safe_dir "$ETCDIR/whoisthat/authorized.d"
+    ensure_safe_dir "$VARLIB"
+    lock="$VARLIB/run.lock"
+    [ -L "$lock" ] && die "refusing symlinked global lock: $lock"
+    if [ -e "$lock" ]; then
+        [ -f "$lock" ] || die "global lock is not a regular file: $lock"
+        owner=$(stat -c %u "$lock" 2>/dev/null || echo "")
+        [ "$owner" = "$EXPECTED_OWNER" ] ||
+            die "global lock $lock must be owned by uid $EXPECTED_OWNER (found ${owner:-?})"
+    else
+        : > "$lock"
+    fi
+    chmod 0644 "$lock"
 }
 
 apply_caps() {
@@ -140,9 +188,13 @@ remove_user() {
 
 remove_all() {
     dir="$ETCDIR/whoisthat/authorized.d"
+    if [ -L "$dir" ]; then
+        die "refusing symlinked directory: $dir"
+    fi
     if [ -d "$dir" ]; then
+        check_safe_dir "$dir"
         for f in "$dir"/*; do
-            [ -e "$f" ] || continue
+            [ -e "$f" ] || [ -L "$f" ] || continue
             case "${f##*/}" in
                 ''|*[!0-9]*)
                     warn "leaving non-numeric entry in place: $f"
@@ -153,6 +205,9 @@ remove_all() {
             esac
         done
         rmdir "$dir" 2>/dev/null || true
+    fi
+    if [ -L "$VARLIB" ]; then
+        die "refusing symlinked directory: $VARLIB"
     fi
     rm -f "$VARLIB/run.lock"
     bins="$BINDIR/whoisthat-core"
@@ -170,9 +225,11 @@ remove_all() {
 
 list_users() {
     dir="$ETCDIR/whoisthat/authorized.d"
+    [ -L "$dir" ] && die "refusing symlinked directory: $dir"
     [ -d "$dir" ] || return 0
+    check_safe_dir "$dir"
     for f in "$dir"/*; do
-        [ -e "$f" ] || continue
+        [ -e "$f" ] || [ -L "$f" ] || continue
         name=${f##*/}
         case "$name" in
             ''|*[!0-9]*) warn "ignoring non-numeric entry: $f" ;;

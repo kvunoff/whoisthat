@@ -53,6 +53,13 @@ func writeFakeXray(t *testing.T, dir, version string) string {
 	return path
 }
 
+func setSystemXrayCandidates(t *testing.T, paths ...string) {
+	t.Helper()
+	old := systemXrayCandidates
+	systemXrayCandidates = paths
+	t.Cleanup(func() { systemXrayCandidates = old })
+}
+
 // newXrayTestServer serves the .dgst and zip assets for the current arch.
 func newXrayTestServer(t *testing.T, digest string, zipData []byte) *httptest.Server {
 	t.Helper()
@@ -363,7 +370,8 @@ func TestInit_RejectsTamperedManagedBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := writeFakeXray(t, runtimeDir, PinnedVersion)
-	tampered := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"Xray %s\"\n  exit 0\nfi\nexit 0\n# tampered\n", PinnedVersion)
+	marker := filepath.Join(t.TempDir(), "executed")
+	tampered := fmt.Sprintf("#!/bin/sh\ntouch %q\nif [ \"$1\" = \"version\" ]; then\n  echo \"Xray %s\"\n  exit 0\nfi\nexit 0\n# tampered\n", marker, PinnedVersion)
 	if err := os.WriteFile(path, []byte(tampered), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -375,6 +383,9 @@ func TestInit_RejectsTamperedManagedBinary(t *testing.T) {
 	if _, err := m.GetXrayBin(); err == nil {
 		t.Fatal("tampered managed binary must not be reported ready")
 	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("tampered managed binary was executed before digest verification")
+	}
 }
 
 func TestInit_AdoptsSystemBinary(t *testing.T) {
@@ -384,7 +395,7 @@ func TestInit_AdoptsSystemBinary(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	dir := t.TempDir()
 	writeFakeXray(t, dir, PinnedVersion)
-	t.Setenv("PATH", dir)
+	setSystemXrayCandidates(t, filepath.Join(dir, "xray"))
 
 	m := NewManager()
 	if err := m.Init(); err != nil {
@@ -407,6 +418,38 @@ func TestInit_AdoptsSystemBinary(t *testing.T) {
 	}
 }
 
+func TestInit_RejectsUnsafeSystemBinary(t *testing.T) {
+	old := trustedSystemOwner
+	trustedSystemOwner = os.Getuid()
+	t.Cleanup(func() { trustedSystemOwner = old })
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	dir := t.TempDir()
+	path := filepath.Join(dir, "xray")
+	marker := filepath.Join(dir, "executed")
+	script := fmt.Sprintf("#!/bin/sh\ntouch %q\nif [ \"$1\" = \"version\" ]; then\n  echo \"Xray %s\"\n  exit 0\nfi\nexit 0\n", marker, PinnedVersion)
+	if err := os.WriteFile(path, []byte(script), 0775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0775); err != nil {
+		t.Fatal(err)
+	}
+	setSystemXrayCandidates(t, path)
+
+	m := NewManager()
+	if err := m.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.GetXrayBin(); err == nil {
+		t.Fatal("group-writable system xray must not be reported ready")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("group-writable system xray was executed")
+	}
+	if st := m.GetStatus(); st.Status != "missing" {
+		t.Fatalf("status = %q, want missing", st.Status)
+	}
+}
+
 func TestInit_WrongManagedFallsBackToSystem(t *testing.T) {
 	old := trustedSystemOwner
 	trustedSystemOwner = os.Getuid()
@@ -423,14 +466,14 @@ func TestInit_WrongManagedFallsBackToSystem(t *testing.T) {
 
 	dir := t.TempDir()
 	writeFakeXray(t, dir, PinnedVersion)
-	t.Setenv("PATH", dir)
+	setSystemXrayCandidates(t, filepath.Join(dir, "xray"))
 
 	m := NewManager()
 	if err := m.Init(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.GetXrayBin(); err != nil {
-		t.Fatalf("GetXrayBin() = %v, want the system binary", err)
+		t.Fatalf("GetXrayBin() = %v, want the adopted system binary", err)
 	}
 }
 

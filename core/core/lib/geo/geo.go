@@ -313,18 +313,16 @@ func download(url, dest string, minSize int64) error {
 	return nil
 }
 
-// resolveXrayBin prefers the managed runtime binary over whatever happens to
-// be in PATH. Without this, installing Xray only into
-// ~/.local/share/whoisthat/runtimes made geo verification fail even though the
-// core would happily use that binary for real connections.
+// resolveXrayBin uses only the digest-verified managed runtime; never a PATH
+// or unvalidated system binary.
 func resolveXrayBin() (string, error) {
-	if dir, err := xraymgr.RuntimeDir(); err == nil {
-		p := filepath.Join(dir, "xray")
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p, nil
-		}
+	if bin, err := xraymgr.GetManager().GetXrayBin(); err == nil && bin != "" {
+		return bin, nil
 	}
-	return utils.GetXrayBin()
+	if bin, err := xraymgr.VerifiedManagedBinaryPath(); err == nil {
+		return bin, nil
+	}
+	return "", fmt.Errorf("no verified xray runtime available")
 }
 
 func verifyGeoIP(path string) bool {
@@ -363,7 +361,7 @@ func verifyGeoIP(path string) bool {
 	cmd.Stderr = &stderrBuf
 	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+filepath.Dir(path))
 
-	if err := cmd.Run(); err != nil {
+	if err := utils.RunWithoutAmbientCaps(cmd); err != nil {
 		if ctx.Err() != nil {
 			// Verification timed out — inconclusive, NOT a pass. A slow-to-fail
 			// malformed file shouldn't slip through because of a 5s budget.

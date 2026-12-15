@@ -207,14 +207,20 @@ fn process_uid(pid: u32) -> Option<u32> {
 }
 
 pub(crate) fn login_uid() -> u32 {
-    for key in ["SUDO_UID", "PKEXEC_UID"] {
-        if let Ok(value) = std::env::var(key)
-            && let Ok(uid) = value.trim().parse::<u32>()
-        {
-            return uid;
+    let real = unsafe { libc::getuid() };
+    // Only a privileged wrapper (real uid 0) may pass the invoking user's uid
+    // through the environment; a normal process must not trust SUDO_UID.
+    if real == 0 {
+        for key in ["SUDO_UID", "PKEXEC_UID"] {
+            if let Ok(value) = std::env::var(key)
+                && let Ok(uid) = value.trim().parse::<u32>()
+                && uid > 0
+            {
+                return uid;
+            }
         }
     }
-    unsafe { libc::getuid() }
+    real
 }
 
 /// True when the process was started through sudo/pkexec. Such a process must

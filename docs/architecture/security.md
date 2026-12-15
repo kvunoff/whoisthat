@@ -63,17 +63,21 @@ cap_net_admin,cap_net_raw,cap_setpcap=+ep
 ```
 
 * **No setuid**: No binary runs with effective UID 0 (`root`).
-* **Inherited Subprocesses**: The core process runs as your normal unprivileged user while granting child network utilities just enough authority to manage network interfaces. Privileged children (`sh`, `ip`, `nft`, Xray) are resolved to root-owned, non-group/other-writable files and run with a fixed `PATH`; the managed Xray binary is also checked against its recorded SHA-256.
+* **Inherited Subprocesses**: The core process runs as your normal unprivileged user while granting child network utilities just enough authority to manage network interfaces. Privileged children (`sh`, `ip`, `nft`, Xray) are resolved to root-owned, non-group/other-writable files and run with a fixed `PATH`; the managed Xray binary is checked against its recorded SHA-256 before execution, and unvalidated `PATH`/relative system binaries are never executed or given ambient caps. Non-privileged probes (`xray version`/config tests, `uname`, `logname`) run with ambient caps cleared.
 * **Functional Verification**: The daemon verifies real capability functioning by creating and destroying a transient test adapter (`wt-capcheck`) before TUN setup, guaranteeing capabilities work before initiating connections. The TUI itself only inspects the binary with `getcap`.
 * **Authorization allowlist**: file capabilities belong to the binary, not to a
   user, so any local uid that executes it would inherit them. A core that holds
   `CAP_NET_ADMIN` refuses to start unless the current uid has a root-written
   entry in `/etc/whoisthat/authorized.d/`. Create it with
   `sudo /usr/lib/whoisthat/authorize-core --add $USER`; the same helper applies
-  the capabilities. A capless build (proxy mode, development) needs no entry.
+  the capabilities. The allowlist directory, its parent and the lock directory
+  are validated as root-owned real directories not writable by group/others,
+  and the entry/lock files are checked without following symlinks. A capless
+  build (proxy mode, development) needs no entry.
 * **One core per host**: `/var/lib/whoisthat/run.lock` is held with `flock` for
   the core's lifetime, so a second user cannot reconcile away the first user's
-  TUN, kill-switch or routing state.
+  TUN, kill-switch or routing state. The lock is opened with `O_NOFOLLOW` and
+  its owner/mode are validated like the allowlist.
 
 ---
 
@@ -137,12 +141,14 @@ are.
   non-loopback endpoint before sending the token. A TCP client is registered for
   broadcasts only after the token and protocol checks succeed. TCP and UDS
   connection limits are independent (32 and 128).
-- **Least privilege.** No setuid binary, and the packages run no root daemon.
-  The core runs as your user with `cap_net_admin,cap_net_raw,cap_setpcap`;
-  ambient capabilities are raised at startup for the core and its
-  `ip`/`nft`/Xray children, and the
-  root-owned allowlist decides whether a core may start at all. The TUI never
-  runs with capabilities.
+- **Least privilege.** No setuid binary and no long-lived root daemon runs user
+  code. The core runs as your user with
+  `cap_net_admin,cap_net_raw,cap_setpcap`; ambient capabilities are granted
+  only to the privileged children that need them, and the root-owned allowlist
+  decides whether a core may start at all. On non-systemd hosts a small
+  init-managed root wrapper (`run-runner`) moves the child into the per-user
+  cgroup and drops to your user before executing `whoisthat-runner` itself. The
+  TUI never runs with capabilities.
 - **Leak prevention.** TUN DNS hijack, `SO_MARK`/policy routing, the independent
   kill-switch and the IPv6 unreachable route are designed to keep traffic from
   escaping outside the intended path.

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
 	"whoisthat-core/lib"
@@ -89,14 +88,17 @@ func buildPreflightConfig(
 	return cfg, nil
 }
 
-// xrayTestBinary resolves the xray binary used for validation. Returns "" when
-// no binary is available yet (e.g. the managed runtime is still downloading).
+// xrayTestBinary resolves the verified managed xray binary used for
+// validation. Returns "" when no binary is available yet (e.g. the managed
+// runtime is still downloading); PATH/relative system binaries are never used.
 func xrayTestBinary() string {
 	if bin, err := xraymgr.GetManager().GetXrayBin(); err == nil && bin != "" {
 		return bin
 	}
-	bin, _ := utils.GetXrayBin()
-	return bin
+	if bin, err := xraymgr.VerifiedManagedBinaryPath(); err == nil {
+		return bin
+	}
+	return ""
 }
 
 // validateXrayConfig runs `xray run -test` against cfg and returns a compact,
@@ -114,10 +116,7 @@ func validateXrayConfig(cfg []byte, assetDir string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, bin, "run", "-test")
-	if caps := utils.XrayAmbientCaps(); len(caps) > 0 {
-		cmd.SysProcAttr = &syscall.SysProcAttr{AmbientCaps: caps}
-	}
-
+	// Config validation never opens TUN; run without ambient network caps.
 	ad := strings.TrimSpace(assetDir)
 	if ad == "" {
 		ad = geo.AssetDir()
@@ -127,7 +126,7 @@ func validateXrayConfig(cfg []byte, assetDir string) error {
 	}
 	cmd.Stdin = bytes.NewReader(cfg)
 
-	out, err := cmd.CombinedOutput()
+	out, err := utils.CombinedOutputWithoutAmbientCaps(cmd)
 	if err == nil {
 		return nil
 	}

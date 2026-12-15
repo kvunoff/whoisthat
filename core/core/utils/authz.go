@@ -44,9 +44,39 @@ func capNetAdmin() bool {
 // not present in the root-owned allowlist. Processes without the capability
 // cannot touch global network state, so proxy mode and dev builds need no
 // authorization.
+func checkTrustedDir(path string, ownerUID int) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink", path)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", path)
+	}
+	sys, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot stat %s", path)
+	}
+	if int(sys.Uid) != ownerUID {
+		return fmt.Errorf("%s is owned by uid %d, expected %d", path, sys.Uid, ownerUID)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s must not be writable by group or others", path)
+	}
+	return nil
+}
+
 func CheckAuthorization() error {
 	if !HasNetAdmin() {
 		return nil
+	}
+	if err := checkTrustedDir(coreAuthDir, authFileUid); err != nil {
+		return fmt.Errorf("unsafe core authorization directory %s: %w; refusing to start", coreAuthDir, err)
+	}
+	if err := checkTrustedDir(filepath.Dir(coreAuthDir), authFileUid); err != nil {
+		return fmt.Errorf("unsafe core authorization parent directory %s: %w; refusing to start", filepath.Dir(coreAuthDir), err)
 	}
 	uid := os.Getuid()
 	path := filepath.Join(coreAuthDir, strconv.Itoa(uid))
@@ -89,19 +119,21 @@ func checkAuthFile(path string, st os.FileInfo) error {
 // anyway. With capabilities present a missing lock means the install is broken,
 // so it fails closed.
 func AcquireGlobalLock() (*os.File, error) {
-	_, statErr := os.Stat(coreRunLock)
-	if statErr != nil {
-		if errors.Is(statErr, os.ErrNotExist) {
+	lockDir := filepath.Dir(coreRunLock)
+	if err := checkTrustedDir(lockDir, runLockUid); err != nil {
+		if !HasNetAdmin() {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("unsafe global lock directory %s: %w; run: %s", lockDir, err, authorizeHint)
+	}
+	f, err := os.OpenFile(coreRunLock, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
 			if !HasNetAdmin() {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("global lock %s is missing; run: %s", coreRunLock, authorizeHint)
 		}
-		return nil, fmt.Errorf("cannot check global lock %s: %w", coreRunLock, statErr)
-	}
-
-	f, err := os.OpenFile(coreRunLock, os.O_RDONLY, 0)
-	if err != nil {
 		return nil, fmt.Errorf("cannot open global lock %s: %w", coreRunLock, err)
 	}
 	st, err := f.Stat()

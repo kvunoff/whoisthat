@@ -14,6 +14,11 @@
 set -eu
 umask 022
 
+if [ "${WHOISTHAT_TEST_MODE:-}" != 1 ]; then
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+fi
+
 CGROUP_ROOT=/sys/fs/cgroup
 RUN_ROOT=/run/whoisthat
 TEST_MODE=0

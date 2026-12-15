@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"whoisthat-core/utils"
 )
 
 // PinnedVersion specifies the exact version of Xray-core pinned to this client release.
@@ -41,7 +43,7 @@ func CheckBinaryVersion(binPath string, expectedVersion string) (bool, string, e
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, binPath, "version")
-	out, err := cmd.CombinedOutput()
+	out, err := utils.CombinedOutputWithoutAmbientCaps(cmd)
 	if err != nil {
 		return false, "", fmt.Errorf("failed to run %s version: %w (output: %s)", binPath, err, string(out))
 	}

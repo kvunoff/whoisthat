@@ -117,7 +117,9 @@ and other root-owned staging copies; it is refused through `pkexec`.
 
 Only one core runs per host. The holder of `/var/lib/whoisthat/run.lock` owns
 the TUN, kill-switch and DNS state; several uids may be authorized, but they
-take turns. A core that is not authorized, or cannot acquire the lock, exits
+take turns. The allowlist and lock paths must be root-owned real files/directories
+without group/other write permission and without symlinks. A core that is not
+authorized, cannot acquire the lock, or sees unsafe allowlist/lock paths exits
 with status 78. Capless builds used for proxy mode and development need neither
 the allowlist entry nor the lock.
 

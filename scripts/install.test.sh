@@ -47,6 +47,27 @@ assert_eq "$(xray_version 'Xray 26.9.90 (Xray)')" "26.9.90" "no substring match"
 assert_eq "$(xray_version 'Xray 126.9.9 (Xray)')" "126.9.9" "no prefix match"
 assert_empty "$(xray_version '')" "empty output"
 
+echo "== xray candidate validation"
+xc_dir=$(mktemp -d)
+printf '#!/bin/sh\nexit 0\n' > "$xc_dir/xray"
+chmod 0755 "$xc_dir/xray"
+assert_eq "$(validate_xray_candidate "$xc_dir/xray" "$(id -u)")" "$xc_dir/xray" "valid root-owned-style candidate"
+chmod 0775 "$xc_dir/xray"
+if validate_xray_candidate "$xc_dir/xray" "$(id -u)" >/dev/null 2>&1; then
+    bad "group-writable xray candidate accepted"
+else
+    pass "group-writable xray candidate rejected"
+fi
+chmod 0755 "$xc_dir/xray"
+ln -s "$xc_dir/xray" "$xc_dir/link"
+assert_eq "$(validate_xray_candidate "$xc_dir/link" "$(id -u)")" "$xc_dir/xray" "symlink resolved to validated target"
+if validate_xray_candidate "$xc_dir/xray" "$(( $(id -u) + 1 ))" >/dev/null 2>&1; then
+    bad "wrong-owner xray candidate accepted"
+else
+    pass "wrong-owner xray candidate rejected"
+fi
+rm -rf "$xc_dir"
+
 echo "== release tag selection"
 refs='aaaa refs/tags/v0.15.0
 bbbb refs/tags/v0.15.1

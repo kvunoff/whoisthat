@@ -5,18 +5,22 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"whoisthat-core/lib/logger"
 	"whoisthat-core/lib/netmark"
 	"whoisthat-core/structs"
 	"whoisthat-core/utils"
 )
+
+// systemXrayCandidates are the standard root-owned system locations. PATH and
+// relative/current-directory paths are deliberately not searched here.
+var systemXrayCandidates = []string{"/usr/local/bin/xray", "/usr/bin/xray"}
 
 type Manager struct {
 	mu            sync.RWMutex
@@ -180,6 +184,28 @@ func cleanupOldRuntimes() {
 	cleanupOldRuntimesIn(filepath.Dir(runtimeDir), PinnedVersion)
 }
 
+// VerifiedManagedBinaryPath returns the managed binary path only when it is a
+// regular non-symlink file whose digest matches xray.sha256. It never executes
+// the binary.
+func VerifiedManagedBinaryPath() (string, error) {
+	runtimeDir, err := RuntimeDir()
+	if err != nil {
+		return "", err
+	}
+	managedBin := filepath.Join(runtimeDir, "xray")
+	info, err := os.Lstat(managedBin)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("managed xray %s is not a regular file", managedBin)
+	}
+	if err := verifyDigest(runtimeDir, managedBin); err != nil {
+		return "", err
+	}
+	return managedBin, nil
+}
+
 // Init inspects existing managed runtimes and system binaries to resolve the pinned Xray binary.
 func (m *Manager) Init() error {
 	m.mu.Lock()
@@ -190,58 +216,57 @@ func (m *Manager) Init() error {
 	runtimeDir, err := RuntimeDir()
 	if err == nil {
 		managedBin := filepath.Join(runtimeDir, "xray")
-		if info, err := os.Stat(managedBin); err == nil && !info.IsDir() {
-			if matches, ver, err := CheckBinaryVersion(managedBin, PinnedVersion); err == nil && matches {
-				if err := verifyDigest(runtimeDir, managedBin); err != nil {
-					logger.Warnf("xraymgr: managed binary %s failed the integrity check: %v", managedBin, err)
-				} else {
-					m.binPath = managedBin
-					m.status.Status = "ready"
-					m.status.Version = ver
-					m.status.Progress = 100
-					logger.Infof("xraymgr: managed Xray %s verified ready at %s", ver, managedBin)
-					cleanupOldRuntimes()
-					return nil
-				}
-			} else {
-				logger.Warnf("xraymgr: existing managed binary %s did not pass check: matches=%v, ver=%s, err=%v", managedBin, matches, ver, err)
-			}
-		}
-	}
-
-	// Fallback check: look for system binary matching the exact pinned version
-	sysCandidates := []string{
-		"/usr/local/bin/xray",
-		"/usr/bin/xray",
-	}
-	if p, err := exec.LookPath("xray"); err == nil {
-		if abs, err := filepath.Abs(p); err == nil {
-			sysCandidates = append([]string{abs}, sysCandidates...)
-		}
-	}
-
-	for _, sysPath := range utils.RemoveDuplicates(sysCandidates) {
-		if info, err := os.Stat(sysPath); err == nil && !info.IsDir() {
-			if matches, ver, err := CheckBinaryVersion(sysPath, PinnedVersion); err == nil && matches {
-				logger.Infof("xraymgr: system xray at %s matches pinned version %s, adopting into managed runtime", sysPath, PinnedVersion)
-				if err := m.adoptSystemBinary(sysPath, runtimeDir); err == nil {
-					m.binPath = filepath.Join(runtimeDir, "xray")
-					m.status.Status = "ready"
-					m.status.Version = ver
-					m.status.Progress = 100
-					cleanupOldRuntimes()
-					return nil
-				}
-				// If copying failed, we can still use the system binary directly
-				m.binPath = sysPath
+		// Verify the digest before executing anything, even the managed copy.
+		if bin, digestErr := VerifiedManagedBinaryPath(); digestErr == nil {
+			if matches, ver, err := CheckBinaryVersion(bin, PinnedVersion); err == nil && matches {
+				m.binPath = bin
 				m.status.Status = "ready"
 				m.status.Version = ver
 				m.status.Progress = 100
+				logger.Infof("xraymgr: managed Xray %s verified ready at %s", ver, bin)
+				cleanupOldRuntimes()
 				return nil
 			} else {
-				logger.Warnf("xraymgr: system binary at %s has version %s (pinned is %s, incompatible)", sysPath, ver, PinnedVersion)
+				logger.Warnf("xraymgr: existing managed binary %s did not pass version check: matches=%v, ver=%s, err=%v", managedBin, matches, ver, err)
 			}
+		} else if _, statErr := os.Lstat(managedBin); statErr == nil {
+			logger.Warnf("xraymgr: managed binary %s failed the integrity check: %v", managedBin, digestErr)
 		}
+	}
+
+	// Fallback: adopt a validated system binary, copy it into the managed
+	// runtime, then verify the copy's version. An unvalidated candidate is
+	// never executed, and a failed copy/digest check never falls back to
+	// executing the system path directly.
+	for _, sysPath := range utils.RemoveDuplicates(systemXrayCandidates) {
+		srcFile, resolved, err := openValidatedSystemBinary(sysPath)
+		if err != nil {
+			if _, statErr := os.Lstat(sysPath); statErr == nil {
+				logger.Warnf("xraymgr: ignoring invalid system xray at %s: %v", sysPath, err)
+			}
+			continue
+		}
+		logger.Infof("xraymgr: validating system xray from %s", resolved)
+		adoptErr := m.adoptSystemBinaryFile(srcFile, runtimeDir)
+		srcFile.Close()
+		if adoptErr != nil {
+			logger.Warnf("xraymgr: cannot adopt system xray at %s: %v", resolved, adoptErr)
+			continue
+		}
+		managedBin := filepath.Join(runtimeDir, "xray")
+		matches, ver, err := CheckBinaryVersion(managedBin, PinnedVersion)
+		if err == nil && matches {
+			m.binPath = managedBin
+			m.status.Status = "ready"
+			m.status.Version = ver
+			m.status.Progress = 100
+			logger.Infof("xraymgr: adopted system Xray %s into %s", ver, managedBin)
+			cleanupOldRuntimes()
+			return nil
+		}
+		logger.Warnf("xraymgr: adopted system xray did not match pinned %s: matches=%v, ver=%s, err=%v", PinnedVersion, matches, ver, err)
+		_ = os.Remove(managedBin)
+		_ = os.Remove(filepath.Join(runtimeDir, digestName))
 	}
 
 	m.status.Status = "missing"
@@ -249,9 +274,10 @@ func (m *Manager) Init() error {
 	return nil
 }
 
-// adoptSystemBinary copies a matching system binary into the managed runtime directory.
-func (m *Manager) adoptSystemBinary(srcPath, destDir string) error {
-	if err := validateSystemBinary(srcPath); err != nil {
+// adoptSystemBinaryFile copies an already validated open descriptor into the
+// managed runtime directory and records its digest.
+func (m *Manager) adoptSystemBinaryFile(srcFile *os.File, destDir string) error {
+	if _, err := srcFile.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(destDir, 0755); err != nil {
@@ -259,19 +285,15 @@ func (m *Manager) adoptSystemBinary(srcPath, destDir string) error {
 	}
 	destPath := filepath.Join(destDir, "xray")
 
-	srcFile, err := os.Open(srcPath)
+	destFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
-	defer srcFile.Close()
-
-	destFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-	if err != nil {
-		return err
-	}
-	defer destFile.Close()
-
 	if _, err := io.Copy(destFile, srcFile); err != nil {
+		destFile.Close()
+		return err
+	}
+	if err := destFile.Close(); err != nil {
 		return err
 	}
 	if err := os.Chmod(destPath, 0755); err != nil {

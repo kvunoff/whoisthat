@@ -172,10 +172,6 @@ func SocketIsLive(path string) bool {
 	return true
 }
 
-func GetXrayBin() (string, error) {
-	return GetBinPath("xray")
-}
-
 func GetHomeDir() (string, error) {
 	uid := os.Getuid()
 	if uid == 0 {
