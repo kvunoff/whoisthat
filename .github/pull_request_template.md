@@ -4,9 +4,17 @@
 
 Closes #
 
+## Release label
+
+<!-- CI requires one of: bug, enhancement, documentation, dependencies, internal, ignore-for-release.
+     The PR labels workflow adds a derived label automatically when none is present. -->
+
+- [ ] Release label present (`bug` / `enhancement` / `documentation` / `dependencies` / `internal` / `ignore-for-release`)
+
 ## Documentation
 
-<!-- Required for any user-visible change. See docs/developers/documentation.md. -->
+<!-- Required for any user-visible change. See docs/developers/documentation.md.
+     If no docs are needed, add the `no-docs` label and explain in Evidence. -->
 
 - [ ] User-visible behavior changed; canonical page updated: `...`
 - [ ] New or changed CLI command / config key / IPC command / doctor category
