@@ -19,12 +19,34 @@ done
 
 # Root-owned state for the authorization allowlist and the host-wide lock.
 # The per-user entry itself needs a real user: add it with authorize-core.
-mkdir -p /etc/whoisthat/authorized.d /var/lib/whoisthat
-chmod 0755 /etc/whoisthat /etc/whoisthat/authorized.d /var/lib/whoisthat
-if [ ! -e /var/lib/whoisthat/run.lock ]; then
-    : > /var/lib/whoisthat/run.lock
+ensure_safe_dir() {
+    dir=$1
+    if [ -L "$dir" ]; then
+        echo "warning: refusing symlinked directory $dir" >&2
+        return 1
+    fi
+    if [ ! -e "$dir" ]; then
+        mkdir -p "$dir" || return 1
+    fi
+    [ -d "$dir" ] || return 1
+    [ "$(stat -c %u "$dir" 2>/dev/null || echo '')" = 0 ] || return 1
+    chmod 0755 "$dir" || return 1
+}
+if ensure_safe_dir /etc/whoisthat &&
+   ensure_safe_dir /etc/whoisthat/authorized.d &&
+   ensure_safe_dir /var/lib/whoisthat; then
+    lock=/var/lib/whoisthat/run.lock
+    if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -f "$lock" ]; }; then
+        echo "warning: refusing unsafe global lock $lock" >&2
+    else
+        if [ ! -e "$lock" ]; then
+            : > "$lock"
+        fi
+        chmod 0644 "$lock" 2>/dev/null || true
+    fi
+else
+    echo "warning: could not prepare safe /etc/whoisthat or /var/lib/whoisthat" >&2
 fi
-chmod 0644 /var/lib/whoisthat/run.lock
 
 # Like the AUR packages: authorize the invoking sudo user when we know who
 # it is, otherwise print the exact command. Failure is a warning, not an

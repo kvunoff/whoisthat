@@ -273,19 +273,9 @@ fn desktop_exec_quote(path: &str) -> String {
     )
 }
 
-fn write_desktop_entry() -> Result<(), String> {
-    let core = crate::core_spawn::find_core_binary();
-    let core = std::fs::canonicalize(&core)
-        .map_err(|e| format!("core binary '{core}' is not usable: {e}"))?;
-    if !core.is_file() {
-        return Err(format!("core binary is not a file: {}", core.display()));
-    }
-    let uid = crate::config::uid();
-    let exec = format!(
-        "/usr/bin/env XDG_RUNTIME_DIR=/run/whoisthat/{uid} {}",
-        desktop_exec_quote(&core.to_string_lossy())
-    );
-    let entry = format!(
+fn desktop_entry(core: &str) -> String {
+    let exec = desktop_exec_quote(core);
+    format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=WhoisThat Core\n\
@@ -293,7 +283,19 @@ fn write_desktop_entry() -> Result<(), String> {
          Terminal=false\n\
          NoDisplay=true\n\
          X-GNOME-Autostart-enabled=true\n"
-    );
+    )
+}
+
+fn write_desktop_entry() -> Result<(), String> {
+    let core = crate::core_spawn::find_core_binary();
+    let core = std::fs::canonicalize(&core)
+        .map_err(|e| format!("core binary '{core}' is not usable: {e}"))?;
+    if !core.is_file() {
+        return Err(format!("core binary is not a file: {}", core.display()));
+    }
+    // Do not override XDG_RUNTIME_DIR: the core and TUI derive the same
+    // runtime base from the desktop session (or canonical init path).
+    let entry = desktop_entry(&core.to_string_lossy());
     let path = desktop_path();
     let dir = path.parent().expect("desktop path has a parent");
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -348,6 +350,14 @@ mod tests {
             "\"/opt/a%%b/whoisthat\""
         );
         assert_eq!(desktop_exec_quote("/opt/a\"b\\c"), "\"/opt/a\\\"b\\\\c\"");
+    }
+
+    #[test]
+    fn desktop_entry_does_not_override_runtime_dir() {
+        let entry = desktop_entry("/usr/bin/whoisthat-core");
+        assert!(entry.contains("Exec=\"/usr/bin/whoisthat-core\""));
+        assert!(!entry.contains("XDG_RUNTIME_DIR"));
+        assert!(!entry.contains("/run/whoisthat"));
     }
 
     #[test]

@@ -95,6 +95,9 @@ done
 for helper in authorize-core cgroup-setup install-init init-hook run-core run-runner; do
     install -m755 "$src/lib/whoisthat/$helper" "$lib/$helper"
 done
+if [ -f "$src/lib/whoisthat/uninstall-cleanup" ]; then
+    install -m755 "$src/lib/whoisthat/uninstall-cleanup" "$lib/uninstall-cleanup"
+fi
 cp -R "$src/lib/whoisthat/init" "$lib/"
 printf '%s %s %s %s\n' "$uid" "$tun" "$service" "$split" > "$receipt"
 

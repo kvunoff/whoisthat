@@ -1,0 +1,242 @@
+#!/bin/sh
+# Shared host teardown called before package/installer files are removed.
+# Stops running cores and clears every known WhoIsThat network artifact:
+# nftables/iptables tables and chains, policy routing tables 100/200, direct
+# routes proto 198, rp_filter state, resolvectl per-link state and the TUN link.
+set -u
+
+if [ "${WHOISTHAT_TEST_MODE:-}" != 1 ]; then
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+    if [ "$(id -u)" != 0 ]; then
+        echo "whoisthat: uninstall-cleanup must be run as root" >&2
+        exit 1
+    fi
+fi
+
+stop_cores() {
+    command -v pkill >/dev/null 2>&1 || return 0
+    pkill -TERM -x whoisthat-core >/dev/null 2>&1 || true
+    if command -v pgrep >/dev/null 2>&1; then
+        i=0
+        while pgrep -x whoisthat-core >/dev/null 2>&1 && [ "$i" -lt 25 ]; do
+            sleep 0.2
+            i=$((i + 1))
+        done
+        if pgrep -x whoisthat-core >/dev/null 2>&1; then
+            pkill -KILL -x whoisthat-core >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+clean_nft() {
+    command -v nft >/dev/null 2>&1 || return 0
+    for table in "ip whoisthat" "ip6 whoisthat" "inet whoisthat_ks" \
+        "ip whoisthat_mangle" "ip6 whoisthat_mangle" "inet whoisthat_mangle" \
+        "inet whoisthat_split"; do
+        # shellcheck disable=SC2086  # table family + name must split
+        nft delete table $table >/dev/null 2>&1 || true
+    done
+    # Custom TUN/DNS tables may carry names from older revisions.
+    nft delete table ip whoisthat_dns >/dev/null 2>&1 || true
+    nft delete table ip6 whoisthat_dns >/dev/null 2>&1 || true
+}
+
+clean_mangle_chain() {
+    _ipt=$1
+    _chain=$2
+    "$_ipt" -t mangle -S "$_chain" 2>/dev/null | awk -v chain="$_chain" '
+        NR > 256 { exit }
+        index($0, "-A " chain " ") == 1 {
+            n++
+            if ($0 ~ /wt-connmark-new|wt-bypass-down|wt-bypass-up/ ||
+                $0 ~ /(^| )-j WT_BYPASS_DOWN( |$)/ ||
+                ($0 ~ /--ctstate NEW/ && $0 ~ /-j CONNMARK --set-mark (0x1|1)([^0-9a-fA-F]|$)/) ||
+                ($0 ~ /--ctdir REPLY/ && $0 ~ /-m connmark --mark / && $0 ~ /-j MARK --set-mark (0x1|1)([^0-9a-fA-F]|$)/)) {
+                hits[++h] = n
+            }
+        }
+        END {
+            for (i = h; i >= 1; i--) print hits[i]
+        }
+    ' | {
+        _i=0
+        while IFS= read -r _num; do
+            _i=$((_i + 1))
+            [ "$_i" -le 256 ] || break
+            case "$_num" in
+                ''|*[!0-9]*) continue ;;
+            esac
+            "$_ipt" -t mangle -D "$_chain" "$_num" >/dev/null 2>&1 || true
+        done
+    }
+}
+
+clean_iptables() {
+    for IPT in iptables ip6tables; do
+        command -v "$IPT" >/dev/null 2>&1 || continue
+        i=0
+        while [ "$i" -lt 32 ] && "$IPT" -C OUTPUT -j WHOISTHAT_KS >/dev/null 2>&1; do
+            "$IPT" -D OUTPUT -j WHOISTHAT_KS >/dev/null 2>&1 || break
+            i=$((i + 1))
+        done
+        "$IPT" -F WHOISTHAT_KS >/dev/null 2>&1 || true
+        "$IPT" -X WHOISTHAT_KS >/dev/null 2>&1 || true
+
+        "$IPT" -t nat -D OUTPUT -j WHOISTHAT_DNS_OUT >/dev/null 2>&1 || true
+        "$IPT" -t nat -D PREROUTING -j WHOISTHAT_DNS_PRE >/dev/null 2>&1 || true
+        "$IPT" -t nat -D POSTROUTING -j WHOISTHAT_DNS_POST >/dev/null 2>&1 || true
+        for chain in WHOISTHAT_DNS_OUT WHOISTHAT_DNS_PRE WHOISTHAT_DNS_POST; do
+            "$IPT" -t nat -F "$chain" >/dev/null 2>&1 || true
+            "$IPT" -t nat -X "$chain" >/dev/null 2>&1 || true
+        done
+
+        for chain in PREROUTING OUTPUT; do
+            clean_mangle_chain "$IPT" "$chain"
+        done
+        "$IPT" -t mangle -F WT_BYPASS_DOWN >/dev/null 2>&1 || true
+        "$IPT" -t mangle -X WT_BYPASS_DOWN >/dev/null 2>&1 || true
+    done
+}
+
+clean_routing() {
+    command -v ip >/dev/null 2>&1 || return 0
+    for TABLE in 100 200; do
+        i=0
+        while [ "$i" -lt 32 ] && ip rule del table "$TABLE" >/dev/null 2>&1; do
+            i=$((i + 1))
+        done
+        i=0
+        while [ "$i" -lt 32 ] && ip -6 rule del table "$TABLE" >/dev/null 2>&1; do
+            i=$((i + 1))
+        done
+        ip route flush table "$TABLE" >/dev/null 2>&1 || true
+        ip -6 route flush table "$TABLE" >/dev/null 2>&1 || true
+    done
+    ip -4 route flush proto 198 >/dev/null 2>&1 || true
+    ip -6 route flush proto 198 >/dev/null 2>&1 || true
+}
+
+owned_dir() {
+    _od_dir=$1
+    _od_uid=$2
+    _od_strict=$3
+    [ -L "$_od_dir" ] && return 1
+    [ -d "$_od_dir" ] || return 1
+    _od_meta=$(stat -c '%u %a' -- "$_od_dir" 2>/dev/null) || return 1
+    _od_owner=${_od_meta%% *}
+    _od_mode=${_od_meta#* }
+    [ "$_od_owner" = "$_od_uid" ] || return 1
+    case "$_od_mode" in
+        ''|*[!0-7]*) return 1 ;;
+    esac
+    if [ "$_od_strict" = 1 ]; then
+        [ $((0$_od_mode)) -eq $((0700)) ] || return 1
+    else
+        [ $((0$_od_mode & 022)) -eq 0 ] || return 1
+    fi
+    return 0
+}
+
+restore_state_file() {
+    _rs_state=$1
+    _rs_uid=$2
+    [ -L "$_rs_state" ] && return 0
+    [ -f "$_rs_state" ] || return 0
+    _rs_meta=$(stat -c '%u %a' -- "$_rs_state" 2>/dev/null) || return 0
+    _rs_owner=${_rs_meta%% *}
+    _rs_mode=${_rs_meta#* }
+    [ "$_rs_owner" = "$_rs_uid" ] || return 0
+    case "$_rs_mode" in
+        ''|*[!0-7]*) return 0 ;;
+    esac
+    [ $((0$_rs_mode & 022)) -eq 0 ] || return 0
+    while IFS='=' read -r _rs_iface _rs_value; do
+        case "$_rs_iface" in
+            ''|.|..|*[!A-Za-z0-9_.-]*) continue ;;
+        esac
+        [ "${#_rs_iface}" -le 15 ] || continue
+        case "$_rs_value" in
+            0|1|2) ;;
+            *) continue ;;
+        esac
+        [ "$(cat -- "$proc_sys/net/ipv4/conf/$_rs_iface/rp_filter" 2>/dev/null)" = 2 ] || continue
+        command -v sysctl >/dev/null 2>&1 && \
+            sysctl -w "net.ipv4.conf.${_rs_iface}.rp_filter=${_rs_value}" >/dev/null 2>&1 || true
+    done < "$_rs_state"
+    rm -f "$_rs_state" >/dev/null 2>&1 || true
+}
+
+# Scan <root>/*/whoisthat/rp_filter.state without following symlinked dirs.
+restore_state_per_user_root() {
+    _rp_root=$1
+    _rp_strict=$2
+    [ -n "$_rp_root" ] || return 0
+    [ -L "$_rp_root" ] && return 0
+    [ -d "$_rp_root" ] || return 0
+    for _rp_user_dir in "$_rp_root"/*; do
+        _rp_uid=${_rp_user_dir##*/}
+        case "$_rp_uid" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        owned_dir "$_rp_user_dir" "$_rp_uid" "$_rp_strict" || continue
+        _rp_whoisthat_dir=$_rp_user_dir/whoisthat
+        owned_dir "$_rp_whoisthat_dir" "$_rp_uid" 1 || continue
+        restore_state_file "$_rp_whoisthat_dir/rp_filter.state" "$_rp_uid"
+    done
+}
+
+# Scan <root>/whoisthat-*/whoisthat/rp_filter.state without following symlinks.
+restore_state_tmp_root() {
+    _rt_root=$1
+    [ -n "$_rt_root" ] || return 0
+    [ -L "$_rt_root" ] && return 0
+    [ -d "$_rt_root" ] || return 0
+    for _rt_tmp_dir in "$_rt_root"/whoisthat-*; do
+        _rt_base=${_rt_tmp_dir##*/}
+        _rt_uid=${_rt_base#whoisthat-}
+        case "$_rt_uid" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        owned_dir "$_rt_tmp_dir" "$_rt_uid" 1 || continue
+        _rt_whoisthat_dir=$_rt_tmp_dir/whoisthat
+        owned_dir "$_rt_whoisthat_dir" "$_rt_uid" 1 || continue
+        restore_state_file "$_rt_whoisthat_dir/rp_filter.state" "$_rt_uid"
+    done
+}
+
+restore_rpfilter() {
+    _run_root=/run/whoisthat
+    _user_root=/run/user
+    _tmp_root=/tmp
+    proc_sys=/proc/sys
+    if [ "${WHOISTHAT_TEST_MODE:-}" = 1 ]; then
+        _run_root=${WHOISTHAT_RUN_ROOT:-}
+        _user_root=${WHOISTHAT_USER_RUN_ROOT:-}
+        _tmp_root=${WHOISTHAT_TMP_RUN_ROOT:-}
+        if [ -n "${WHOISTHAT_PROC_SYS_ROOT:-}" ]; then
+            proc_sys=$WHOISTHAT_PROC_SYS_ROOT
+        fi
+    fi
+    restore_state_per_user_root "$_run_root" 1
+    restore_state_per_user_root "$_user_root" 0
+    restore_state_tmp_root "$_tmp_root"
+}
+
+clean_tun() {
+    if command -v resolvectl >/dev/null 2>&1; then
+        resolvectl revert whoisthattun >/dev/null 2>&1 || true
+    fi
+    command -v ip >/dev/null 2>&1 || return 0
+    ip link set whoisthattun down >/dev/null 2>&1 || true
+    ip tuntap del mode tun dev whoisthattun >/dev/null 2>&1 || true
+    ip link del dev whoisthattun >/dev/null 2>&1 || true
+}
+
+stop_cores
+clean_nft
+clean_iptables
+clean_routing
+restore_rpfilter
+clean_tun
+exit 0

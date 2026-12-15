@@ -337,8 +337,393 @@ grep -q '^Architecture: amd64 arm64' debian/control &&
 grep -q 'dist/$(DEB_HOST_ARCH)/whoisthat' debian/rules &&
     ok "rules select arch" || bad "rules do not select arch"
 [ -x debian/postinst ] && ok "postinst executable" || bad "postinst missing"
+[ -x debian/prerm ] && ok "prerm executable" || bad "prerm missing"
 grep -q 'postinstall: debian/postinst' pkg/nfpm.yaml &&
     ok "nfpm postinst path" || bad "nfpm postinst path"
+grep -q 'preremove: debian/prerm' pkg/nfpm.yaml &&
+    ok "nfpm preremove path" || bad "nfpm preremove path"
+grep -q 'uninstall-cleanup' debian/prerm &&
+    ok "prerm calls teardown helper" || bad "prerm misses teardown helper"
+grep -q 'uninstall-cleanup' pkg/nfpm.yaml &&
+    ok "nfpm ships teardown helper" || bad "nfpm misses teardown helper"
+grep -q 'lib/whoisthat/init/systemd/whoisthat-core.service' pkg/nfpm.yaml &&
+    ok "nfpm ships systemd template" || bad "nfpm misses systemd template"
+grep -q 'mode: 0o755' pkg/nfpm.yaml &&
+    ok "nfpm pins helper modes" || bad "nfpm misses helper modes"
+
+echo "debian prerm args"
+PRERM_LIB="$TMP/prerm-lib"
+PRERM_LOG="$TMP/prerm.log"
+mkdir -p "$PRERM_LIB"
+for helper in uninstall-cleanup install-init authorize-core; do
+    cat > "$PRERM_LIB/$helper" <<EOF
+#!/bin/sh
+printf '%s %s\n' "$helper" "\$*" >> "$PRERM_LOG"
+EOF
+    chmod +x "$PRERM_LIB/$helper"
+done
+run_prerm() {
+    : > "$PRERM_LOG"
+    WHOISTHAT_TEST_MODE=1 WHOISTHAT_LIBDIR="$PRERM_LIB" sh debian/prerm "$@"
+}
+for arg in 0 remove purge; do
+    if run_prerm "$arg" >/dev/null 2>&1 &&
+        grep -q '^uninstall-cleanup ' "$PRERM_LOG" &&
+        grep -q '^install-init remove$' "$PRERM_LOG" &&
+        grep -q '^authorize-core --remove-all$' "$PRERM_LOG"; then
+        ok "prerm $arg tears down"
+    else
+        bad "prerm $arg did not tear down"
+    fi
+done
+for arg in 1 upgrade deconfigure failed-upgrade; do
+    if run_prerm "$arg" >/dev/null 2>&1 && [ ! -s "$PRERM_LOG" ]; then
+        ok "prerm $arg no-ops"
+    else
+        bad "prerm $arg ran teardown"
+    fi
+done
+
+echo "debian postrm cleanup and symlink guards"
+POSTRM_ROOT="$TMP/postrm-root"
+POSTRM_BIN="$TMP/postrm-bin"
+POSTRM_IPTS="$TMP/postrm-ipts"
+POSTRM_LOG="$TMP/postrm.log"
+POSTRM_SCRIPT="$TMP/postrm-sandbox"
+mkdir -p "$POSTRM_ROOT" "$POSTRM_BIN" "$POSTRM_IPTS"
+sed \
+    -e "s|^PATH=.*|PATH=$POSTRM_BIN:/usr/sbin:/usr/bin:/sbin:/bin|" \
+    -e "s|/etc/whoisthat|$POSTRM_ROOT/etc/whoisthat|g" \
+    -e "s|/var/lib/whoisthat|$POSTRM_ROOT/var/lib/whoisthat|g" \
+    -e "s|/usr/lib/whoisthat|$POSTRM_ROOT/usr/lib/whoisthat|g" \
+    -e "s|/run/whoisthat|$POSTRM_ROOT/run/whoisthat|g" \
+    -e "s|/run/user|$POSTRM_ROOT/run/user|g" \
+    -e "s|/tmp/whoisthat-|$POSTRM_ROOT/tmp/whoisthat-|g" \
+    -e "s|/proc/sys/net/ipv4/conf|$POSTRM_ROOT/proc/sys/net/ipv4/conf|g" \
+    debian/postrm > "$POSTRM_SCRIPT"
+cat > "$POSTRM_IPTS/PREROUTING" <<'EOF'
+-P PREROUTING ACCEPT
+-A PREROUTING -i eth0 -m conntrack --ctstate NEW -m comment --comment wt-connmark-new -j CONNMARK --set-xmark 0x1/0xffffffff
+-A PREROUTING -i eth0 -m conntrack --ctdir ORIGINAL -m connmark --mark 0x1 -m comment --comment wt-bypass-down -j WT_BYPASS_DOWN
+-A PREROUTING -m conntrack --ctdir REPLY -m connmark --mark 0x1/0x1 -m comment --comment wt-bypass-up -j MARK --set-xmark 0x1/0xffffffff
+-A PREROUTING -i eth0 -m conntrack --ctstate NEW -j CONNMARK --set-xmark 0x1/0xffffffff
+-A PREROUTING -i eth0 -m conntrack --ctstate NEW -j CONNMARK --set-mark 1
+-A PREROUTING -m conntrack --ctdir REPLY -m connmark --mark 0x1 -j MARK --set-xmark 0x1/0xffffffff
+-A PREROUTING -m conntrack --ctdir REPLY -m connmark --mark 1 -j MARK --set-mark 1
+-A PREROUTING -i eth0 -j WT_BYPASS_DOWN
+-A PREROUTING -i eth0 -j ACCEPT
+-A PREROUTING -i eth0 -m conntrack --ctstate NEW -m comment --comment other -j CONNMARK --set-xmark 0x2/0xffffffff
+-A PREROUTING -m conntrack --ctdir REPLY -m connmark --mark 0x2 -j MARK --set-xmark 0x2/0xffffffff
+EOF
+cat > "$POSTRM_IPTS/OUTPUT" <<'EOF'
+-P OUTPUT ACCEPT
+-A OUTPUT -m conntrack --ctdir REPLY -m connmark --mark 0x1/0x1 -m comment --comment wt-bypass-up -j MARK --set-xmark 0x1/0xffffffff
+-A OUTPUT -m conntrack --ctdir REPLY -m connmark --mark 0x1 -j MARK --set-xmark 0x1/0xffffffff
+-A OUTPUT -m conntrack --ctdir REPLY -m connmark --mark 1 -j MARK --set-mark 1
+-A OUTPUT -j ACCEPT
+EOF
+for tool in nft iptables ip6tables ip resolvectl setcap pkill pgrep sleep sysctl; do
+    cat > "$POSTRM_BIN/$tool" <<EOF
+#!/bin/sh
+printf '%s %s\n' "$tool" "\$*" >> "$POSTRM_LOG"
+if [ "$tool" = iptables ] || [ "$tool" = ip6tables ]; then
+    if [ "\${1:-}" = -t ] && [ "\${2:-}" = mangle ] && [ "\${3:-}" = -S ]; then
+        cat "$POSTRM_IPTS/\${4:-}" 2>/dev/null || true
+        exit 0
+    fi
+fi
+if [ "$tool" = pgrep ]; then
+    if [ "\${POSTRM_PGREP_RC:-1}" = 0 ]; then exit 0; fi
+    exit 1
+fi
+exit 1
+EOF
+    chmod +x "$POSTRM_BIN/$tool"
+done
+reset_postrm_files() {
+    rm -rf "${POSTRM_ROOT:?}/etc" "${POSTRM_ROOT:?}/var/lib"
+    mkdir -p "$POSTRM_ROOT/etc/whoisthat/authorized.d" "$POSTRM_ROOT/var/lib/whoisthat"
+    : > "$POSTRM_ROOT/etc/whoisthat/authorized.d/1000"
+    : > "$POSTRM_ROOT/etc/whoisthat/authorized.d/keep"
+    : > "$POSTRM_ROOT/etc/whoisthat/init-user-1000"
+    : > "$POSTRM_ROOT/var/lib/whoisthat/run.lock"
+    : > "$POSTRM_LOG"
+}
+reset_postrm_files
+if POSTRM_PGREP_RC=0 sh "$POSTRM_SCRIPT" remove >/dev/null 2>&1; then
+    ok "postrm remove exits 0"
+else
+    bad "postrm remove failed"
+fi
+if [ ! -e "$POSTRM_ROOT/etc/whoisthat/authorized.d/1000" ] &&
+    [ -e "$POSTRM_ROOT/etc/whoisthat/authorized.d/keep" ] &&
+    [ ! -e "$POSTRM_ROOT/etc/whoisthat/init-user-1000" ] &&
+    [ ! -e "$POSTRM_ROOT/var/lib/whoisthat/run.lock" ]; then
+    ok "postrm removes allowlist numeric entry, marker and lock"
+else
+    bad "postrm file cleanup wrong"
+fi
+if awk '/^pkill -TERM -x whoisthat-core$/{p=NR}
+    /^nft delete table /{if(!n)n=NR}
+    END{exit !(p && n && p<n)}' "$POSTRM_LOG"; then
+    ok "postrm stops core before clearing rules"
+else
+    bad "postrm did not stop core before clearing rules"
+fi
+postrm_pgrep=$(grep -c '^pgrep -x whoisthat-core$' "$POSTRM_LOG")
+postrm_sleep=$(grep -c '^sleep 0.2$' "$POSTRM_LOG")
+if grep -Fxq 'pkill -KILL -x whoisthat-core' "$POSTRM_LOG" &&
+    [ "$postrm_pgrep" -le 27 ] && [ "$postrm_sleep" -le 25 ] &&
+    [ "$postrm_sleep" -ge 1 ]; then
+    ok "postrm escalates to KILL after bounded wait"
+else
+    bad "postrm KILL/wait bounds wrong (pgrep=$postrm_pgrep sleep=$postrm_sleep)"
+fi
+postrm_missing=""
+for line in \
+    "nft delete table ip whoisthat" "nft delete table ip6 whoisthat" \
+    "nft delete table inet whoisthat_ks" \
+    "nft delete table ip whoisthat_mangle" "nft delete table ip6 whoisthat_mangle" \
+    "nft delete table inet whoisthat_mangle" "nft delete table inet whoisthat_split" \
+    "iptables -F WHOISTHAT_KS" "ip6tables -X WHOISTHAT_KS" \
+    "iptables -t nat -D OUTPUT -j WHOISTHAT_DNS_OUT" \
+    "ip6tables -t nat -X WHOISTHAT_DNS_POST" \
+    "iptables -t mangle -S PREROUTING" "iptables -t mangle -S OUTPUT" \
+    "ip6tables -t mangle -S PREROUTING" "ip6tables -t mangle -S OUTPUT" \
+    "iptables -t mangle -F WT_BYPASS_DOWN" \
+    "ip6tables -t mangle -X WT_BYPASS_DOWN" \
+    "ip rule del table 100" "ip -6 rule del table 200" \
+    "ip route flush table 100" "ip -6 route flush table 200" \
+    "ip -4 route flush proto 198" "ip -6 route flush proto 198" \
+    "resolvectl revert whoisthattun" \
+    "ip link set whoisthattun down" \
+    "ip tuntap del mode tun dev whoisthattun" \
+    "ip link del dev whoisthattun"; do
+    grep -Fxq "$line" "$POSTRM_LOG" || postrm_missing="$postrm_missing; $line"
+done
+if [ -z "$postrm_missing" ]; then
+    ok "postrm fallback tears down all network resources"
+else
+    bad "postrm fallback missing:$postrm_missing"
+fi
+postrm_missing=""
+for ipt in iptables ip6tables; do
+    for num in 8 7 6 5 4 3 2 1; do
+        line="$ipt -t mangle -D PREROUTING $num"
+        grep -Fxq "$line" "$POSTRM_LOG" || postrm_missing="$postrm_missing; $line"
+    done
+    for num in 3 2 1; do
+        line="$ipt -t mangle -D OUTPUT $num"
+        grep -Fxq "$line" "$POSTRM_LOG" || postrm_missing="$postrm_missing; $line"
+    done
+done
+postrm_mangle_count=$(grep -cE '^(iptables|ip6tables) -t mangle -D ' "$POSTRM_LOG")
+if [ -z "$postrm_missing" ] && [ "$postrm_mangle_count" -eq 22 ] &&
+    ! grep -E '^(iptables|ip6tables) -t mangle -D ' "$POSTRM_LOG" |
+        grep -Eqv '^(iptables|ip6tables) -t mangle -D (PREROUTING|OUTPUT) [0-9]+$'; then
+    ok "postrm deletes legacy/commented mangle rules by numeric index"
+else
+    bad "postrm mangle cleanup wrong (missing:$postrm_missing count=$postrm_mangle_count)"
+fi
+for arg in 0 remove purge; do
+    reset_postrm_files
+    rc=0
+    sh "$POSTRM_SCRIPT" "$arg" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ] &&
+        [ ! -e "$POSTRM_ROOT/etc/whoisthat/authorized.d/1000" ] &&
+        [ ! -e "$POSTRM_ROOT/etc/whoisthat/init-user-1000" ] &&
+        [ ! -e "$POSTRM_ROOT/var/lib/whoisthat/run.lock" ] &&
+        grep -Fxq 'pkill -TERM -x whoisthat-core' "$POSTRM_LOG"; then
+        ok "postrm $arg tears down"
+    else
+        bad "postrm $arg did not tear down"
+    fi
+done
+for arg in 1 upgrade failed-upgrade abort-upgrade abort-install disappear '' unknown; do
+    reset_postrm_files
+    rc=0
+    sh "$POSTRM_SCRIPT" "$arg" >/dev/null 2>&1 || rc=$?
+    label=${arg:-empty}
+    if [ "$rc" -eq 0 ] &&
+        [ -e "$POSTRM_ROOT/etc/whoisthat/authorized.d/1000" ] &&
+        [ -e "$POSTRM_ROOT/etc/whoisthat/authorized.d/keep" ] &&
+        [ -e "$POSTRM_ROOT/etc/whoisthat/init-user-1000" ] &&
+        [ -e "$POSTRM_ROOT/var/lib/whoisthat/run.lock" ] &&
+        [ ! -s "$POSTRM_LOG" ]; then
+        ok "postrm $label no-ops"
+    else
+        bad "postrm $label ran teardown"
+    fi
+done
+
+rm -rf "$POSTRM_ROOT"
+POSTRM_OUTSIDE="$TMP/postrm-outside"
+rm -rf "$POSTRM_OUTSIDE"
+mkdir -p "$POSTRM_ROOT/etc/whoisthat" "$POSTRM_ROOT/var/lib" "$POSTRM_OUTSIDE/auth" "$POSTRM_OUTSIDE/var"
+: > "$POSTRM_OUTSIDE/auth/1000"
+: > "$POSTRM_OUTSIDE/var/run.lock"
+ln -s "$POSTRM_OUTSIDE/auth" "$POSTRM_ROOT/etc/whoisthat/authorized.d"
+: > "$POSTRM_ROOT/etc/whoisthat/init-user-1000"
+ln -s "$POSTRM_OUTSIDE/var" "$POSTRM_ROOT/var/lib/whoisthat"
+if sh "$POSTRM_SCRIPT" remove >/dev/null 2>&1 &&
+    [ -e "$POSTRM_OUTSIDE/auth/1000" ] &&
+    [ -e "$POSTRM_OUTSIDE/var/run.lock" ] &&
+    [ ! -e "$POSTRM_ROOT/etc/whoisthat/init-user-1000" ] &&
+    [ -L "$POSTRM_ROOT/etc/whoisthat/authorized.d" ] &&
+    [ -L "$POSTRM_ROOT/var/lib/whoisthat" ]; then
+    ok "postrm refuses symlinked authorized.d and /var/lib/whoisthat"
+else
+    bad "postrm followed a symlinked state directory"
+fi
+
+rm -rf "$POSTRM_ROOT" "$POSTRM_OUTSIDE"
+mkdir -p "$POSTRM_ROOT/etc" "$POSTRM_OUTSIDE/etc-state/authorized.d"
+: > "$POSTRM_OUTSIDE/etc-state/authorized.d/1000"
+: > "$POSTRM_OUTSIDE/etc-state/init-user-1000"
+ln -s "$POSTRM_OUTSIDE/etc-state" "$POSTRM_ROOT/etc/whoisthat"
+if sh "$POSTRM_SCRIPT" remove >/dev/null 2>&1 &&
+    [ -e "$POSTRM_OUTSIDE/etc-state/authorized.d/1000" ] &&
+    [ -e "$POSTRM_OUTSIDE/etc-state/init-user-1000" ]; then
+    ok "postrm refuses symlinked /etc/whoisthat"
+else
+    bad "postrm followed symlinked /etc/whoisthat"
+fi
+
+echo "debian postrm rp_filter restore"
+rm -rf "$POSTRM_ROOT" "$POSTRM_OUTSIDE"
+POSTRM_UID=$(id -u)
+: > "$POSTRM_LOG"
+for iface in eth0 whoisthattun wlan0 docker0 mode0 owned0 not2; do
+    mkdir -p "$POSTRM_ROOT/proc/sys/net/ipv4/conf/$iface"
+done
+for iface in eth0 whoisthattun wlan0 docker0 mode0 owned0; do
+    printf '2\n' > "$POSTRM_ROOT/proc/sys/net/ipv4/conf/$iface/rp_filter"
+done
+printf '1\n' > "$POSTRM_ROOT/proc/sys/net/ipv4/conf/not2/rp_filter"
+state_run="$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat"
+state_user="$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat"
+state_tmp="$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID/whoisthat"
+state_other="$POSTRM_ROOT/run/whoisthat/999999/whoisthat"
+mkdir -p "$state_run" "$state_user" "$state_tmp" "$state_other"
+chmod 0700 "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID" "$state_run" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID" "$state_user" \
+    "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID" "$state_tmp" \
+    "$POSTRM_ROOT/run/whoisthat/999999" "$state_other"
+printf 'eth0=1\nwhoisthattun=2\ninvalid-iface=9\nnot2=0\n.=1\n..=1\n../eth0=2\n' > "$state_run/rp_filter.state"
+printf 'wlan0=0\n' > "$state_user/rp_filter.state"
+printf 'docker0=2\n' > "$state_tmp/rp_filter.state"
+printf 'owned0=1\n' > "$state_other/rp_filter.state"
+chmod 0600 "$state_run/rp_filter.state" "$state_user/rp_filter.state" \
+    "$state_tmp/rp_filter.state" "$state_other/rp_filter.state"
+if sh "$POSTRM_SCRIPT" remove >/dev/null 2>&1 &&
+    [ ! -e "$state_run/rp_filter.state" ] &&
+    [ ! -e "$state_user/rp_filter.state" ] &&
+    [ ! -e "$state_tmp/rp_filter.state" ] &&
+    [ -f "$state_other/rp_filter.state" ]; then
+    ok "postrm consumes only owned rp_filter state files"
+else
+    bad "postrm rp_filter state handling wrong"
+fi
+postrm_missing=""
+for line in \
+    "sysctl -w net.ipv4.conf.eth0.rp_filter=1" \
+    "sysctl -w net.ipv4.conf.whoisthattun.rp_filter=2" \
+    "sysctl -w net.ipv4.conf.wlan0.rp_filter=0" \
+    "sysctl -w net.ipv4.conf.docker0.rp_filter=2"; do
+    grep -Fxq "$line" "$POSTRM_LOG" || postrm_missing="$postrm_missing; $line"
+done
+if [ -z "$postrm_missing" ] &&
+    [ "$(grep -c '^sysctl ' "$POSTRM_LOG")" -eq 4 ] &&
+    ! grep -Eq '^sysctl .*\.(mode0|owned0|not2|invalid-iface)\.rp_filter=' "$POSTRM_LOG"; then
+    ok "postrm restores rp_filter only from verified loosened state"
+else
+    bad "postrm rp_filter restore wrong:$postrm_missing"
+fi
+
+rm -rf "$POSTRM_ROOT" "$POSTRM_OUTSIDE" "$POSTRM_LOG"
+POSTRM_UID=$(id -u)
+: > "$POSTRM_LOG"
+for iface in mode0 sneaky0 sneaky1; do
+    mkdir -p "$POSTRM_ROOT/proc/sys/net/ipv4/conf/$iface"
+    printf '2\n' > "$POSTRM_ROOT/proc/sys/net/ipv4/conf/$iface/rp_filter"
+done
+mkdir -p "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID" \
+    "$POSTRM_OUTSIDE/states"
+chmod 0700 "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID" \
+    "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID"
+printf 'mode0=1\n' > "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat/rp_filter.state"
+chmod 0664 "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat/rp_filter.state"
+printf 'sneaky0=1\n' > "$POSTRM_OUTSIDE/rp.state"
+ln -s "$POSTRM_OUTSIDE/rp.state" "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat/rp_filter.state"
+printf 'sneaky1=1\n' > "$POSTRM_OUTSIDE/states/rp_filter.state"
+ln -s "$POSTRM_OUTSIDE/states" "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID/whoisthat"
+if sh "$POSTRM_SCRIPT" remove >/dev/null 2>&1 &&
+    [ -f "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat/rp_filter.state" ] &&
+    [ -L "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat/rp_filter.state" ] &&
+    [ -f "$POSTRM_OUTSIDE/rp.state" ] &&
+    [ -f "$POSTRM_OUTSIDE/states/rp_filter.state" ] &&
+    ! grep -Eq '^sysctl .*\.(mode0|sneaky0|sneaky1)\.rp_filter=' "$POSTRM_LOG"; then
+    ok "postrm skips writable/symlinked rp_filter state"
+else
+    bad "postrm restored unsafe rp_filter state"
+fi
+
+rm -rf "$POSTRM_ROOT" "$POSTRM_OUTSIDE" "$POSTRM_LOG"
+POSTRM_UID=$(id -u)
+: > "$POSTRM_LOG"
+for iface in dirbad wtdirbad tmpbad; do
+    mkdir -p "$POSTRM_ROOT/proc/sys/net/ipv4/conf/$iface"
+    printf '2\n' > "$POSTRM_ROOT/proc/sys/net/ipv4/conf/$iface/rp_filter"
+done
+mkdir -p "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID/whoisthat"
+printf 'dirbad=1\n' > "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat/rp_filter.state"
+printf 'wtdirbad=1\n' > "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat/rp_filter.state"
+printf 'tmpbad=1\n' > "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID/whoisthat/rp_filter.state"
+chmod 0600 "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat/rp_filter.state" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat/rp_filter.state" \
+    "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID/whoisthat/rp_filter.state"
+chmod 0700 "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID" \
+    "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID/whoisthat"
+chmod 0777 "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID" \
+    "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat" \
+    "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID"
+if sh "$POSTRM_SCRIPT" remove >/dev/null 2>&1 &&
+    [ -f "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID/whoisthat/rp_filter.state" ] &&
+    [ -f "$POSTRM_ROOT/run/user/$POSTRM_UID/whoisthat/rp_filter.state" ] &&
+    [ -f "$POSTRM_ROOT/tmp/whoisthat-$POSTRM_UID/whoisthat/rp_filter.state" ] &&
+    ! grep -Eq '^sysctl .*\.(dirbad|wtdirbad|tmpbad)\.rp_filter=' "$POSTRM_LOG"; then
+    ok "postrm rejects group/other-writable runtime dirs"
+else
+    bad "postrm restored rp_filter from writable runtime dirs"
+fi
+
+rm -rf "$POSTRM_ROOT" "$POSTRM_OUTSIDE" "$POSTRM_LOG"
+POSTRM_UID=$(id -u)
+: > "$POSTRM_LOG"
+mkdir -p "$POSTRM_ROOT/proc/sys/net/ipv4/conf/symroot" \
+    "$POSTRM_ROOT/run/whoisthat" \
+    "$POSTRM_OUTSIDE/symroot/whoisthat"
+printf '2\n' > "$POSTRM_ROOT/proc/sys/net/ipv4/conf/symroot/rp_filter"
+printf 'symroot=1\n' > "$POSTRM_OUTSIDE/symroot/whoisthat/rp_filter.state"
+chmod 0600 "$POSTRM_OUTSIDE/symroot/whoisthat/rp_filter.state"
+chmod 0700 "$POSTRM_OUTSIDE/symroot" "$POSTRM_OUTSIDE/symroot/whoisthat"
+ln -s "$POSTRM_OUTSIDE/symroot" "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID"
+if sh "$POSTRM_SCRIPT" remove >/dev/null 2>&1 &&
+    [ -f "$POSTRM_OUTSIDE/symroot/whoisthat/rp_filter.state" ] &&
+    [ -L "$POSTRM_ROOT/run/whoisthat/$POSTRM_UID" ] &&
+    ! grep -Eq '^sysctl .*\.symroot\.rp_filter=' "$POSTRM_LOG"; then
+    ok "postrm rejects symlinked per-uid runtime dir"
+else
+    bad "postrm followed symlinked per-uid runtime dir"
+fi
 
 echo "runner integration packaging"
 grep -q 'whoisthat-runner' pkg/nfpm.yaml && ok "nfpm ships runner" || bad "nfpm misses runner"
@@ -351,7 +736,10 @@ for file in pkg/aur/PKGBUILD pkg/aur-bin/PKGBUILD; do
 done
 for file in pkg/aur/whoisthat.install pkg/aur-bin/whoisthat-bin.install; do
     grep -q 'install-init remove' "$file" && ok "$file removes services" || bad "$file misses pre_remove"
+    grep -q 'uninstall-cleanup' "$file" && ok "$file calls teardown helper" || bad "$file misses teardown helper"
 done
+grep -q 'uninstall-cleanup' pkg/aur/PKGBUILD &&
+    ok "aur source ships teardown helper" || bad "aur source misses teardown helper"
 
 echo "shell integration packaging"
 for file in pkg/nfpm.yaml debian/rules pkg/aur/PKGBUILD pkg/aur-bin/PKGBUILD; do

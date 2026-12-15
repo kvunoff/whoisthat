@@ -1,0 +1,26 @@
+#!/bin/sh
+# Stop the core and tear down its network state before the package files are
+# removed; postrm runs too late to use the installed helpers.
+set -e
+
+# dpkg: remove, purge; rpm: $1 = number of packages remaining, 0 on erase.
+case "${1:-}" in
+    0|remove|purge) ;;
+    *) exit 0 ;;
+esac
+
+libdir=/usr/lib/whoisthat
+if [ "${WHOISTHAT_TEST_MODE:-}" = 1 ]; then
+    libdir=${WHOISTHAT_LIBDIR:-$libdir}
+fi
+
+if [ -x "$libdir/uninstall-cleanup" ]; then
+    "$libdir/uninstall-cleanup" >/dev/null 2>&1 || true
+fi
+if [ -x "$libdir/install-init" ]; then
+    "$libdir/install-init" remove >/dev/null 2>&1 || true
+fi
+if [ -x "$libdir/authorize-core" ]; then
+    "$libdir/authorize-core" --remove-all >/dev/null 2>&1 || true
+fi
+exit 0

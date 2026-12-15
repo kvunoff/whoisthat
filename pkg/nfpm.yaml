@@ -15,24 +15,38 @@ contents:
   - src: ${ARTIFACT_DIR}/whoisthat
     dst: /usr/bin/whoisthat
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/whoisthat-core
     dst: /usr/bin/whoisthat-core
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/whoisthat-runner
     dst: /usr/bin/whoisthat-runner
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/cgroup-setup
     dst: /usr/lib/whoisthat/cgroup-setup
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/run-runner
     dst: /usr/lib/whoisthat/run-runner
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/run-core
     dst: /usr/lib/whoisthat/run-core
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/install-init
     dst: /usr/lib/whoisthat/install-init
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/authorize-core
     dst: /usr/lib/whoisthat/authorize-core
     expand: true
@@ -41,61 +55,108 @@ contents:
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init-hook
     dst: /usr/lib/whoisthat/init-hook
     expand: true
+    file_info:
+      mode: 0o755
+  - src: ${ARTIFACT_DIR}/lib/whoisthat/uninstall-cleanup
+    dst: /usr/lib/whoisthat/uninstall-cleanup
+    expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/openrc/whoisthat-cgroup
     dst: /usr/lib/whoisthat/init/openrc/whoisthat-cgroup
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/openrc/whoisthat-core
     dst: /usr/lib/whoisthat/init/openrc/whoisthat-core
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/openrc/whoisthat-runner
     dst: /usr/lib/whoisthat/init/openrc/whoisthat-runner
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/dinit/whoisthat-cgroup
     dst: /usr/lib/whoisthat/init/dinit/whoisthat-cgroup
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/dinit/whoisthat-core
     dst: /usr/lib/whoisthat/init/dinit/whoisthat-core
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/dinit/whoisthat-runner
     dst: /usr/lib/whoisthat/init/dinit/whoisthat-runner
     expand: true
+    file_info:
+      mode: 0o644
+  - src: ${ARTIFACT_DIR}/lib/whoisthat/init/systemd/whoisthat-core.service
+    dst: /usr/lib/whoisthat/init/systemd/whoisthat-core.service
+    expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/runit/core-services/10-whoisthat-cgroup.sh
     dst: /usr/lib/whoisthat/init/runit/core-services/10-whoisthat-cgroup.sh
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/runit/whoisthat-core/run
     dst: /usr/lib/whoisthat/init/runit/whoisthat-core/run
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/lib/whoisthat/init/runit/whoisthat-runner/run
     dst: /usr/lib/whoisthat/init/runit/whoisthat-runner/run
     expand: true
+    file_info:
+      mode: 0o755
   - src: ${ARTIFACT_DIR}/whoisthat.desktop
     dst: /usr/share/applications/whoisthat.desktop
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/whoisthat-url.desktop
     dst: /usr/share/applications/whoisthat-url.desktop
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/whoisthat.svg
     dst: /usr/share/icons/hicolor/scalable/apps/whoisthat.svg
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/LICENSE
     dst: /usr/share/licenses/whoisthat/LICENSE
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/whoisthat.bash
     dst: /usr/share/bash-completion/completions/whoisthat
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/_whoisthat
     dst: /usr/share/zsh/site-functions/_whoisthat
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/whoisthat.fish
     dst: /usr/share/fish/vendor_completions.d/whoisthat.fish
     expand: true
+    file_info:
+      mode: 0o644
   - src: ${ARTIFACT_DIR}/whoisthat.1
     dst: /usr/share/man/man1/whoisthat.1
     expand: true
+    file_info:
+      mode: 0o644
 
 scripts:
   preinstall: debian/preinst
   postinstall: debian/postinst
+  preremove: debian/prerm
   postremove: debian/postrm
 
 depends:

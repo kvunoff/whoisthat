@@ -61,7 +61,15 @@ Useful flags:
 | `--branch vX.Y.Z` | Build a specific tag/branch (implies `--from-source`) |
 | `--local` | Build from the current checkout (implies `--from-source`) |
 | `--insecure-skip-verify` | Skip release and Xray checksums (dangerous, not recommended) |
-| `--uninstall` | Remove unowned binaries, unit, desktop entries and icon (data is kept) |
+| `--skip-attestation` | Skip GitHub provenance verification (old/offline releases) |
+| `--uninstall` | Remove unowned binaries, units, desktop/autostart entries and icon (data is kept) |
+
+The installer stops the core and clears firewall/routing/TUN state during
+`--uninstall`; `--uninstall` refuses to touch a package-managed install. Package
+removal (`apt`/`dnf`/`pacman`) runs the same network teardown in its `prerm` /
+`pre_remove` hook before files are removed. If you use a custom
+`XDG_CONFIG_HOME` that is set only in a login profile (not visible to `sudo`),
+also remove `$XDG_CONFIG_HOME/autostart/whoisthat-core.desktop` manually.
 
 ### Arch Linux (AUR)
 
@@ -87,8 +95,8 @@ sudo apt update
 sudo apt upgrade whoisthat
 ```
 
-The PPA is refreshed for every release on Ubuntu 24.04 LTS (Noble). For
-Ubuntu 26.04 (Resolute), enable the Resolute series in the PPA settings first.
+The PPA is refreshed for every release on Ubuntu 24.04 LTS (Noble) and 26.04
+(Resolute).
 
 If you installed WhoisThat as a `.deb` or `.rpm`, upgrade it with the package
 manager (`apt upgrade`, `dnf upgrade`) rather than the installer.

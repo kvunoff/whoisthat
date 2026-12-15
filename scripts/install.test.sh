@@ -40,6 +40,10 @@ assert_eq "$(version_ge 1.25.0 1.26.0 || echo no)" "no" "1.25.0 < 1.26.0"
 assert_eq "$(version_ge 1.79 1.80 || echo no)" "no" "1.79 < 1.80"
 assert_eq "$(version_ge 1.80 1.79 && echo yes)" "yes" "1.80 >= 1.79"
 
+echo "== tui version binding"
+if tui_version_matches_tag "whoisthat (tui) v0.20.1" "v0.20.1"; then pass "matching tag accepted"; else bad "matching tag rejected"; fi
+if tui_version_matches_tag "whoisthat (tui) v0.20.10" "v0.20.1"; then bad "prefix version accepted"; else pass "non-matching tag rejected"; fi
+
 echo "== xray version parsing"
 assert_eq "$(xray_version 'Xray 26.9.9 (Xray, Penetration Test) [linux/amd64]')" "26.9.9" "plain"
 assert_eq "$(xray_version 'Xray v26.9.9 (Xray)')" "26.9.9" "leading v"
@@ -99,6 +103,7 @@ assert_eq "$( (parse_args --from-source; printf '%s' "$INSTALL_FROM_SOURCE") )" 
 assert_eq "$( (parse_args --release v0.17.4; printf '%s' "$RELEASE_TAG") )" "v0.17.4" "--release pins the tag"
 assert_eq "$( (parse_args --release v0.17.4 --from-source >/dev/null 2>&1); printf '%s' "$?" )" "1" "--release conflicts with source"
 assert_eq "$( (parse_args --uninstall; printf '%s' "$UNINSTALL_MODE") )" "true" "--uninstall"
+assert_eq "$( (parse_args --skip-attestation >/dev/null 2>&1; printf '%s' "$SKIP_ATTESTATION") )" "true" "--skip-attestation"
 assert_eq "$( (parse_args --yes; printf '%s' "$ASSUME_YES") )" "true" "--yes accepted"
 assert_eq "$( (parse_args --bogus >/dev/null 2>&1); printf '%s' "$?" )" "2" "unknown option exits 2"
 assert_eq "$( (parse_args --branch >/dev/null 2>&1); printf '%s' "$?" )" "1" "--branch without value exits 1"
@@ -162,11 +167,74 @@ assert_contains "$out" "package manager" "package-managed install is refused"
 assert_contains "$out" "rc=1" "package-managed install exits 1"
 out=$( (package_owns() { return 1; }; assert_not_package_installed) 2>&1; printf 'rc=%s' "$?" )
 assert_contains "$out" "rc=0" "unmanaged binaries are allowed"
+out=$( (package_owns() { [ "$1" = /usr/lib/whoisthat/cgroup-setup ]; }; assert_not_package_installed) 2>&1; printf 'rc=%s' "$?" )
+assert_contains "$out" "package manager" "package-owned helper is refused"
+assert_contains "$out" "rc=1" "package-owned helper exits 1"
 tmp_marker=$(mktemp -d)
 # shellcheck disable=SC2034  # read by cleanup
 WORK_DIR="$tmp_marker"
 ( cleanup >/dev/null 2>&1 )
 assert_eq "$([ -d "$tmp_marker" ] && echo present || echo removed)" "removed" "cleanup removes WORK_DIR"
+
+
+echo "== build provenance policy"
+gh_bin=$(mktemp -d)
+cat > "$gh_bin/gh" <<'GH'
+#!/bin/sh
+if [ "${GH_FAIL:-0}" = 1 ]; then exit 1; fi
+exit 0
+GH
+chmod +x "$gh_bin/gh"
+old_path=$PATH
+PATH="$gh_bin:$PATH"
+SKIP_ATTESTATION=false
+if verify_build_provenance /dev/null bundle.tar.gz >/dev/null 2>&1; then pass "provenance success accepted"; else bad "provenance success rejected"; fi
+if GH_FAIL=1 verify_build_provenance /dev/null bundle.tar.gz >/dev/null 2>&1; then bad "failed provenance accepted"; else pass "failed provenance rejected"; fi
+if GH_FAIL=1 SKIP_ATTESTATION=true verify_build_provenance /dev/null bundle.tar.gz >/dev/null 2>&1; then pass "--skip-attestation overrides failure"; else bad "--skip-attestation did not override"; fi
+if (PATH=/nonexistent verify_build_provenance /dev/null bundle.tar.gz >/dev/null 2>&1); then pass "missing gh warns and accepts SHA-256 path"; else bad "missing gh failed"; fi
+PATH="$old_path"
+rm -rf "$gh_bin"
+
+echo "== xray digest"
+xd=$(mktemp -d)
+printf 'xray-binary\n' > "$xd/xray"
+write_xray_digest "$xd" "$xd/xray"
+[ -f "$xd/xray.sha256" ] && pass "xray.sha256 written" || bad "xray.sha256 missing"
+[ "$(stat -c %a "$xd/xray.sha256")" = 600 ] && pass "xray.sha256 mode 0600" || bad "xray.sha256 mode wrong"
+[ "$(cat "$xd/xray.sha256")" = "$(sha256sum "$xd/xray" | awk '{print $1}')" ] && pass "xray.sha256 digest matches" || bad "xray.sha256 digest mismatch"
+printf 'victim\n' > "$xd/victim"
+rm -f "$xd/xray.sha256"
+ln -s "$xd/victim" "$xd/xray.sha256"
+write_xray_digest "$xd" "$xd/xray"
+[ "$(cat "$xd/victim")" = "victim" ] && pass "digest write does not follow symlink" || bad "digest write followed symlink"
+[ -f "$xd/xray.sha256" ] && [ ! -L "$xd/xray.sha256" ] && pass "digest replaces symlink atomically" || bad "digest entry remained symlink"
+
+echo "== xray runtime file install"
+printf 'new-xray\n' > "$xd/source"
+printf 'victim\n' > "$xd/dest-victim"
+ln -s "$xd/dest-victim" "$xd/dest"
+install_runtime_file "$xd/source" "$xd/dest"
+[ "$(cat "$xd/dest")" = "new-xray" ] && pass "runtime file replaced symlink with regular binary" || bad "runtime file install wrong content"
+[ "$(cat "$xd/dest-victim")" = "victim" ] && pass "runtime file install did not follow destination symlink" || bad "runtime file install followed symlink"
+ln -s "$xd" "$xd/linkdir"
+if install_runtime_file "$xd/source" "$xd/linkdir/xray" >/dev/null 2>&1; then bad "symlinked runtime dir accepted"; else pass "symlinked runtime dir rejected"; fi
+rm -rf "$xd"
+
+echo "== uninstall package guard"
+out=$(
+    (
+        package_owns() { return 0; }
+        ensure_sudo() { echo SUDO_CALLED; }
+        uninstall_whoisthat
+    ) 2>&1
+    printf 'rc=%s' "$?"
+)
+assert_contains "$out" "package manager" "uninstall refuses package-managed install"
+assert_contains "$out" "rc=1" "uninstall guard exits 1"
+case "$out" in
+    *SUDO_CALLED*) bad "uninstall called sudo before package guard" ;;
+    *) pass "uninstall guard runs before sudo/teardown" ;;
+esac
 
 echo "== dead code"
 dead=$(grep -nE 'prompt_yes_no|NONINTERACTIVE|INSTALL_TUN|T2S_ARCH' "$ROOT/install.sh" || true)

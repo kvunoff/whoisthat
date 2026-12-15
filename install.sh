@@ -53,7 +53,9 @@ INSTALL_FROM_SOURCE=false
 RELEASE_TAG=""
 UNINSTALL_MODE=false
 INSECURE_SKIP_VERIFY=false
+SKIP_ATTESTATION=false
 XRAY_DEGRADED=false
+RESOLVED_RELEASE_TAG=""
 MODE="Install"
 ARCH_FAMILY=""
 GO_ARCH=""
@@ -174,6 +176,7 @@ Options:
   --branch <name>    Build from a specific git branch or tag (implies --from-source)
   --local            Build directly from current repository directory (implies --from-source)
   --insecure-skip-verify  Skip release and Xray checksum verification (DANGEROUS, not recommended)
+  --skip-attestation      Skip GitHub build-provenance verification (needed for old/offline releases)
   --uninstall        Remove whoisthat binaries from $BIN_DIR (and legacy $LEGACY_BIN_DIR)
   -h, --help         Show this help message and exit
 
@@ -190,6 +193,13 @@ version_ge() {
     [[ "$v1" =~ ^[0-9]+\.[0-9]+$ ]] && v1="${v1}.0"
     [[ "$v2" =~ ^[0-9]+\.[0-9]+$ ]] && v2="${v2}.0"
     [ "$(printf '%s\n%s\n' "$v2" "$v1" | sort -V | head -n1)" = "$v2" ]
+}
+
+tui_version_matches_tag() {
+    local out=$1 tag=$2 expected
+    expected=${tag#v}
+    expected=${expected//./\\.}
+    printf '%s\n' "$out" | grep -Eq "whoisthat \(tui\) v?${expected}([^0-9.]|$)"
 }
 
 # Pick the highest stable vX.Y.Z tag from `git ls-remote --tags` output.
@@ -254,6 +264,27 @@ verify_release_asset() {
     info "${name} SHA-256 checksum verified OK"
 }
 
+verify_build_provenance() {
+    local file="$1" name="$2"
+    if [ "$SKIP_ATTESTATION" = "true" ]; then
+        warn "Skipping build-provenance verification (--skip-attestation)."
+        return 0
+    fi
+    if command -v gh >/dev/null 2>&1; then
+        if gh attestation verify "$file" \
+            --repo kvunoff/whoisthat \
+            --signer-workflow kvunoff/whoisthat/.github/workflows/release.yml >/dev/null 2>&1; then
+            info "Build provenance verified (gh attestation)."
+            return 0
+        fi
+        err "Build provenance verification failed for ${name}."
+        err "Re-run with --skip-attestation only if you intentionally accept an unverified legacy/offline release."
+        return 1
+    fi
+    warn "gh not found; skipping build-provenance verification (SHA-256 already checked)."
+    return 0
+}
+
 extract_tarball() {
     local archive="$1" target_dir="$2"
     mkdir -p "$target_dir"
@@ -265,6 +296,7 @@ download_release_artifacts() {
 
     local tag base bundle dl
     tag=$(resolve_release_tag) || exit 1
+    RESOLVED_RELEASE_TAG=$tag
     base=$(release_asset_url "$tag")
     bundle="whoisthat-linux-${ARCH_FAMILY}.tar.gz"
     dl="$WORK_DIR/release"
@@ -284,17 +316,9 @@ download_release_artifacts() {
 
     verify_release_asset "$dl/$bundle" "$bundle" "$dl/SHA256SUMS" || exit 1
 
-    # Provenance is a bonus over the checksum (same origin): verify when gh
-    # is available, warn and continue when it is not or verification fails.
-    if command -v gh >/dev/null 2>&1; then
-        if gh attestation verify "$dl/$bundle" --repo kvunoff/whoisthat >/dev/null 2>&1; then
-            info "Build provenance verified (gh attestation)."
-        else
-            warn "gh attestation verify failed; continuing on the SHA-256 check alone."
-        fi
-    else
-        warn "gh not found; skipping build-provenance verification (SHA-256 already checked)."
-    fi
+    # Provenance is fail-closed when gh is available: a failed check aborts
+    # unless the user explicitly opts out for an old/offline release.
+    verify_build_provenance "$dl/$bundle" "$bundle" || exit 1
 
     extract_tarball "$dl/$bundle" "$ARTIFACT_DIR"
 
@@ -366,15 +390,16 @@ package_owns() {
 # Fail before downloading or building: a package-managed install must be
 # upgraded or removed through the package manager, never overwritten here.
 assert_not_package_installed() {
-    local dir bin
-    for dir in "$BIN_DIR" "$LEGACY_BIN_DIR"; do
-        for bin in whoisthat whoisthat-core; do
-            if package_owns "$dir/$bin"; then
-                err "WhoisThat is installed by a package manager."
-                err "Upgrade or remove the package first, then run this installer."
-                exit 1
-            fi
-        done
+    local path
+    for path in \
+        "$BIN_DIR/whoisthat" "$BIN_DIR/whoisthat-core" "$BIN_DIR/whoisthat-runner" \
+        "$LEGACY_BIN_DIR/whoisthat" "$LEGACY_BIN_DIR/whoisthat-core" \
+        /usr/lib/whoisthat/cgroup-setup; do
+        if package_owns "$path"; then
+            err "WhoisThat is installed by a package manager."
+            err "Upgrade or remove the package first, then run this installer."
+            exit 1
+        fi
     done
 }
 
@@ -433,6 +458,11 @@ parse_args() {
                 warn "Checksum verification disabled by --insecure-skip-verify. This is dangerous."
                 shift
                 ;;
+            --skip-attestation)
+                SKIP_ATTESTATION=true
+                warn "Build-provenance verification disabled by --skip-attestation."
+                shift
+                ;;
             --uninstall)
                 UNINSTALL_MODE=true
                 shift
@@ -454,9 +484,115 @@ parse_args() {
     fi
 }
 
+# Full best-effort teardown for installs from old releases that lack the
+# uninstall-cleanup helper. Never uses eval on rule text.
+fallback_network_teardown() {
+    local ipt chain num table state state_dir uid_dir iface value current
+    if command -v pkill >/dev/null 2>&1; then
+        $SUDO pkill -TERM -x whoisthat-core >/dev/null 2>&1 || true
+        sleep 1
+        $SUDO pkill -KILL -x whoisthat-core >/dev/null 2>&1 || true
+    fi
+    if command -v nft >/dev/null 2>&1; then
+        for table in "ip whoisthat" "ip6 whoisthat" "inet whoisthat_ks" \
+            "ip whoisthat_mangle" "ip6 whoisthat_mangle" "inet whoisthat_mangle" \
+            "inet whoisthat_split" "ip whoisthat_dns" "ip6 whoisthat_dns"; do
+            # shellcheck disable=SC2086  # family + table name split
+            $SUDO nft delete table $table >/dev/null 2>&1 || true
+        done
+    fi
+    for ipt in iptables ip6tables; do
+        command -v "$ipt" >/dev/null 2>&1 || continue
+        num=0
+        while [ "$num" -lt 32 ] && $SUDO "$ipt" -C OUTPUT -j WHOISTHAT_KS >/dev/null 2>&1; do
+            $SUDO "$ipt" -D OUTPUT -j WHOISTHAT_KS >/dev/null 2>&1 || break
+            num=$((num + 1))
+        done
+        $SUDO "$ipt" -F WHOISTHAT_KS >/dev/null 2>&1 || true
+        $SUDO "$ipt" -X WHOISTHAT_KS >/dev/null 2>&1 || true
+        $SUDO "$ipt" -t nat -D OUTPUT -j WHOISTHAT_DNS_OUT >/dev/null 2>&1 || true
+        $SUDO "$ipt" -t nat -D PREROUTING -j WHOISTHAT_DNS_PRE >/dev/null 2>&1 || true
+        $SUDO "$ipt" -t nat -D POSTROUTING -j WHOISTHAT_DNS_POST >/dev/null 2>&1 || true
+        for chain in WHOISTHAT_DNS_OUT WHOISTHAT_DNS_PRE WHOISTHAT_DNS_POST; do
+            $SUDO "$ipt" -t nat -F "$chain" >/dev/null 2>&1 || true
+            $SUDO "$ipt" -t nat -X "$chain" >/dev/null 2>&1 || true
+        done
+        for chain in PREROUTING OUTPUT; do
+            nums=$($SUDO "$ipt" -t mangle -S "$chain" 2>/dev/null |
+                awk '
+                    /^-A / {
+                        n++
+                        if ($0 ~ /wt-connmark-new|wt-bypass-down|wt-bypass-up/ ||
+                            $0 ~ /(^| )-j WT_BYPASS_DOWN( |$)/ ||
+                            ($0 ~ /--ctstate NEW/ && ($0 ~ /CONNMARK --set-mark (0x1|1)([^0-9a-fA-F]|$)/ || $0 ~ /CONNMARK --set-xmark 0x1\/0xffffffff/)) ||
+                            ($0 ~ /--ctdir REPLY/ && ($0 ~ /-m connmark --mark (0x1|1)([^0-9a-fA-F]|$)/ || $0 ~ /--mark 0x1([^0-9a-fA-F]|$)/) &&
+                                ($0 ~ /-j MARK --set-mark (0x1|1)([^0-9a-fA-F]|$)/ || $0 ~ /-j MARK --set-xmark 0x1\/0xffffffff/))) {
+                            print n
+                        }
+                    }' |
+                sort -rn | head -n 128)
+            for num in $nums; do
+                case "$num" in ''|*[!0-9]*) continue ;; esac
+                $SUDO "$ipt" -t mangle -D "$chain" "$num" >/dev/null 2>&1 || true
+            done
+        done
+        $SUDO "$ipt" -t mangle -F WT_BYPASS_DOWN >/dev/null 2>&1 || true
+        $SUDO "$ipt" -t mangle -X WT_BYPASS_DOWN >/dev/null 2>&1 || true
+    done
+    if command -v ip >/dev/null 2>&1; then
+        for table in 100 200; do
+            num=0
+            while [ "$num" -lt 32 ] && $SUDO ip rule del table "$table" >/dev/null 2>&1; do
+                num=$((num + 1))
+            done
+            num=0
+            while [ "$num" -lt 32 ] && $SUDO ip -6 rule del table "$table" >/dev/null 2>&1; do
+                num=$((num + 1))
+            done
+            $SUDO ip route flush table "$table" >/dev/null 2>&1 || true
+            $SUDO ip -6 route flush table "$table" >/dev/null 2>&1 || true
+        done
+        $SUDO ip -4 route flush proto 198 >/dev/null 2>&1 || true
+        $SUDO ip -6 route flush proto 198 >/dev/null 2>&1 || true
+        command -v resolvectl >/dev/null 2>&1 && $SUDO resolvectl revert whoisthattun >/dev/null 2>&1 || true
+        $SUDO ip link set whoisthattun down >/dev/null 2>&1 || true
+        $SUDO ip tuntap del mode tun dev whoisthattun >/dev/null 2>&1 || true
+        $SUDO ip link del dev whoisthattun >/dev/null 2>&1 || true
+    fi
+    # Restore rp_filter from validated per-user state files (current value 2 only).
+    for state in /run/whoisthat/*/whoisthat/rp_filter.state \
+        /run/user/*/whoisthat/rp_filter.state \
+        /tmp/whoisthat-*/whoisthat/rp_filter.state; do
+        [ -f "$state" ] && [ ! -L "$state" ] || continue
+        uid_dir=$(basename "$(dirname "$(dirname "$state")")")
+        case "$uid_dir" in
+            whoisthat-*) uid_dir=${uid_dir#whoisthat-} ;;
+        esac
+        case "$uid_dir" in ''|*[!0-9]*) continue ;; esac
+        state_dir=$(dirname "$state")
+        [ ! -L "$state_dir" ] && [ -d "$state_dir" ] || continue
+        [ "$(stat -c %u "$state_dir" 2>/dev/null || echo '')" = "$uid_dir" ] || continue
+        state_mode=$(stat -c %a "$state_dir" 2>/dev/null || echo 777)
+        [ $(( 0$state_mode & 0022 )) -eq 0 ] || continue
+        [ "$(stat -c %u "$state" 2>/dev/null || echo '')" = "$uid_dir" ] || continue
+        [ $(( 0$(stat -c %a "$state" 2>/dev/null || echo 777) & 0022 )) -eq 0 ] || continue
+        while IFS='=' read -r iface value; do
+            case "$iface" in ''|.|..|*[!A-Za-z0-9_.-]*) continue ;; esac
+            [ "${#iface}" -le 15 ] || continue
+            case "$value" in 0|1|2) ;; *) continue ;; esac
+            current=$(cat -- "/proc/sys/net/ipv4/conf/$iface/rp_filter" 2>/dev/null || true)
+            [ "$current" = "2" ] || continue
+            command -v sysctl >/dev/null 2>&1 && $SUDO sysctl -w "net.ipv4.conf.${iface}.rp_filter=${value}" >/dev/null 2>&1 || true
+        done < "$state"
+        $SUDO rm -f "$state" >/dev/null 2>&1 || true
+    done
+}
+
 # --- uninstallation ----------------------------------------------------------
 uninstall_whoisthat() {
     step "Uninstalling WhoisThat"
+    # Never tear down auth/firewall state of a package-managed install.
+    assert_not_package_installed
     ensure_sudo
 
     # Stop the daemon and the user unit before deleting the binaries they run.
@@ -477,6 +613,16 @@ uninstall_whoisthat() {
         pkill -TERM -u "$TARGET_USER" -x whoisthat-core >/dev/null 2>&1 || true
     fi
 
+    # Shared teardown stops any remaining core and clears all known firewall,
+    # routing, TUN and rp_filter state before the helpers are removed.
+    if [ -x /usr/lib/whoisthat/uninstall-cleanup ]; then
+        $SUDO /usr/lib/whoisthat/uninstall-cleanup >/dev/null 2>&1 \
+            || warn "teardown helper reported an error; some network state may remain"
+    else
+        warn "teardown helper missing; using built-in fallback teardown"
+        fallback_network_teardown
+    fi
+
     if [ -x /usr/lib/whoisthat/install-init ]; then
         $SUDO /usr/lib/whoisthat/install-init remove >/dev/null 2>&1 \
             || warn "could not remove the init services (install-init remove)"
@@ -486,18 +632,23 @@ uninstall_whoisthat() {
             || warn "could not remove the core authorization"
     fi
 
-    # A graceful stop deliberately leaves the kill-switch armed. Removing the
-    # package must not leave the machine offline, so clear the rules here.
-    if command -v nft >/dev/null 2>&1; then
-        $SUDO nft delete table inet whoisthat_ks >/dev/null 2>&1 || true
+    # Remove the desktop autostart entry written by the Desktop backend.
+    local -a xdg_configs=("$TARGET_HOME/.config")
+    if [ -n "${XDG_CONFIG_HOME:-}" ] && [ "${XDG_CONFIG_HOME#/}" != "$XDG_CONFIG_HOME" ]; then
+        xdg_configs+=("$XDG_CONFIG_HOME")
     fi
-    for ipt in iptables ip6tables; do
-        command -v "$ipt" >/dev/null 2>&1 || continue
-        while $SUDO "$ipt" -C OUTPUT -j WHOISTHAT_KS >/dev/null 2>&1; do
-            $SUDO "$ipt" -D OUTPUT -j WHOISTHAT_KS >/dev/null 2>&1 || break
-        done
-        $SUDO "$ipt" -F WHOISTHAT_KS >/dev/null 2>&1 || true
-        $SUDO "$ipt" -X WHOISTHAT_KS >/dev/null 2>&1 || true
+    local target_xdg_config
+    target_xdg_config=$(as_target sh -c 'printf "%s" "${XDG_CONFIG_HOME:-}"' 2>/dev/null || true)
+    if [ -n "$target_xdg_config" ] && [ "${target_xdg_config#/}" != "$target_xdg_config" ]; then
+        xdg_configs+=("$target_xdg_config")
+    fi
+    local autostart_desktop xdg_config
+    for xdg_config in "${xdg_configs[@]}"; do
+        autostart_desktop="$xdg_config/autostart/whoisthat-core.desktop"
+        if [ -f "$autostart_desktop" ] || [ -L "$autostart_desktop" ]; then
+            rm -f "$autostart_desktop"
+            info "Removed $autostart_desktop"
+        fi
     done
 
     local unit="$TARGET_HOME/.config/systemd/user/whoisthat-core.service"
@@ -567,7 +718,7 @@ uninstall_whoisthat() {
 
     local removed=0 dir bin
     for dir in "$BIN_DIR" "$LEGACY_BIN_DIR"; do
-        for bin in whoisthat whoisthat-core whoisthat-runner whoisthat-parser; do
+        for bin in whoisthat whoisthat-core whoisthat-runner whoisthat-run whoisthat-parser; do
             if [ -f "$dir/$bin" ]; then
                 if package_owns "$dir/$bin"; then
                     info "Leaving package-owned $dir/$bin in place"
@@ -932,7 +1083,7 @@ build_whoisthat() {
     cp "$src_dir/core/core/whoisthat-core" "$ARTIFACT_DIR/whoisthat-core"
     cp "$src_dir/pkg/whoisthat.desktop" "$ARTIFACT_DIR/whoisthat.desktop"
     mkdir -p "$ARTIFACT_DIR/lib/whoisthat"
-    for helper in cgroup-setup run-runner run-core install-init init-hook authorize-core; do
+    for helper in cgroup-setup run-runner run-core install-init init-hook authorize-core uninstall-cleanup; do
         [ -f "$src_dir/scripts/$helper" ] && cp "$src_dir/scripts/$helper" "$ARTIFACT_DIR/lib/whoisthat/$helper"
     done
     [ -d "$src_dir/pkg/init" ] && cp -R "$src_dir/pkg/init" "$ARTIFACT_DIR/lib/whoisthat/init"
@@ -984,6 +1135,10 @@ install_binaries() {
         exit 1
     fi
 
+    # Install root-owned helpers before authorizing/running them; never execute
+    # authorize-core from the user-writable extraction directory.
+    install_system_helpers
+
     # Stage both binaries as hidden files first: the pair is swapped only after
     # the new core has capabilities, so an interrupted or failed install never
     # leaves a new TUI next to an old, incompatible core.
@@ -999,18 +1154,17 @@ install_binaries() {
     info "Authorizing whoisthat-core for ${TARGET_USER}..."
     local target_uid
     target_uid=$(id -u "$TARGET_USER" 2>/dev/null || echo 0)
-    local authorize="$ARTIFACT_DIR/lib/whoisthat/authorize-core"
-    if [ "$target_uid" -ge 1000 ] && [ -f "$authorize" ]; then
-        if $SUDO sh "$authorize" --bin "$BIN_DIR/.whoisthat-core.new" --add "$TARGET_USER"; then
-            info "Capabilities and allowlist entry configured"
-        else
-            warn "could not authorize whoisthat-core; run: sudo /usr/lib/whoisthat/authorize-core --add $TARGET_USER"
-        fi
-    elif $SUDO setcap cap_net_admin,cap_net_raw,cap_setpcap=+ep "$BIN_DIR/.whoisthat-core.new" 2>/dev/null; then
-        info "Capabilities configured; authorize the user with authorize-core --add"
+    local installed_authorize="/usr/lib/whoisthat/authorize-core"
+    if [ "$target_uid" -lt 1000 ]; then
+        warn "Target user ${TARGET_USER} has no normal login uid (>= 1000); not applying capabilities."
+        warn "Run the installer as a regular user (with sudo) to enable TUN mode and the allowlist."
+    elif [ ! -x "$installed_authorize" ]; then
+        warn "Release archive has no authorize-core helper; not applying capabilities or allowlist."
+        warn "Install a current release, or run: sudo setcap cap_net_admin,cap_net_raw,cap_setpcap=+ep $BIN_DIR/whoisthat-core (after creating the allowlist in /etc/whoisthat/authorized.d)."
+    elif $SUDO "$installed_authorize" --bin "$BIN_DIR/.whoisthat-core.new" --add "$TARGET_USER"; then
+        info "Capabilities and allowlist entry configured"
     else
-        warn "setcap failed or filesystem does not support capabilities."
-        warn "Run 'whoisthat doctor' for the manual setup command."
+        warn "could not authorize whoisthat-core; run: sudo /usr/lib/whoisthat/authorize-core --add $TARGET_USER"
     fi
 
     # Back up the previous pair before the swap so verify_installation can
@@ -1074,8 +1228,7 @@ install_binaries() {
         warn "Could not refresh per-user desktop entries; run 'whoisthat link register'."
     fi
 
-install_shell_integration
-    install_system_helpers
+    install_shell_integration
     enable_init_services
 }
 
@@ -1087,13 +1240,17 @@ install_system_helpers() {
         warn "Release archive has no split-tunnel helpers (old release); skipping."
         return 0
     fi
+    if [ -n "$(find "$src" -type l -print -quit)" ]; then
+        err "Release helper tree contains symlinks; refusing to install."
+        exit 1
+    fi
     local lib=/usr/lib/whoisthat
     $SUDO mkdir -p "$lib"
     $SUDO cp -a "$src/." "$lib/"
     $SUDO chown -R root:root "$lib"
     $SUDO find "$lib" -maxdepth 1 -type f -exec chmod 755 {} +
     $SUDO find "$lib/init/openrc" "$lib/init/runit" -type f -exec chmod 755 {} + 2>/dev/null || true
-    $SUDO find "$lib/init/dinit" -type f -exec chmod 644 {} + 2>/dev/null || true
+    $SUDO find "$lib/init/dinit" "$lib/init/systemd" -type f -exec chmod 644 {} + 2>/dev/null || true
 }
 
 # On systemd hosts the TUI creates its unit. Elsewhere install-init sets up the
@@ -1108,12 +1265,12 @@ enable_init_services() {
     local lib=/usr/lib/whoisthat
     [ -x "$lib/install-init" ] || return 0
     if [ -x "$lib/cgroup-setup" ]; then
-        "$lib/cgroup-setup" "$user" || warn "cgroup-setup failed; split tunnelling may be unavailable"
+        $SUDO "$lib/cgroup-setup" "$user" || warn "cgroup-setup failed; split tunnelling may be unavailable"
     fi
-    "$lib/install-init" cgroup enable || warn "could not install the cgroup boot hook"
-    "$lib/install-init" runner enable "$user" "$TARGET_HOME" \
+    $SUDO "$lib/install-init" cgroup enable || warn "could not install the cgroup boot hook"
+    $SUDO "$lib/install-init" runner enable "$user" "$TARGET_HOME" \
         || warn "could not install whoisthat-runner"
-    "$lib/install-init" core enable "$user" "$TARGET_HOME" \
+    $SUDO "$lib/install-init" core enable "$user" "$TARGET_HOME" \
         || warn "could not install the whoisthat-core service"
 }
 
@@ -1172,6 +1329,72 @@ xray_version() {
         | grep -oE '[0-9]+(\.[0-9]+)+' || true
 }
 
+# Record the managed runtime digest that the core verifies before executing it.
+# Atomic temp+rename avoids following a pre-planted symlink in the user-owned
+# runtime directory.
+write_xray_digest() {
+    local dir=$1 bin=$2 sha tmp target_uid
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+        err "Xray runtime directory is missing or a symlink: $dir"
+        return 1
+    fi
+    if [ "$(id -u)" -eq 0 ] && [ -n "${TARGET_USER:-}" ] && [ "$TARGET_USER" != "root" ]; then
+        target_uid=$(id -u "$TARGET_USER" 2>/dev/null || echo "")
+        if [ -z "$target_uid" ] || [ "$(stat -c %u "$dir" 2>/dev/null || echo '')" != "$target_uid" ]; then
+            err "Xray runtime directory $dir is not owned by $TARGET_USER"
+            return 1
+        fi
+    fi
+    sha=$(sha256sum "$bin" | awk '{print $1}')
+    [ -n "$sha" ] || { err "cannot hash Xray binary $bin"; return 1; }
+    tmp=$(mktemp "$dir/.xray.sha256.XXXXXX") || { err "cannot create digest temp file"; return 1; }
+    if ! ( umask 077; printf '%s\n' "$sha" > "$tmp" ); then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 0600 "$tmp"
+    if [ "$(id -u)" -eq 0 ] && [ -n "${TARGET_USER:-}" ] && [ "$TARGET_USER" != "root" ]; then
+        chown "${TARGET_USER}:" "$tmp" 2>/dev/null || true
+    fi
+    mv -f "$tmp" "$dir/xray.sha256"
+}
+
+validate_runtime_dir() {
+    local dir=$1 target_uid
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+        err "Xray runtime directory is missing or a symlink: $dir"
+        return 1
+    fi
+    if [ "$(id -u)" -eq 0 ] && [ -n "${TARGET_USER:-}" ] && [ "$TARGET_USER" != "root" ]; then
+        target_uid=$(id -u "$TARGET_USER" 2>/dev/null || echo "")
+        if [ -z "$target_uid" ] || [ "$(stat -c %u "$dir" 2>/dev/null || echo '')" != "$target_uid" ]; then
+            err "Xray runtime directory $dir is not owned by $TARGET_USER"
+            return 1
+        fi
+    fi
+}
+
+# Install a binary into a user-owned runtime directory without following a
+# pre-planted destination symlink: copy to a fresh temp file, then rename.
+install_runtime_file() {
+    local src=$1 dest=$2 dir tmp
+    dir=$(dirname "$dest")
+    validate_runtime_dir "$dir" || return 1
+    [ -f "$src" ] || { err "runtime source is not a file: $src"; return 1; }
+    tmp=$(mktemp "$dir/.xray.bin.XXXXXX") || { err "cannot create temp file in $dir"; return 1; }
+    if ! cp "$src" "$tmp" || ! chmod 0755 "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if [ "$(id -u)" -eq 0 ] && [ -n "${TARGET_USER:-}" ] && [ "$TARGET_USER" != "root" ]; then
+        chown "${TARGET_USER}:" "$tmp" 2>/dev/null || true
+    fi
+    if ! mv -f "$tmp" "$dest"; then
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
 # Validate a system Xray candidate before executing/copying it: resolve
 # packaging symlinks, then require a regular root-owned file that is not
 # group/other writable. Prints the resolved path on success.
@@ -1199,13 +1422,20 @@ install_xray() {
 
     ensure_user_dir "$xray_dir"
     ensure_user_dir "$CONFIG_GEO_DIR"
+    validate_runtime_dir "$xray_dir" || return 1
+
+    if [ -L "$xray_bin" ]; then
+        warn "Removing symlinked Xray runtime path: $xray_bin"
+        rm -f "$xray_bin"
+    fi
 
     # 1. Check if already installed in isolated runtime directory
-    if [ -x "$xray_bin" ]; then
+    if [ -x "$xray_bin" ] && [ -f "$xray_bin" ] && [ ! -L "$xray_bin" ]; then
         local current_out current_ver
         current_out="$(as_target "$xray_bin" version 2>&1 || true)"
         current_ver=$(xray_version "$current_out")
         if [ "$current_ver" = "${XRAY_VERSION#v}" ]; then
+            write_xray_digest "$xray_dir" "$xray_bin"
             info "Xray-core matches pinned version ${XRAY_VERSION} in isolated runtime (${xray_bin})"
             return
         else
@@ -1228,8 +1458,7 @@ install_xray() {
 
     if [ -n "$sys_xray" ]; then
         info "Found matching system xray at ${sys_xray}, adopting into isolated runtime..."
-        cp -f "$sys_xray" "$xray_bin"
-        chmod 0755 "$xray_bin"
+        install_runtime_file "$sys_xray" "$xray_bin" || return 1
         # Also copy geo assets if available on system
         for geo_src in /usr/share/xray /usr/local/share/xray; do
             [ -f "${geo_src}/geoip.dat" ] && cp -f "${geo_src}/geoip.dat" "${xray_dir}/" && cp -f "${geo_src}/geoip.dat" "${CONFIG_GEO_DIR}/" 2>/dev/null || true
@@ -1238,6 +1467,7 @@ install_xray() {
         if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "root" ]; then
             chown -R "${TARGET_USER}:" "$xray_dir" "$CONFIG_GEO_DIR" 2>/dev/null || true
         fi
+        write_xray_digest "$xray_dir" "$xray_bin"
         info "Xray-core ready: $(as_target "$xray_bin" version 2>&1 | head -1 || true)"
         return
     fi
@@ -1257,13 +1487,20 @@ install_xray() {
         fi
 
         extract_zip "${tmp_dir}/${xray_zip}" "$tmp_dir"
+        [ -f "${tmp_dir}/xray" ] || {
+            rm -rf "$tmp_dir"
+            err "Xray archive did not contain an xray binary."
+            exit 1
+        }
+        # python3 -m zipfile does not restore Unix mode bits.
+        chmod 0755 "${tmp_dir}/xray"
         extracted_version=$(xray_version "$(as_target "${tmp_dir}/xray" version 2>&1 || true)")
         if [ "$extracted_version" != "${XRAY_VERSION#v}" ]; then
             rm -rf "$tmp_dir"
             err "Extracted Xray version '${extracted_version:-unknown}' does not match pinned ${XRAY_VERSION}."
             exit 1
         fi
-        install -Dm755 "${tmp_dir}/xray" "$xray_bin"
+        install_runtime_file "${tmp_dir}/xray" "$xray_bin" || { rm -rf "$tmp_dir"; exit 1; }
 
         # Install bundled geo assets into isolated runtime & config geo directory
         [ -f "${tmp_dir}/geoip.dat" ] && cp -f "${tmp_dir}/geoip.dat" "${xray_dir}/geoip.dat" && cp -f "${tmp_dir}/geoip.dat" "${CONFIG_GEO_DIR}/geoip.dat"
@@ -1272,6 +1509,7 @@ install_xray() {
         if [ "$(id -u)" -eq 0 ] && [ "$TARGET_USER" != "root" ]; then
             chown -R "${TARGET_USER}:" "$xray_dir" "$CONFIG_GEO_DIR" 2>/dev/null || true
         fi
+        write_xray_digest "$xray_dir" "$xray_bin"
 
         rm -rf "$tmp_dir"
         info "Isolated Xray-core installed: $(as_target "$xray_bin" version 2>&1 | head -1 || true)"
@@ -1300,8 +1538,12 @@ check_disk_space() {
 # --- post-install verification -----------------------------------------------
 verify_installation() {
     local tui core
-    tui=$(as_target "$BIN_DIR/whoisthat" --version 2>/dev/null | head -1 || true)
-    core=$(as_target "$BIN_DIR/whoisthat-core" --version 2>/dev/null | head -1 || true)
+    local -a ver_timeout=()
+    if command -v timeout >/dev/null 2>&1; then
+        ver_timeout=(timeout 5)
+    fi
+    tui=$(as_target "${ver_timeout[@]}" "$BIN_DIR/whoisthat" --version 2>/dev/null | head -1 || true)
+    core=$(as_target "${ver_timeout[@]}" "$BIN_DIR/whoisthat-core" --version 2>/dev/null | head -1 || true)
 
     if [ -z "$core" ]; then
         # File capabilities make the binary impossible to exec when the
@@ -1310,7 +1552,7 @@ verify_installation() {
         local probe="$WORK_DIR/whoisthat-core.probe"
         if cp "$BIN_DIR/whoisthat-core" "$probe" 2>/dev/null; then
             chmod +x "$probe"
-            core=$(as_target "$probe" --version 2>/dev/null | head -1 || true)
+            core=$(as_target "${ver_timeout[@]}" "$probe" --version 2>/dev/null | head -1 || true)
             if [ -n "$core" ]; then
                 warn "whoisthat-core cannot run with file capabilities in this environment."
                 warn "TUN mode needs NET_ADMIN and NET_RAW in the bounding set (containers need --cap-add)."
@@ -1318,7 +1560,16 @@ verify_installation() {
         fi
     fi
 
-    if [ -z "$tui" ] || [ -z "$core" ]; then
+    local version_error=""
+    if [ -n "$tui" ] && [ -n "$core" ] && [ -n "$RESOLVED_RELEASE_TAG" ] &&
+       [ "${INSTALL_FROM_SOURCE:-false}" != "true" ]; then
+        if ! tui_version_matches_tag "$tui" "$RESOLVED_RELEASE_TAG"; then
+            version_error="Installed TUI version does not match release ${RESOLVED_RELEASE_TAG}: ${tui}"
+        fi
+    fi
+
+    if [ -z "$tui" ] || [ -z "$core" ] || [ -n "$version_error" ]; then
+        [ -z "$version_error" ] || err "$version_error"
         err "Installed binaries did not run:"
         err "  whoisthat: ${tui:-<no output>}"
         err "  whoisthat-core: ${core:-<no output>}"
@@ -1330,8 +1581,8 @@ verify_installation() {
                 fi
             done
             # Restored core lost its file capabilities in the copy; re-authorize.
-            if [ -f "$PREV_DIR/whoisthat-core" ] && [ -f "$ARTIFACT_DIR/lib/whoisthat/authorize-core" ]; then
-                $SUDO sh "$ARTIFACT_DIR/lib/whoisthat/authorize-core" --bin "$BIN_DIR/whoisthat-core" --add "$TARGET_USER" >/dev/null 2>&1 || \
+            if [ -f "$PREV_DIR/whoisthat-core" ] && [ -x /usr/lib/whoisthat/authorize-core ]; then
+                $SUDO /usr/lib/whoisthat/authorize-core --bin "$BIN_DIR/whoisthat-core" --add "$TARGET_USER" >/dev/null 2>&1 || \
                     warn "re-authorization failed; run: sudo /usr/lib/whoisthat/authorize-core --add $TARGET_USER"
             fi
             err "Previous working binaries restored. Fix the cause and retry."

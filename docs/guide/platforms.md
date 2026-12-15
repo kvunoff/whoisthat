@@ -157,11 +157,13 @@ runner. On non-systemd hosts it talks to the per-user runner instead; the full
 comparison, cgroup paths and failure modes are in
 [Split Tunneling](/usage/split-tunnel#launch-backends).
 
-`whoisthat-runner` is started at boot by init inside
-`/sys/fs/cgroup/whoisthat-<uid>` and runs as your user. `whoisthat run` talks to
-it over `/run/whoisthat/<uid>/whoisthat/runner.sock` (0600); forked applications
-inherit the cgroup. No sudo or password is involved. It is not installed on
-systemd hosts (`install-init runner enable` refuses there).
+`whoisthat-runner` is started at boot by init. A small init-launched root
+wrapper (`run-runner`) puts the child in `/sys/fs/cgroup/whoisthat-<uid>` and
+immediately drops to your user; the runner process itself runs as your user.
+`whoisthat run` talks to it over `/run/whoisthat/<uid>/whoisthat/runner.sock`
+(0600); forked applications inherit the cgroup. No sudo or password is involved.
+It is not installed on systemd hosts (`install-init runner enable` refuses
+there).
 
 If the runner is not running, `whoisthat run` fails with the command needed to
 start it. The native "move the process into the cgroup" path is not used: the
@@ -184,7 +186,9 @@ whoisthat autostart disable
 - `init` writes `~/.config/whoisthat/autostart`; the init service starts the
   core at boot. No root prompt is needed for the toggle.
 - `desktop` writes `~/.config/autostart/whoisthat-core.desktop`; it needs a
-  graphical session and uses the same runtime directory as the TUI.
+  graphical session and relies on the same session `XDG_RUNTIME_DIR` as the
+  TUI (the canonical init path wins when configured), so both derive the same
+  runtime directory.
 - `whoisthat systemd …` is a legacy command and forces the systemd backend.
 
 `core-stop` is session-scoped: the boot hook clears it, so `core stop` lasts
