@@ -16,12 +16,25 @@ on:
         description: 'PPA revision suffix for retrying an already-uploaded series (default 1)'
         required: false
         default: '1'
+      packages:
+        description: 'Packaging channels to publish; none = verify/backfill release assets only'
+        required: false
+        type: choice
+        default: none
+        options:
+          - none
+          - all
+          - aur
+          - aur-bin
+          - ppa
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  # Serialize all release runs: two different tags/dispatches must not race
+  # on shared core-v* assets, SHA256SUMS or GitHub Latest.
+  group: release
   cancel-in-progress: false
 
 env:
@@ -38,6 +51,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Validate dispatch tag
         if: github.event_name == 'workflow_dispatch'
@@ -55,6 +69,8 @@ jobs:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -63,8 +79,76 @@ jobs:
           go-version-file: core/core/go.mod
           cache-dependency-path: core/core/go.sum
 
+      - name: Wait for green CI on tagged commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          # Leave headroom before the 30-minute job timeout.
+          deadline=$((SECONDS + 1500))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            rid=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${sha}&branch=main&event=push&per_page=10" \
+              --jq '[.workflow_runs[] | select(.name == "CI")] | first | "\(.id // "") \(.status // "") \(.conclusion // "")"' \
+              2>/dev/null || true)
+            case "${rid:-}" in
+              ""|"null null "*) rid="" ;;
+            esac
+            if [ -n "${rid:-}" ]; then
+              read -r _ status conclusion <<< "$rid"
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" = "success" ]; then
+                  echo "CI green for $sha"
+                  exit 0
+                fi
+                echo "CI failed/cancelled for $sha (conclusion: ${conclusion:-none})" >&2
+                exit 1
+              fi
+            fi
+            sleep 30
+          done
+          echo "timed out waiting for CI on $sha" >&2
+          exit 1
+
       - name: Version files match the tag
         run: ./scripts/check-versions.sh --tag "$TAG"
+
+      - name: Refuse packaging from tags predating the AUR guard
+        if: github.event_name == 'workflow_dispatch' && inputs.packages != '' && inputs.packages != 'none'
+        run: |
+          if ! grep -q 'refusing to downgrade AUR' scripts/package/_common.sh; then
+            echo "tag $TAG predates the AUR downgrade guard; refusing packaging dispatch" >&2
+            echo "publish a new release or dispatch with packages=none" >&2
+            exit 1
+          fi
+
+      - name: Local verification for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          # Older tags may predate optional verification scripts and may not
+          # satisfy current-toolchain lint gates; run what their layout supports.
+          run_if_present() {
+            if [ -f "$1" ]; then
+              "$1"
+            else
+              echo "skipping missing $1 (older tag layout)" >&2
+            fi
+          }
+          run_if_present ./scripts/check-docs.sh
+          if [ -f scripts/check-swallowed-errors.sh ] && [ -f scripts/lint-shell.sh ]; then
+            ./scripts/check-swallowed-errors.sh
+            test -z "$(gofmt -l core/core)"
+            cargo fmt --all --check
+            cargo clippy --all-targets --no-deps --locked -- -D warnings
+            if command -v shellcheck >/dev/null 2>&1; then
+              ./scripts/lint-shell.sh
+            fi
+            ( cd core/core && go mod tidy -diff )
+          else
+            echo "older tag layout: skipping current-toolchain format/clippy/shellcheck gates" >&2
+          fi
 
       - name: Rust tests
         run: cargo test --locked
@@ -245,6 +329,9 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -257,21 +344,41 @@ jobs:
           merge-multiple: true
           path: dist
 
+      # Verify provenance before anything is uploaded or attached to a
+      # published release, so an unverified artifact can never become public.
+      - name: Verify build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/whoisthat-linux-*.tar.gz dist/whoisthat-core-linux-*.tar.gz dist/*.deb dist/*.rpm)
+          [ "${#files[@]}" -gt 0 ] || { echo "no release artifacts to verify" >&2; exit 1; }
+          for f in "${files[@]}"; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+
       - name: Upload assets
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-
-          CORE_VERSION=$(sed -n 's/^const CoreVersion = "\([^"]*\)"$/\1/p' core/core/lib/version/version.go | head -n1)
-          CORE_TAG="core-v${CORE_VERSION}"
-          echo "CORE_TAG=${CORE_TAG}" >> "$GITHUB_ENV"
 
           mkdir -p release/bundle release/core
           cp dist/whoisthat-linux-*.tar.gz dist/whoisthat_*.deb dist/whoisthat-*.rpm release/bundle/
           cp dist/whoisthat-core-linux-*.tar.gz release/core/
           ( cd release/bundle && sha256sum -- * > SHA256SUMS )
           ( cd release/core && sha256sum -- * > SHA256SUMS )
+
+          CORE_TAG=""
+          if [ -f core/core/lib/version/version.go ]; then
+            CORE_VERSION=$(sed -n 's/^const CoreVersion = "\([^"]*\)"$/\1/p' core/core/lib/version/version.go | head -n1)
+            [ -n "$CORE_VERSION" ] && CORE_TAG="core-v${CORE_VERSION}"
+          fi
+          echo "CORE_TAG=${CORE_TAG}" >> "$GITHUB_ENV"
 
           ensure_release() {
             local tag=$1
@@ -328,19 +435,27 @@ jobs:
             rm -rf "$tmp"
           }
 
-          ensure_release "$CORE_TAG"
+          if [ -n "$CORE_TAG" ]; then
+            ensure_release "$CORE_TAG"
+          fi
           ensure_release "$TAG"
 
           # A TUI-only release reuses an already published core-v* release;
           # upload_assets verifies it and skips it instead of overwriting.
           ATTACHED=0
-          upload_assets "$CORE_TAG" release/core
+          if [ -n "$CORE_TAG" ]; then
+            upload_assets "$CORE_TAG" release/core
+          fi
           upload_assets "$TAG" release/bundle
 
           # A backfill into a published release needs a matching SHA256SUMS;
           # otherwise install.sh refuses the newly attached file.
           if [ "$ATTACHED" -eq 1 ]; then
-            for pair in "$CORE_TAG:release/core" "$TAG:release/bundle"; do
+            pairs=("$TAG:release/bundle")
+            if [ -n "$CORE_TAG" ]; then
+              pairs=("$CORE_TAG:release/core" "${pairs[@]}")
+            fi
+            for pair in "${pairs[@]}"; do
               tag=${pair%%:*}
               dir=${pair#*:}
               if [ "$(gh release view "$tag" --json isDraft -q .isDraft)" = "false" ]; then
@@ -349,81 +464,129 @@ jobs:
             done
           fi
 
-          # Verify provenance before publishing the drafts. Every attested
-          # asset is checked; SHA256SUMS is generated here, carries no
-          # attestation, and is covered by recomputing hashes from the
-          # attested files above.
-          for f in dist/whoisthat-linux-*.tar.gz dist/whoisthat-core-linux-*.tar.gz dist/*.deb dist/*.rpm; do
-            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
-          done
-
           latest_v_tag() {
-            gh release list --exclude-drafts --limit 100 --json tagName -q '.[].tagName' |
-              grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
-              sort -V |
-              tail -n1
+            local raw
+            raw=$(gh release list --exclude-drafts --limit 100 --json tagName,isPrerelease \
+              -q '.[] | select(.isPrerelease == false) | .tagName') || return 1
+            printf '%s\n' "$raw" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
+              sort -V | tail -n1 || true
           }
-          LATEST_BEFORE=$(latest_v_tag || true)
+          if ! LATEST_BEFORE=$(latest_v_tag); then
+            echo "cannot read published releases; refusing to update Latest" >&2
+            exit 1
+          fi
 
           publish_if_draft() {
-            local tag=$1
+            local tag=$1 latest_arg=${2:-}
             if [ "$(gh release view "$tag" --json isDraft -q .isDraft)" = "true" ]; then
-              gh release edit "$tag" --draft=false
+              if [ -n "$latest_arg" ]; then
+                gh release edit "$tag" --draft=false "$latest_arg"
+              else
+                gh release edit "$tag" --draft=false
+              fi
             fi
           }
-          publish_if_draft "$CORE_TAG"
-          publish_if_draft "$TAG"
 
-          # core-v* must never steal Latest from the bundle release.
+          # core-v* must never steal Latest. For v*, only the newest published
+          # v* may be Latest (an old-tag backfill must not move it).
+          v_latest="--latest=false"
           if [ "$LATEST_BEFORE" = "$TAG" ] ||
              [ "$(printf '%s\n%s\n' "${LATEST_BEFORE:-0.0.0}" "$TAG" | sort -V | tail -n1)" = "$TAG" ]; then
+            v_latest="--latest"
+          fi
+          if [ -n "$CORE_TAG" ]; then
+            publish_if_draft "$CORE_TAG" --latest=false
+          fi
+          publish_if_draft "$TAG" "$v_latest"
+          if [ "$v_latest" = "--latest" ]; then
             gh release edit "$TAG" --latest
           fi
 
   publish-packages:
     name: Publish ${{ matrix.target }}
     needs: publish
+    if: github.event_name == 'push' || (inputs.packages != '' && inputs.packages != 'none')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+      attestations: read
     strategy:
       fail-fast: false
       matrix:
         target: [aur, aur-bin, ppa]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - name: Select channel
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PACKAGES: ${{ inputs.packages }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] || [ "$PACKAGES" = "all" ] || [ "$PACKAGES" = "$TARGET" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v7
+        if: steps.select.outputs.enabled == 'true'
         with:
           ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: dist-*
-          merge-multiple: true
-          path: dist
+      - name: Refuse packaging from tags predating the AUR guard
+        if: steps.select.outputs.enabled == 'true'
+        run: |
+          if ! grep -q 'refusing to downgrade AUR' scripts/package/_common.sh; then
+            echo "tag $TAG predates the AUR downgrade guard; refusing packaging dispatch" >&2
+            echo "publish a new release or dispatch with packages=none" >&2
+            exit 1
+          fi
+
+      - name: Download published release assets
+        if: steps.select.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          rm -rf release-dist
+          mkdir -p release-dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release-dist
+          [ -f release-dist/SHA256SUMS ] || { echo "missing release SHA256SUMS" >&2; exit 1; }
+          ( cd release-dist && sha256sum -c SHA256SUMS )
+          shopt -s nullglob
+          tarballs=(release-dist/whoisthat-linux-*.tar.gz)
+          [ "${#tarballs[@]}" -eq 2 ] || { echo "expected amd64 and arm64 bundle archives" >&2; exit 1; }
+          for f in "${tarballs[@]}"; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
 
       - name: Install packaging tools
+        if: steps.select.outputs.enabled == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq debhelper devscripts dpkg-dev dput gnupg python3-paramiko
 
       - name: Publish
+        if: steps.select.outputs.enabled == 'true'
         env:
           # One SSH key for AUR and Launchpad SFTP; AUR_SSH_KEY is a legacy fallback.
           PACKAGING_SSH_KEY: ${{ secrets.PACKAGING_SSH_KEY }}
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-          LAUNCHPAD_GPG_KEY: ${{ secrets.LAUNCHPAD_GPG_KEY }}
-          LAUNCHPAD_GPG_PASSPHRASE: ${{ secrets.LAUNCHPAD_GPG_PASSPHRASE }}
-          LAUNCHPAD_GPG_KEYID: ${{ secrets.LAUNCHPAD_GPG_KEYID }}
+          LAUNCHPAD_GPG_KEY: ${{ matrix.target == 'ppa' && secrets.LAUNCHPAD_GPG_KEY || '' }}
+          LAUNCHPAD_GPG_PASSPHRASE: ${{ matrix.target == 'ppa' && secrets.LAUNCHPAD_GPG_PASSPHRASE || '' }}
+          LAUNCHPAD_GPG_KEYID: ${{ matrix.target == 'ppa' && secrets.LAUNCHPAD_GPG_KEYID || '' }}
           SERIES: ${{ inputs.series }}
           DEB_REV: ${{ inputs.deb-rev || '1' }}
         run: |
-          args=(--tag "$TAG" --publish)
-          if [ -n "${SERIES:-}" ]; then
-            args+=(--series "$SERIES")
-          fi
+          args=(--tag "$TAG" --publish --artifacts "$GITHUB_WORKSPACE/release-dist")
           if [ "${{ matrix.target }}" = "ppa" ]; then
+            if [ -n "${SERIES:-}" ]; then
+              args+=(--series "$SERIES")
+            fi
             args+=(--deb-rev "${DEB_REV:-1}")
           fi
           ./scripts/package.sh "${{ matrix.target }}" "${args[@]}"
@@ -463,49 +626,58 @@ jobs:
           set -euo pipefail
           curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh" -o /tmp/install.sh
           bash /tmp/install.sh --release "$TAG"
-          whoisthat --version
-          whoisthat-core --version
+          timeout 5 whoisthat --version
+          timeout 5 whoisthat-core --version
 
   verify-published:
     name: Verify published channels
-    needs: [publish-packages, install-smoke]
+    needs: [publish, publish-packages, install-smoke]
+    if: >-
+      always() &&
+      needs.publish.result == 'success' &&
+      (needs.publish-packages.result == 'success' || needs.publish-packages.result == 'skipped') &&
+      (needs.install-smoke.result == 'success' || needs.install-smoke.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Verify GitHub release and AUR packages
+      - name: Checkout verification scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || env.SOURCE_REF }}
+          persist-credentials: false
+
+      - name: Verify GitHub release and channels
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ env.TAG }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.TAG }}
+          PACKAGES: ${{ github.event_name == 'workflow_dispatch' && inputs.packages || 'all' }}
         run: |
           set -euo pipefail
-          VERSION=${VERSION#v}
-          [ "$(gh release view "v$VERSION" --json isDraft -q .isDraft)" = "false" ] ||
-            { echo "release v$VERSION is still a draft" >&2; exit 1; }
-          [ "$(gh release view "v$VERSION" --json isLatest -q .isLatest)" = "true" ] ||
-            { echo "release v$VERSION is not GitHub Latest" >&2; exit 1; }
-          for asset in "whoisthat-linux-amd64.tar.gz" "whoisthat-linux-arm64.tar.gz"; do
-            gh release view "v$VERSION" --json assets --jq '.assets[].name' |
-              grep -qx "$asset" || { echo "missing asset $asset" >&2; exit 1; }
-          done
-
-          check_aur() {
-            local repo="$1" dir="$RUNNER_TEMP/aur-$1" attempt
-            for attempt in 1 2 3 4 5; do
-              rm -rf "$dir"
-              if git clone -q --depth 1 "https://aur.archlinux.org/${repo}.git" "$dir" 2>/dev/null &&
-                 grep -qx "pkgver=$VERSION" "$dir/PKGBUILD" &&
-                 grep -Eq '^pkgrel=[0-9]+$' "$dir/PKGBUILD"; then
-                echo "$repo: pkgver=$VERSION ok"
-                return 0
-              fi
-              echo "$repo: not visible yet (attempt $attempt), retrying" >&2
-              sleep 10
-            done
-            echo "$repo: pkgver=$VERSION not found in live AUR repo" >&2
-            return 1
-          }
-          check_aur whoisthat
-          check_aur whoisthat-bin
-          echo "Published channels verified for v$VERSION (PPA is verified asynchronously by ppa-verify.yml)."
+          git fetch --force --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          PKGREL=1
+          if git cat-file -e "${TAG}^{commit}:pkg/aur/PKGBUILD" 2>/dev/null; then
+            PKGREL=$(git show "${TAG}^{commit}:pkg/aur/PKGBUILD" |
+              sed -n 's/^pkgrel=//p' | head -n1)
+          fi
+          [ -n "$PKGREL" ] || { echo "cannot read pkgrel from $TAG" >&2; exit 1; }
+          export PKGREL TAG
+          if git cat-file -e "${TAG}^{commit}:core/core/lib/version/version.go" 2>/dev/null; then
+            CORE_VERSION=$(git show "${TAG}^{commit}:core/core/lib/version/version.go" |
+              sed -n 's/^const CoreVersion = "\([^"]*\)"$/\1/p' | head -n1)
+            [ -n "$CORE_VERSION" ] || { echo "cannot read CoreVersion from $TAG" >&2; exit 1; }
+            export CORE_TAG="core-v${CORE_VERSION}"
+          else
+            echo "no core-v release in this pre-split tag layout; skipping core check"
+            export CORE_TAG=""
+          fi
+          case "$PACKAGES" in
+            all) export AUR_CHANNELS="aur,aur-bin" ;;
+            aur) export AUR_CHANNELS="aur" ;;
+            aur-bin) export AUR_CHANNELS="aur-bin" ;;
+            *) export AUR_CHANNELS="" ;;
+          esac
+          ./scripts/check-published-channels.sh
+          echo "Published channels verified for $TAG (PPA is verified asynchronously by ppa-verify.yml)."

@@ -69,6 +69,15 @@ gh() {
             ;;
         "release create")
             ;;
+        "release edit")
+            shift 2
+            printf 'edit %s\n' "$*" >> "$UPLOAD_LOG"
+            ;;
+        "release list")
+            printf '%s\n' "$*" >> "$TMP/gh-list-args"
+            [ "${GH_LIST_FAIL:-0}" = 1 ] && return 1
+            printf '%s\n' "${GH_RELEASE_LIST_DATA:-}" | awk '$2 != "true" { print $1 }'
+            ;;
         *)
             return 1
             ;;
@@ -117,6 +126,51 @@ cp "$TMP/dist/b.txt" "$STORE/"
 if upload_assets v1.2.3 "$TMP/dist"; then pass "existing assets accepted"; else bad "existing assets rejected"; fi
 [ "$(cat "$STORE/a.txt")" = "tampered" ] && pass "existing asset not overwritten" || bad "existing asset was overwritten"
 [ ! -s "$UPLOAD_LOG" ] && pass "nothing uploaded when every asset exists" || bad "unexpected upload"
+
+printf '\npublish_if_draft latest handling\n'
+extract_fn publish_if_draft
+reset_case
+DRAFT=true
+publish_if_draft core-v0.6.0 --latest=false
+grep -q 'edit core-v0.6.0 --draft=false --latest=false' "$UPLOAD_LOG" &&
+    pass "core publishes with --latest=false" || bad "core latest flag missing"
+: > "$UPLOAD_LOG"
+DRAFT=true
+publish_if_draft v1.2.4 --latest
+grep -q 'edit v1.2.4 --draft=false --latest' "$UPLOAD_LOG" &&
+    pass "new bundle publishes with --latest" || bad "bundle latest flag missing"
+: > "$UPLOAD_LOG"
+DRAFT=true
+publish_if_draft v1.2.3 --latest=false
+grep -q 'edit v1.2.3 --draft=false --latest=false' "$UPLOAD_LOG" &&
+    pass "old bundle publishes with --latest=false" || bad "old bundle latest=false missing"
+: > "$UPLOAD_LOG"
+DRAFT=false
+publish_if_draft v1.2.4 --latest
+[ ! -s "$UPLOAD_LOG" ] && pass "published release is not re-edited" || bad "published release edited"
+
+printf '\nlatest_v_tag fail-closed and prerelease filtering\n'
+extract_fn latest_v_tag
+: > "$TMP/gh-list-args"
+GH_LIST_FAIL=1
+if latest_v_tag >/dev/null 2>&1; then lost=""; else lost="fail"; fi
+[ "$lost" = "fail" ] && pass "gh release list failure propagates" || bad "latest_v_tag swallowed API failure"
+GH_LIST_FAIL=0
+GH_RELEASE_LIST_DATA=$'v1.2.3 false\nv1.3.0 true\ncore-v0.4.5 false\n'
+latest=$(latest_v_tag)
+[ "$latest" = "v1.2.3" ] && pass "newest stable v* selected, prerelease ignored" || bad "latest_v_tag returned '$latest'"
+grep -q -- '--json tagName,isPrerelease' "$TMP/gh-list-args" &&
+    pass "release list requests isPrerelease" || bad "release list does not filter prereleases"
+
+printf '\nprovenance is verified before upload\n'
+verify_line=$(grep -n -- '- name: Verify build provenance' "$WORKFLOW" | head -1 | cut -d: -f1)
+upload_line=$(grep -n -- '- name: Upload assets' "$WORKFLOW" | head -1 | cut -d: -f1)
+[ -n "$verify_line" ] && [ -n "$upload_line" ] && [ "$verify_line" -lt "$upload_line" ] &&
+    pass "verify step precedes upload step" || bad "provenance verification is not before upload"
+grep -q -- '--signer-workflow' "$WORKFLOW" &&
+    pass "attestation pins signer workflow" || bad "attestation signer workflow not pinned"
+grep -q 'predates the AUR downgrade guard' "$WORKFLOW" &&
+    pass "packaging dispatch rejects tags without AUR guard" || bad "AUR guard preflight missing"
 
 printf '\n'
 if [ "$fail" -ne 0 ]; then

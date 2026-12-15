@@ -105,7 +105,11 @@ build() {
     orig="$WORKDIR/ppa/whoisthat_${VERSION}.orig.tar.gz"
     mkdir -p "$WORKDIR/ppa/orig/whoisthat-$VERSION"
     cp -a "$WORKDIR/dist" "$WORKDIR/ppa/orig/whoisthat-$VERSION/dist"
-    tar -czf "$orig" -C "$WORKDIR/ppa/orig" "whoisthat-$VERSION"
+    # Deterministic archive: Launchpad keeps one orig tarball per
+    # archive+version, so --deb-rev retries must produce identical bytes.
+    ( cd "$WORKDIR/ppa/orig" && \
+        tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 \
+            --numeric-owner -cf - "whoisthat-$VERSION" ) | gzip -n > "$orig"
 
     for series in "${list[@]}"; do
         series=$(printf '%s' "$series" | tr -d '[:space:]')
