@@ -1,5 +1,6 @@
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::net::IpAddr;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -42,27 +43,37 @@ pub(super) async fn check_ipc_and_daemon(cfg: &AppConfig) -> CheckCategory {
         Endpoint::Unix(sock_path) => {
             let p = Path::new(sock_path);
             if p.exists() {
-                if let Ok(meta) = fs::metadata(p) {
+                if let Ok(meta) = fs::symlink_metadata(p) {
                     let is_sock = meta.file_type().is_socket();
                     let mode = meta.permissions().mode() & 0o777;
-                    if is_sock {
-                        if mode == 0o600 {
-                            items.push(CheckItem::pass(
-                                "IPC socket",
-                                format!("{} (mode 0600, secure)", sock_path),
-                            ));
-                        } else {
-                            items.push(CheckItem::warn(
-                                "IPC socket",
-                                format!("{} (mode {:04o}, expected 0600)", sock_path, mode),
-                                Some(format!("chmod 0600 {}", sock_path)),
-                            ));
-                        }
-                    } else {
+                    let expected_uid = crate::config::uid();
+                    if meta.file_type().is_symlink() || !is_sock {
                         items.push(CheckItem::fail(
                             "IPC socket",
                             format!("{} exists but is not a unix domain socket", sock_path),
                             Some(format!("rm -f {}", sock_path)),
+                        ));
+                    } else if meta.uid() != expected_uid {
+                        items.push(CheckItem::fail(
+                            "IPC socket",
+                            format!(
+                                "{} is owned by uid {}, expected {}",
+                                sock_path,
+                                meta.uid(),
+                                expected_uid
+                            ),
+                            Some(format!("rm -f {}", sock_path)),
+                        ));
+                    } else if mode == 0o600 {
+                        items.push(CheckItem::pass(
+                            "IPC socket",
+                            format!("{} (mode 0600, uid {}, secure)", sock_path, meta.uid()),
+                        ));
+                    } else {
+                        items.push(CheckItem::warn(
+                            "IPC socket",
+                            format!("{} (mode {:04o}, expected 0600)", sock_path, mode),
+                            Some(format!("chmod 0600 {}", sock_path)),
                         ));
                     }
                 } else {
@@ -76,10 +87,61 @@ pub(super) async fn check_ipc_and_daemon(cfg: &AppConfig) -> CheckCategory {
             }
         }
         Endpoint::Tcp { host, port } => {
-            items.push(CheckItem::info(
-                "IPC transport",
-                format!("TCP mode configured on {}:{}", host, port),
-            ));
+            let loopback = host.eq_ignore_ascii_case("localhost")
+                || host
+                    .parse::<IpAddr>()
+                    .map(|ip| ip.is_loopback())
+                    .unwrap_or(false);
+            if loopback {
+                items.push(CheckItem::info(
+                    "IPC transport",
+                    format!("TCP mode configured on {}:{}", host, port),
+                ));
+            } else {
+                items.push(CheckItem::fail(
+                    "IPC transport",
+                    format!("TCP host {host} is not loopback"),
+                    Some("Set core_host to 127.0.0.1 or disable TCP mode".into()),
+                ));
+            }
+            let token = crate::config::ipc_token_path();
+            let token_path = Path::new(&token);
+            match fs::symlink_metadata(token_path) {
+                Ok(meta) if meta.file_type().is_symlink() => items.push(CheckItem::fail(
+                    "IPC token",
+                    format!("{token} is a symlink"),
+                    Some(format!("rm -f {token}")),
+                )),
+                Ok(meta) if !meta.is_file() || meta.uid() != crate::config::uid() => {
+                    items.push(CheckItem::fail(
+                        "IPC token",
+                        format!(
+                            "{token} must be a regular file owned by uid {}",
+                            crate::config::uid()
+                        ),
+                        Some("Restart whoisthat-core to recreate the token".into()),
+                    ));
+                }
+                Ok(meta) if meta.permissions().mode() & 0o777 != 0o600 => {
+                    items.push(CheckItem::warn(
+                        "IPC token",
+                        format!(
+                            "{token} mode is {:04o}, expected 0600",
+                            meta.permissions().mode() & 0o777
+                        ),
+                        Some(format!("chmod 0600 {token}")),
+                    ));
+                }
+                Ok(_) => items.push(CheckItem::pass(
+                    "IPC token",
+                    format!("{token} (mode 0600, owned by uid {})", crate::config::uid()),
+                )),
+                Err(_) => items.push(CheckItem::warn(
+                    "IPC token",
+                    format!("{token} is missing while TCP mode is enabled"),
+                    Some("Restart whoisthat-core to create the IPC token".into()),
+                )),
+            }
         }
     }
 

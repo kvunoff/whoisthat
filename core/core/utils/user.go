@@ -2,10 +2,8 @@ package utils
 
 import (
 	"os"
-	"os/exec"
 	"os/user"
 	"strconv"
-	"strings"
 	"sync"
 )
 
@@ -21,14 +19,6 @@ func RealUserUid() int {
 	if s := os.Getenv("PKEXEC_UID"); s != "" {
 		if uid, err := strconv.Atoi(s); err == nil && uid > 0 {
 			return uid
-		}
-	}
-	if out, err := exec.Command("logname").Output(); err == nil {
-		username := strings.TrimSpace(string(out))
-		if u, err := user.Lookup(username); err == nil {
-			if uid, err := strconv.Atoi(u.Uid); err == nil && uid > 0 {
-				return uid
-			}
 		}
 	}
 	if s := os.Getenv("SUDO_USER"); s != "" {

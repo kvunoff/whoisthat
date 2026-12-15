@@ -258,32 +258,110 @@ pub(crate) const AUTH_DIR: &str = "/etc/whoisthat/authorized.d";
 
 /// True when the allowlist contains a safe entry for this effective uid.
 pub(crate) fn authorized() -> bool {
-    authorized_entry(Path::new(AUTH_DIR), effective_uid(), 0)
+    authorized_root_entry(Path::new(AUTH_DIR), effective_uid(), 0)
+}
+
+/// Human-readable reason the allowlist check failed, for doctor output.
+pub(crate) fn authorization_problem() -> Option<String> {
+    authorized_root_entry_error(Path::new(AUTH_DIR), effective_uid(), 0).err()
 }
 
 /// True when the host-wide core lock exists. The core refuses to start with
 /// capabilities without it, so the TUI must re-run authorize-core when it is
 /// missing (for example after a manual delete or a broken upgrade).
 pub(crate) fn run_lock_present() -> bool {
-    run_lock_present_at(Path::new("/var/lib/whoisthat/run.lock"))
+    run_lock_at(Path::new("/var/lib/whoisthat/run.lock"), 0).is_ok()
 }
 
-fn run_lock_present_at(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|meta| meta.is_file() && !meta.file_type().is_symlink())
-        .unwrap_or(false)
+/// Human-readable reason the host-wide lock check failed, for doctor output.
+pub(crate) fn run_lock_problem() -> Option<String> {
+    run_lock_at(Path::new("/var/lib/whoisthat/run.lock"), 0).err()
 }
 
-fn authorized_entry(dir: &Path, name_uid: u32, owner_uid: u32) -> bool {
+fn trusted_root_dir(dir: &Path, owner_uid: u32) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{} is a symlink", dir.display()));
+    }
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    if meta.uid() != owner_uid {
+        return Err(format!(
+            "{} is owned by uid {}, expected {owner_uid}",
+            dir.display(),
+            meta.uid()
+        ));
+    }
+    if meta.permissions().mode() & 0o022 != 0 {
+        return Err(format!("{} is writable by group or others", dir.display()));
+    }
+    Ok(())
+}
+
+fn run_lock_at(path: &Path, owner_uid: u32) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
+    trusted_root_dir(dir, owner_uid)?;
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{} is a symlink", path.display()));
+    }
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if meta.uid() != owner_uid {
+        return Err(format!(
+            "{} is owned by uid {}, expected {owner_uid}",
+            path.display(),
+            meta.uid()
+        ));
+    }
+    if meta.permissions().mode() & 0o022 != 0 {
+        return Err(format!("{} is writable by group or others", path.display()));
+    }
+    Ok(())
+}
+
+fn authorized_entry_error(dir: &Path, name_uid: u32, owner_uid: u32) -> Result<(), String> {
+    trusted_root_dir(dir, owner_uid)?;
     let path = dir.join(name_uid.to_string());
-    fs::symlink_metadata(&path)
-        .map(|meta| {
-            meta.is_file()
-                && !meta.file_type().is_symlink()
-                && meta.uid() == owner_uid
-                && meta.permissions().mode() & 0o022 == 0
-        })
-        .unwrap_or(false)
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{} is a symlink", path.display()));
+    }
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if meta.uid() != owner_uid {
+        return Err(format!(
+            "{} is owned by uid {}, expected {owner_uid}",
+            path.display(),
+            meta.uid()
+        ));
+    }
+    if meta.permissions().mode() & 0o022 != 0 {
+        return Err(format!("{} is writable by group or others", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn authorized_entry(dir: &Path, name_uid: u32, owner_uid: u32) -> bool {
+    authorized_entry_error(dir, name_uid, owner_uid).is_ok()
+}
+
+fn authorized_root_entry_error(dir: &Path, name_uid: u32, owner_uid: u32) -> Result<(), String> {
+    let parent = dir
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", dir.display()))?;
+    trusted_root_dir(parent, owner_uid)?;
+    authorized_entry_error(dir, name_uid, owner_uid)
+}
+
+fn authorized_root_entry(dir: &Path, name_uid: u32, owner_uid: u32) -> bool {
+    authorized_root_entry_error(dir, name_uid, owner_uid).is_ok()
 }
 
 /// Fallback location when the XDG directory is not writable. A per-uid
@@ -506,22 +584,88 @@ mod tests {
         let _ = fs::remove_file(&path);
         std::os::unix::fs::symlink(dir.join("target"), &path).unwrap();
         assert!(!authorized_entry(&dir, uid, uid), "symlink must be refused");
+
+        let _ = fs::remove_file(&path);
+        fs::write(&path, b"").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            !authorized_entry(&dir, uid, uid),
+            "group-writable allowlist directory must be refused"
+        );
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
-    fn run_lock_present_requires_a_regular_file() {
+    fn authorized_root_entry_requires_safe_parent_directory() {
+        let base = tmp_dir("authz-root");
+        let _ = fs::remove_dir_all(&base);
+        let parent = base.join("whoisthat");
+        let dir = parent.join("authorized.d");
+        fs::create_dir_all(&dir).unwrap();
+        let uid = effective_uid();
+        for d in [&base, &parent, &dir] {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = dir.join(uid.to_string());
+        fs::write(&path, b"").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(authorized_root_entry(&dir, uid, uid));
+
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            !authorized_root_entry(&dir, uid, uid),
+            "group-writable parent directory must be refused"
+        );
+        assert!(
+            authorized_root_entry_error(&dir, uid, uid)
+                .unwrap_err()
+                .contains("writable")
+        );
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&parent, &link).unwrap();
+        assert!(
+            !authorized_root_entry(&link.join("authorized.d"), uid, uid),
+            "symlink parent directory must be refused"
+        );
+        assert!(
+            authorized_root_entry_error(&link.join("authorized.d"), uid, uid)
+                .unwrap_err()
+                .contains("symlink")
+        );
+    }
+
+    #[test]
+    fn run_lock_requires_safe_file_and_directory() {
         let dir = tmp_dir("run-lock");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        let uid = effective_uid();
 
-        assert!(!run_lock_present_at(&dir.join("missing")));
+        assert!(run_lock_at(&dir.join("missing"), uid).is_err());
         let path = dir.join("run.lock");
         fs::write(&path, b"").unwrap();
-        assert!(run_lock_present_at(&path));
+        assert!(run_lock_at(&path, uid).is_ok());
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(
+            run_lock_at(&path, uid).is_err(),
+            "writable lock must be refused"
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
         let link = dir.join("link");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(!run_lock_present_at(&link));
+        assert!(run_lock_at(&link, uid).is_err());
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            run_lock_at(&path, uid).is_err(),
+            "group-writable lock directory must be refused"
+        );
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]

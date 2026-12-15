@@ -64,8 +64,20 @@ pub(super) fn check_binaries() -> CheckCategory {
     // 5. System CLI tools
     let mut missing_tools = Vec::new();
     let mut found_tools = Vec::new();
-    for tool in ["ip", "getcap", "setcap", "pkexec"] {
-        if find_binary(tool, &[]).is_some() {
+    for tool in [
+        "ip",
+        "getcap",
+        "setcap",
+        "pkexec",
+        "setpriv",
+        "whoisthat-runner",
+    ] {
+        let candidates: &[&str] = match tool {
+            "setpriv" => &["/usr/bin/setpriv", "/bin/setpriv"],
+            "whoisthat-runner" => &["/usr/bin/whoisthat-runner"],
+            _ => &[],
+        };
+        if find_binary(tool, candidates).is_some() {
             found_tools.push(tool);
         } else {
             missing_tools.push(tool);
@@ -81,7 +93,7 @@ pub(super) fn check_binaries() -> CheckCategory {
         items.push(CheckItem::warn(
             "system tools",
             format!("missing: {}", missing_tools.join(", ")),
-            Some("Install iproute2, libcap, and polkit packages".into()),
+            Some("Install iproute2, libcap, polkit and util-linux packages, and the whoisthat-runner binary".into()),
         ));
     }
 

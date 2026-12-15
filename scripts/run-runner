@@ -8,6 +8,11 @@
 # has root privileges. Restarts the runner on exit (init restarts the wrapper).
 set -eu
 
+if [ "${WHOISTHAT_TEST_MODE:-}" != 1 ]; then
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+fi
+
 if [ "$(id -u)" -ne 0 ] && [ "${WHOISTHAT_TEST_MODE:-}" != 1 ]; then
     echo "run-runner: must be started by init as root" >&2
     exit 2

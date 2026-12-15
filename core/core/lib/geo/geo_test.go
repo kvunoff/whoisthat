@@ -15,6 +15,9 @@ func TestVerifyGeoIP(t *testing.T) {
 	if !validFile(geoPath, 1) {
 		t.Skip("geoip.dat not found at ~/.config/whoisthat/geo/geoip.dat")
 	}
+	if _, err := resolveXrayBin(); err != nil {
+		t.Skipf("no verified xray runtime available: %v", err)
+	}
 
 	ok := verifyGeoIP(geoPath)
 	if !ok {

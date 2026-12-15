@@ -5,10 +5,22 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+
+	"whoisthat-core/utils"
 )
 
+func runIP(args ...string) ([]byte, error) {
+	ip, err := resolvePrivileged("ip")
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(ip, args...)
+	cmd.Env = []string{"PATH=" + scriptPath(), "LC_ALL=C"}
+	return utils.OutputWithoutAmbientCaps(cmd)
+}
+
 func GetDefaultInterfaceAndIP() (name string, ip4 string, ip6 string, err error) {
-	out, err := exec.Command("ip", "route", "show", "default").Output()
+	out, err := runIP("route", "show", "default")
 	if err != nil {
 		return "", "", "", fmt.Errorf("failed to get default route: %w", err)
 	}
@@ -28,7 +40,7 @@ func GetDefaultInterfaceAndIP() (name string, ip4 string, ip6 string, err error)
 	}
 
 	ip6gw := ""
-	out6, err := exec.Command("ip", "-6", "route", "show", "default").Output()
+	out6, err := runIP("-6", "route", "show", "default")
 	if err == nil {
 		output6 := string(out6)
 		fields6 := strings.Fields(output6)

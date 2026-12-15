@@ -3,8 +3,15 @@
 # previous session's lifecycle markers. Runs as root before the core service.
 set -u
 
+TEST_MODE=0
+[ "${WHOISTHAT_TEST_MODE:-}" = 1 ] && TEST_MODE=1
+if [ "$TEST_MODE" != 1 ]; then
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+fi
+
 LIBDIR=/usr/lib/whoisthat
-if [ "${WHOISTHAT_TEST_MODE:-}" = 1 ] && [ -n "${WHOISTHAT_LIBDIR:-}" ]; then
+if [ "$TEST_MODE" = 1 ] && [ -n "${WHOISTHAT_LIBDIR:-}" ]; then
     LIBDIR=$WHOISTHAT_LIBDIR
 fi
 
@@ -20,19 +27,33 @@ fi
 # new boot starts from a clean slate. autostart and autostart-backend are the
 # user's persistent choice and must survive.
 passwd_file=/etc/passwd
-if [ -n "${WHOISTHAT_PASSWD_FILE:-}" ]; then
+if [ "$TEST_MODE" = 1 ] && [ -n "${WHOISTHAT_PASSWD_FILE:-}" ]; then
     passwd_file=$WHOISTHAT_PASSWD_FILE
 fi
-if command -v getent >/dev/null 2>&1; then
+
+if [ "$TEST_MODE" = 1 ] && [ -n "${WHOISTHAT_PASSWD_FILE:-}" ]; then
+    entries=$(cat "$passwd_file" 2>/dev/null || true)
+elif command -v getent >/dev/null 2>&1; then
     entries=$(getent passwd 2>/dev/null || true)
 else
     entries=$(cat "$passwd_file" 2>/dev/null || true)
 fi
 
-for entry in $(printf '%s\n' "$entries" | awk -F: '$3 >= 1000 && $3 < 60000 { print $6 }'); do
-    [ -n "$entry" ] || continue
-    conf="$entry/.config/whoisthat"
+printf '%s\n' "$entries" |
+    awk -F: '$3 >= 1000 && $3 < 60000 { print $3 "\t" $6 }' |
+while IFS='	' read -r uid home; do
+    [ -n "$home" ] || continue
+    case "$home" in
+        /?*) ;;
+        *) continue ;;
+    esac
+    [ -d "$home" ] || continue
+    [ -L "$home" ] && continue
+    [ "$(stat -c %u "$home" 2>/dev/null || echo '')" = "$uid" ] || continue
+    conf="$home/.config/whoisthat"
     [ -d "$conf" ] || continue
+    [ -L "$conf" ] && continue
+    [ "$(stat -c %u "$conf" 2>/dev/null || echo '')" = "$uid" ] || continue
     rm -f "$conf/core-stop" "$conf/core-start" "$conf/core-restart" \
         "$conf/core-run" "$conf/core.pid"
 done

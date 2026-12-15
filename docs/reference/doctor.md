@@ -48,15 +48,16 @@ The diagnostic engine performs comprehensive, non-destructive system inspections
 ### Binaries & Runtimes
 * **`whoisthat` (Client)**: Resolves the active binary path (`std::env::current_exe()`) and confirms it matches the compiled crate version (`CARGO_PKG_VERSION`).
 * **`whoisthat-core` (Core)**: Searches `PATH`, `./whoisthat-core`, `./core/core/whoisthat-core`, `./bin/whoisthat-core`, `/usr/bin`, and the legacy `/usr/local/bin` for the core binary.
-* **`xray-core` (Proxy Runtime)**: Probes for available Xray-core runtimes in `~/.local/share/whoisthat/runtimes/xray/` and system `PATH`. Checks if version matches the pinned **v26.11.9** release.
-* **System CLI Tools**: Validates the presence of essential Linux networking utilities: `ip` (`iproute2`), `getcap` & `setcap` (`libcap`), and `pkexec` (`polkit`).
+* **`xray-core` (Proxy Runtime)**: Probes for available Xray-core runtimes in `~/.local/share/whoisthat/runtimes/xray/` and standard system locations, checking that the version matches the pinned **v26.11.9** release. The core's own runtime loader validates digest/ownership and never executes unvalidated PATH/relative binaries.
+* **System CLI Tools**: Validates the presence of essential Linux networking utilities: `ip` (`iproute2`), `getcap` & `setcap` (`libcap`), `pkexec` (`polkit`), `setpriv` (`util-linux`), and `whoisthat-runner`.
 
 ### Linux Capabilities & Kernel
 * **`whoisthat-core caps`**: Runs `getcap` against the daemon binary to verify all three required capabilities are granted:
   * `cap_net_admin`: Required for creating virtual TUN adapters and manipulating routing tables.
   * `cap_net_raw`: Required for raw socket binding and packet marking.
   * `cap_setpcap`: Required for elevating capabilities into the ambient set.
-* **Core authorization**: When the binary carries capabilities, verifies the uid entry in `/etc/whoisthat/authorized.d/` and that the host-wide `/var/lib/whoisthat/run.lock` exists, and warns about legacy `/usr/local` copies that still carry capabilities. A missing entry or lock is reported as a failure with the `authorize-core --add` hint.
+* **Core authorization**: When the binary carries capabilities, checks that `cap_net_admin`, `cap_net_raw` and `cap_setpcap` all have the effective flag, that the core binary is a real root-owned file not writable by group/others, and that the uid entry/directories in `/etc/whoisthat/authorized.d/` and the host-wide `/var/lib/whoisthat/run.lock` have safe owners/modes and no symlinks; warns about legacy `/usr/local` copies that still carry capabilities. A missing entry/lock or an unsafe owner/mode/symlink is reported as a failure with the `authorize-core --add` hint.
+* **IPC socket and token**: Checks the Unix socket owner/mode (`0600`), and for opt-in TCP mode that the configured host is loopback and `ipc.token` is a regular `0600` file owned by the user.
 * **`/dev/net/tun` Device**: Confirms `/dev/net/tun` exists and is a valid character device with read/write access.
 * **Firewall Backend**: Detects whether modern **nftables** or legacy **iptables** is active. Warns if neither is available.
 * **cgroup v2 Controller**: Checks for `/sys/fs/cgroup/cgroup.controllers`. Confirms the unified cgroup v2 hierarchy is active for application split tunneling (`whoisthat run`).

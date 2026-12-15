@@ -174,6 +174,12 @@ func main() {
 		}
 	}
 
+	// Resolve the verified Xray runtime before geo verification: geo tests
+	// geoip.dat with the managed binary and must not fall back to PATH.
+	xm := xraymgr.GetManager()
+	if err := xm.Init(); err != nil {
+		logger.Warnf("main: xraymgr init: %v", err)
+	}
 	if !testMode() {
 		geoDir := filepath.Join(configDir, "geo")
 		if _, err := geo.EnsureAssets(geoDir); err != nil {
@@ -224,10 +230,6 @@ func main() {
 	tun_manager := tunmode.TunModeManager{}
 	tun_manager.Init()
 
-	xm := xraymgr.GetManager()
-	if err := xm.Init(); err != nil {
-		logger.Warnf("main: xraymgr init: %v", err)
-	}
 	if !testMode() && xm.GetStatus().Status != "ready" {
 		logger.Infof("main: xray status is %s, ensuring runtime in background", xm.GetStatus().Status)
 		xm.EnsureRuntimeAsync()

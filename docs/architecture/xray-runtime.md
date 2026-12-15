@@ -27,11 +27,19 @@ this client release). The runtime lives under:
 
 `Manager.Init`:
 
-1. Checks the managed binary and its version.
-2. If it is missing, checks `/usr/local/bin/xray` and `/usr/bin/xray`.
-3. Adopts a system binary only when its version **exactly** matches the pin;
-   a different version is logged and ignored.
-4. Sets `ready` or leaves `missing`.
+1. Verifies the managed binary's SHA-256 digest (`xray.sha256`) **before**
+   executing it, then checks its version.
+2. If it is missing, validates `/usr/local/bin/xray` and `/usr/bin/xray`
+   (resolved symlink target must be a regular root-owned file not writable by
+   group/others) without executing unvalidated candidates. `PATH` and relative
+   paths are not searched.
+3. Copies a validated candidate from the opened descriptor into the managed
+   runtime and verifies the copy's version; a failed copy/validation never falls
+   back to executing the system path directly.
+4. Sets `ready` or leaves `missing` for the background download.
+
+Geo verification and config preflight use only the verified managed runtime;
+non-privileged probes run with ambient capabilities cleared.
 
 A second core does not download into the same directory: the single-instance
 lock and the runtime directory layout prevent a race.

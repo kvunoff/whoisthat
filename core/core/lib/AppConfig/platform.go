@@ -1,13 +1,15 @@
 package appconfig
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"net"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"whoisthat-core/lib/logger"
 )
@@ -58,11 +60,15 @@ func Platform() string {
 }
 
 func KernelVersion() string {
-	out, err := exec.Command("uname", "-r").Output()
-	if err != nil {
+	var uts unix.Utsname
+	if err := unix.Uname(&uts); err != nil {
 		return "unknown"
 	}
-	return strings.TrimSpace(string(out))
+	release := uts.Release[:]
+	if i := bytes.IndexByte(release, 0); i >= 0 {
+		release = release[:i]
+	}
+	return strings.TrimSpace(string(release))
 }
 
 func DistroModel() string {
