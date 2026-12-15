@@ -297,6 +297,21 @@ impl Session {
         Ok(())
     }
 
+    /// Restore `config.json` from the core's last known good backup and return
+    /// the resulting application state. The reply is a full-state broadcast
+    /// carrying the request id; `config-repair-failed` aborts immediately.
+    pub async fn repair_config(&mut self) -> Result<ApplicationState, CliError> {
+        self.request(
+            "repair-config",
+            &serde_json::json!({}),
+            Reply::Id {
+                expect: &["application-state"],
+                fatal_warns: &["config-repair-failed"],
+            },
+        )
+        .await
+    }
+
     pub async fn wait<T: DeserializeOwned>(
         &mut self,
         id: &str,
@@ -802,6 +817,65 @@ mod tests {
 
         let (result, ()) = tokio::join!(operation, responder);
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn repair_config_waits_for_state_with_id() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.repair_config();
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "repair-config");
+            assert_eq!(request.data, json!({}));
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "config_status": {"state": "ok"}
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+
+        let (result, ()) = tokio::join!(operation, responder);
+        assert_eq!(result.unwrap().config_status.state, "ok");
+    }
+
+    #[tokio::test]
+    async fn repair_config_fails_fast_on_config_repair_failed() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.repair_config();
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "repair-config");
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "warn",
+                    &json!({
+                        "key": "config-repair-failed",
+                        "content": "no settings backup available"
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+
+        let result = tokio::time::timeout(Duration::from_millis(500), async {
+            let (result, ()) = tokio::join!(operation, responder);
+            result
+        })
+        .await
+        .expect("fatal warning should abort before the session timeout");
+        assert!(
+            matches!(result, Err(CliError::Core(message)) if message == "no settings backup available")
+        );
     }
 
     #[test]

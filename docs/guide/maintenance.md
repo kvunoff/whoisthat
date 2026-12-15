@@ -244,28 +244,33 @@ When the TUI connects and `application-state` reports `config_status` or
 - <kbd>Esc</kbd> postpones the repair and leaves the damaged files untouched for
   manual inspection.
 
-The prompt restores the newest snapshot. The CLI can list snapshots and restore
-a specific day without the TUI:
+The prompt restores the newest snapshot. The CLI can repair settings and list
+or restore database snapshots without the TUI:
 
 ```bash
+whoisthat core repair
 whoisthat core backups
 whoisthat core restore --day 20261209 --yes
 ```
 
-`core restore` without `--day` uses the newest snapshot. Both commands need a
-running core and do not spawn one. The same operations are available as IPC
-commands (`repair-config`, `restore-db`, `list-db-backups`) if you are writing
-your own client — see [Wire Protocol](/reference/protocol).
+`core repair` restores `config.json` from the last known good backup through the
+running core and prints the resulting config status; a missing backup fails
+immediately. `core restore` without `--day` uses the newest snapshot. These
+commands need a running core and do not spawn one. The same operations are
+available as IPC commands (`repair-config`, `restore-db`, `list-db-backups`) if
+you are writing your own client — see [Wire Protocol](/reference/protocol).
 
-Status values to look for in `application-state` / `whoisthat doctor`:
+Status values in `application-state`:
 
-- `config_status`: `ok`, `missing`, `corrupt`, `repaired`;
+- `config_status`: `ok`, `missing`, `corrupt`, `repaired`, `orphaned`;
 - `db_status`: `ok` or `read-only` (with `snapshot_at` when a snapshot exists).
 
 ## Manual settings restore
 
-Stop the core/TUI first, then copy the backup back. On non-systemd hosts use
-`whoisthat core stop` instead of `systemctl --user stop`:
+When a core is running, `whoisthat core repair` restores the last known good
+backup online. For manual recovery, stop the core/TUI first, then copy the
+backup back. On non-systemd hosts use `whoisthat core stop` instead of
+`systemctl --user stop`:
 
 ```bash
 systemctl --user stop whoisthat-core 2>/dev/null || pkill -TERM -x whoisthat-core

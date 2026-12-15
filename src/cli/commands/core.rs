@@ -8,7 +8,7 @@ use crate::lifecycle::{self, Backend};
 use crate::{platform, systemd};
 
 use super::super::args::{CoreCmd, GlobalArgs, RestoreArgs};
-use super::super::client::{Reply, Session, endpoint};
+use super::super::client::{Session, endpoint};
 use super::super::error::CliError;
 use super::super::output::{Out, format_bytes, format_epoch, print_table};
 
@@ -21,6 +21,7 @@ pub async fn dispatch(g: &GlobalArgs, cmd: CoreCmd) -> Result<(), CliError> {
         CoreCmd::Version => super::connection::version(g).await,
         CoreCmd::Backups => backups(g).await,
         CoreCmd::Restore(args) => restore(g, args).await,
+        CoreCmd::Repair => repair(g).await,
     }
 }
 
@@ -87,6 +88,20 @@ async fn restore(g: &GlobalArgs, args: RestoreArgs) -> Result<(), CliError> {
         format!("Restored database snapshot {day}."),
         serde_json::json!({"day": day}),
     );
+    Ok(())
+}
+
+async fn repair(g: &GlobalArgs) -> Result<(), CliError> {
+    let out = Out::new(g);
+    let mut session = Session::open(g).await?;
+    let state = session.repair_config().await?;
+    let status = state.config_status.state;
+    let human = if status.is_empty() {
+        "Configuration restored.".to_string()
+    } else {
+        format!("Configuration restored (config_status: {status}).")
+    };
+    out.ok(human, serde_json::json!({"config_status": status}));
     Ok(())
 }
 
@@ -259,11 +274,7 @@ async fn stop(g: &GlobalArgs) -> Result<(), CliError> {
     };
     // A busy core must not delay die for the full default timeout.
     session.set_timeout(1);
-    let kill_switch_enabled = session
-        .state()
-        .await
-        .map(|state| state.kill_switch)
-        .unwrap_or(false);
+    let kill_switch_enabled = probe_kill_switch(&mut session).await;
     session.send("die", &serde_json::json!({})).await?;
     if kill_switch_enabled {
         out.note(
@@ -388,6 +399,14 @@ async fn wait_for_core(g: &GlobalArgs) -> Result<Session, CliError> {
     ))
 }
 
+async fn probe_kill_switch(session: &mut Session) -> bool {
+    session
+        .state_summary()
+        .await
+        .map(|state| state.kill_switch)
+        .unwrap_or(false)
+}
+
 fn note_protocol_mismatch(out: &Out, version: u32) {
     if version != EXPECTED_CORE_PROTOCOL_VERSION {
         out.note(format!(
@@ -396,5 +415,85 @@ fn note_protocol_mismatch(out: &Out, version: u32) {
     }
 }
 
-#[allow(dead_code)]
-fn _reply_marker(_: Reply<'_>) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_client::connection::{CoreConnection, CoreReadHalf, CoreWriteHalf};
+    use serde_json::json;
+    use tokio::net::UnixStream;
+
+    fn session_pair() -> (Session, CoreReadHalf, CoreWriteHalf) {
+        let (client, server) = UnixStream::pair().unwrap();
+        let (read, write) = CoreConnection::from_unix(client).into_split();
+        let (peer_read, peer_write) = CoreConnection::from_unix(server).into_split();
+        (Session::from_connection(read, write), peer_read, peer_write)
+    }
+
+    #[tokio::test]
+    async fn stop_probe_requests_summary_state() {
+        let (mut session, mut server_read, mut server_write) = session_pair();
+        let probe = probe_kill_switch(&mut session);
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            assert_eq!(request.data["profile_mode"], "summary");
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "kill_switch": true
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+
+        let (enabled, ()) = tokio::join!(probe, responder);
+        assert!(enabled);
+    }
+
+    #[tokio::test]
+    async fn stop_probe_accepts_full_state_fallback() {
+        let (mut session, mut server_read, mut server_write) = session_pair();
+        let probe = probe_kill_switch(&mut session);
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "profiles_omitted": false,
+                        "kill_switch": true
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+
+        let (enabled, ()) = tokio::join!(probe, responder);
+        assert!(enabled);
+    }
+
+    #[tokio::test]
+    async fn stop_probe_defaults_false_when_state_times_out() {
+        let (mut session, mut server_read, _server_write) = session_pair();
+        session.timeout = Duration::from_millis(50);
+        let probe = probe_kill_switch(&mut session);
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+
+        let (enabled, ()) = tokio::join!(probe, responder);
+        assert!(!enabled);
+    }
+}

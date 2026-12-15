@@ -290,7 +290,7 @@ pub struct ApplicationState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ConfigStatus {
-    /// "ok" | "missing" | "corrupt" | "repaired"
+    /// "ok" | "missing" | "corrupt" | "repaired" | "orphaned"
     #[serde(default)]
     pub state: String,
     #[serde(default)]

@@ -181,6 +181,8 @@ pub enum CoreCmd {
     Version,
     Backups,
     Restore(RestoreArgs),
+    /// Restore config.json from the core's last known good backup
+    Repair,
 }
 
 #[derive(Debug, Args)]
