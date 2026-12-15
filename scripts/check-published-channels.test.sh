@@ -67,12 +67,22 @@ if [ "${1:-}" = clone ]; then
     # last positional arg is destination
     for last; do :; done
     dir=$last
-    repo=whoisthat
-    case "$*" in *whoisthat-bin*) repo=whoisthat-bin ;; esac
+    case "$*" in
+        *"/whoisthat-bin.git"*) repo=whoisthat-bin ;;
+        *"/whoisthat.git"*) repo=whoisthat ;;
+        *) echo "fake git: unexpected clone URL: $*" >&2; exit 1 ;;
+    esac
     mkdir -p "$dir"
     ver_var="FAKE_AUR_VER_${repo//-/_}"
     rel_var="FAKE_AUR_REL_${repo//-/_}"
-    ver="${!ver_var:-}"
+    stale_var="FAKE_AUR_STALE_FIRST_${repo//-/_}"
+    marker="$FAKE_STORE/stale-$repo"
+    if [ -n "${!stale_var:-}" ] && [ ! -e "$marker" ]; then
+        touch "$marker"
+        ver="${!stale_var}"
+    else
+        ver="${!ver_var:-}"
+    fi
     rel="${!rel_var:-1}"
     [ -n "$ver" ] || { echo "fake git: missing $ver_var" >&2; exit 1; }
     printf 'pkgver=%s\npkgrel=%s\n' "$ver" "$rel" > "$dir/PKGBUILD"
@@ -187,6 +197,22 @@ reset_fixture
 export FAKE_AUR_VER_whoisthat=9.9.9
 if run_check; then bad "AUR mismatch accepted"; else
     grep -q "live pkgver=9.9.9" "$TMP/last.log" && pass "AUR mismatch rejected" || bad "wrong AUR error"
+fi
+
+echo "AUR propagation lag retries"
+reset_fixture
+export AUR_RETRIES=3 AUR_RETRY_DELAY=0
+export FAKE_AUR_STALE_FIRST_whoisthat=0.1.2
+if run_check; then pass "stale AUR pkgver retried"; else bad "stale AUR pkgver retry failed: $(cat "$TMP/last.log")"; fi
+unset FAKE_AUR_STALE_FIRST_whoisthat
+export AUR_RETRIES=1 AUR_RETRY_DELAY=0
+
+echo "aur-bin AUR pkgver mismatch"
+reset_fixture
+export AUR_CHANNELS="aur-bin"
+export FAKE_AUR_VER_whoisthat_bin=9.9.9
+if run_check; then bad "aur-bin mismatch accepted"; else
+    grep -q "whoisthat-bin: live pkgver=9.9.9" "$TMP/last.log" && pass "aur-bin mismatch rejected" || bad "wrong aur-bin AUR error"
 fi
 
 echo "only selected AUR repository checked"
