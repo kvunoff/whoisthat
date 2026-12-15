@@ -38,10 +38,13 @@ flags:
 | `--branch vX.Y.Z` | Build a specific tag or branch (implies `--from-source`) |
 | `--local` | Build from the current checkout (implies `--from-source`) |
 | `--insecure-skip-verify` | Skip release and Xray checksums (dangerous) |
+| `--skip-attestation` | Skip GitHub provenance verification (old/offline releases) |
 | `--uninstall` | Remove unowned binaries, units, desktop entries and icon (data is kept) |
 
-The installer fails closed on a missing or mismatched checksum. Every release
-archive also carries a GitHub build-provenance attestation:
+The installer fails closed on a missing or mismatched checksum. When `gh` is
+available, failed build-provenance verification also aborts installation unless
+`--skip-attestation` is passed explicitly. Every release archive carries a
+GitHub build-provenance attestation:
 
 ```bash
 gh attestation verify whoisthat-linux-amd64.tar.gz --repo kvunoff/whoisthat
@@ -62,7 +65,8 @@ The release and installer provide:
 | `/usr/lib/whoisthat/authorize-core` | applies capabilities, writes the allowlist entry and creates the host-wide lock |
 | `/usr/lib/whoisthat/init-hook` | boot hook for cgroup markers |
 | `/usr/lib/whoisthat/run-runner` | starts the per-user runner at boot |
-| `/usr/lib/whoisthat/init/<init>/` | OpenRC, dinit and runit templates (installer/AUR) |
+| `/usr/lib/whoisthat/uninstall-cleanup` | stops cores and clears firewall/routing/TUN state before removal |
+| `/usr/lib/whoisthat/init/<init>/` | OpenRC, dinit, runit and systemd service templates |
 | `/usr/share/applications/whoisthat.desktop` | application menu launcher |
 | `/usr/share/applications/whoisthat-url.desktop` | hidden `wit://` handler |
 | `/usr/share/icons/hicolor/scalable/apps/whoisthat.svg` | icon |
@@ -71,13 +75,13 @@ The release and installer provide:
 | `/usr/share/fish/vendor_completions.d/whoisthat.fish` | fish completion |
 | `/usr/share/man/man1/whoisthat.1` | man page (packages may compress it) |
 
-Distribution packages install the binaries and helpers. Init templates are
-provided by the installer and AUR packages; use them when a non-systemd host
-needs `install-init`.
+Distribution packages install the binaries and helpers, including the init
+templates used by `install-init` on non-systemd hosts.
 
 The installer refreshes desktop and icon caches and runs `whoisthat link
-register` as the invoking user, which binds `wit://` with `xdg-mime`. It does not
-edit shell rc files.
+register` as the invoking user, which binds `wit://` with `xdg-mime`. It does
+not edit shell rc files; a source build that installs Go into `/usr/local/go`
+prints a hint about adding it to `~/.profile`.
 
 ## Distribution packages
 
@@ -96,11 +100,12 @@ sudo apt install whoisthat
 
 The PPA ships the same static binaries as the release archives and sets file
 capabilities in its post-install script. It also creates the allowlist
-directory and the host-wide lock. Add your user once with
+directory and the host-wide lock, and auto-authorizes `SUDO_USER` when the
+package is installed through `sudo`. Otherwise add your user once with
 `sudo /usr/lib/whoisthat/authorize-core --add $USER`; the TUI also offers this
-through a `pkexec` prompt on the first start. It currently publishes Noble
-`amd64` builds; enable other series or `arm64` in the PPA settings, or use the
-release `.deb` or the installer.
+through a `pkexec` prompt on the first start. The PPA publishes source packages
+for Ubuntu 24.04 LTS (Noble) and 26.04 (Resolute) carrying both `amd64` and
+`arm64` binaries.
 
 ```bash
 apt-cache policy whoisthat
@@ -119,10 +124,11 @@ sudo dnf install ./whoisthat-<version>-1.x86_64.rpm
 ```
 
 The packages re-apply file capabilities and desktop caches in their post-install
-script, and create `/etc/whoisthat/authorized.d` plus the host-wide lock. They
-do not authorize a user: run
+script, create `/etc/whoisthat/authorized.d` plus the host-wide lock, and
+auto-authorize `SUDO_USER` when available. Otherwise run
 `sudo /usr/lib/whoisthat/authorize-core --add $USER` once. Configuration and the
-encrypted database are never touched by package upgrades or removal.
+encrypted database are never touched by package upgrades or removal; removal
+stops running cores and clears WhoIsThat firewall/routing/TUN state first.
 
 ## Arch Linux (AUR)
 
@@ -147,7 +153,8 @@ curl -fsSL https://raw.githubusercontent.com/kvunoff/whoisthat/main/install.sh |
 ```
 
 The AUR packages run `/usr/lib/whoisthat/authorize-core --add` for the invoking
-user when `SUDO_USER` is available. Otherwise run the command from
+user when `SUDO_USER` is available, and stop the core plus clear network state
+before removal. Otherwise run the authorization command from
 [Network capabilities](#network-capabilities) once.
 
 ## Manual build from source

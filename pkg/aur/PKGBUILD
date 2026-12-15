@@ -23,7 +23,7 @@ install=whoisthat.install
 # Disable makepkg LTO for this package (Cargo itself is not LTO-enabled).
 options=(!lto)
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/kvunoff/whoisthat/archive/refs/tags/v${pkgver}.tar.gz")
-# The "Publish to AUR" workflow pins the real released-tag digest.
+# The release workflow pins the real released-tag digest.
 sha256sums=('SKIP')
 
 build() {
@@ -47,6 +47,7 @@ package() {
     install -Dm755 scripts/install-init "${pkgdir}/usr/lib/whoisthat/install-init"
     install -Dm755 scripts/authorize-core "${pkgdir}/usr/lib/whoisthat/authorize-core"
     install -Dm755 scripts/init-hook    "${pkgdir}/usr/lib/whoisthat/init-hook"
+    install -Dm755 scripts/uninstall-cleanup "${pkgdir}/usr/lib/whoisthat/uninstall-cleanup"
     install -d "${pkgdir}/usr/lib/whoisthat/init"
     cp -R pkg/init/. "${pkgdir}/usr/lib/whoisthat/init/"
     install -Dm644 pkg/whoisthat.desktop     "${pkgdir}/usr/share/applications/whoisthat.desktop"
