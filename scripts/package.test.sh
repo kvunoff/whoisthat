@@ -46,11 +46,13 @@ if [ "${1:-}" = clone ]; then
         *whoisthat-bin*) name=whoisthat-bin ;;
         *) name=whoisthat ;;
     esac
+    aurver=${FAKE_AUR_VERSION:-${FAKE_VERSION:?}}
+    aurrel=${FAKE_AUR_PKGREL:-1}
     if [ "$name" = whoisthat-bin ]; then
         cat > "$dir/PKGBUILD" <<PKG
 pkgname=whoisthat-bin
-pkgver=${FAKE_VERSION:?}
-pkgrel=1
+pkgver=${aurver}
+pkgrel=${aurrel}
 pkgdesc="prebuilt"
 arch=('x86_64' 'aarch64')
 url="https://example.com"
@@ -69,8 +71,8 @@ PKG
     else
         cat > "$dir/PKGBUILD" <<PKG
 pkgname=whoisthat
-pkgver=${FAKE_VERSION:?}
-pkgrel=1
+pkgver=${aurver}
+pkgrel=${aurrel}
 pkgdesc="source"
 arch=('x86_64' 'aarch64')
 url="https://example.com"
@@ -218,6 +220,34 @@ grep -q 'pkgrel = 2' "$AUR_WORK/aur/.SRCINFO" &&
 grep -Eq 'sha256sums = [0-9a-f]{64}' "$AUR_WORK/aur/.SRCINFO" &&
     ok "source checksum pinned" || bad "source checksum missing"
 
+echo "package.sh: AUR downgrade guard"
+DOWN_WORK="$TMP/work-aur-downgrade"
+if FAKE_AUR_VERSION=9.9.9 ./scripts/package.sh aur --dry-run --workdir "$DOWN_WORK" >"$TMP/down.log" 2>&1; then
+    bad "aur downgrade accepted"
+else
+    grep -q "refusing to downgrade AUR 9.9.9 -> $VERSION" "$TMP/down.log" &&
+        ok "aur downgrade rejected" || bad "wrong downgrade message"
+fi
+if FAKE_AUR_VERSION=9.9.9 ./scripts/package.sh aur --dry-run --allow-downgrade \
+    --workdir "$TMP/work-aur-downgrade-ok" >/dev/null 2>&1; then
+    ok "aur --allow-downgrade works"
+else
+    bad "aur --allow-downgrade failed"
+fi
+if FAKE_AUR_VERSION=bad ./scripts/package.sh aur --dry-run --workdir "$TMP/work-aur-badver" >"$TMP/badver.log" 2>&1; then
+    bad "invalid live pkgver accepted"
+else
+    grep -q "invalid live AUR pkgver" "$TMP/badver.log" &&
+        ok "invalid live pkgver rejected" || bad "wrong invalid pkgver message"
+fi
+if FAKE_AUR_VERSION=9.9.9 ./scripts/package.sh aur-bin --dry-run --workdir "$TMP/work-aur-bin-down" \
+    --artifacts "$DIST" >"$TMP/down-bin.log" 2>&1; then
+    bad "aur-bin downgrade accepted"
+else
+    grep -q "refusing to downgrade AUR 9.9.9 -> $VERSION" "$TMP/down-bin.log" &&
+        ok "aur-bin downgrade rejected" || bad "wrong aur-bin downgrade message"
+fi
+
 echo "package.sh: aur-bin"
 BIN_WORK="$TMP/work-aur-bin"
 if ./scripts/package.sh aur-bin --dry-run --workdir "$BIN_WORK" \
@@ -256,6 +286,23 @@ orig="$PPA_WORK/ppa/noble/whoisthat_${VERSION}.orig.tar.gz"
 # Launchpad rejects a second series if its .orig tarball differs.
 cmp -s "$orig" "$PPA_WORK/ppa/resolute/whoisthat_${VERSION}.orig.tar.gz" &&
     ok "orig identical across series" || bad "orig differs between series"
+
+# A separate build with different source mtimes must still produce the same orig.
+DIST2="$TMP/dist2"
+mkdir -p "$DIST2" "$TMP/artifact2"
+cp -a "$TMP/artifact/." "$TMP/artifact2/"
+touch -d '2030-01-01 00:00:00 UTC' "$TMP/artifact2/whoisthat" "$TMP/artifact2/LICENSE"
+tar -czf "$DIST2/whoisthat-linux-amd64.tar.gz" -C "$TMP/artifact2" .
+tar -czf "$DIST2/whoisthat-linux-arm64.tar.gz" -C "$TMP/artifact2" .
+PPA_WORK2="$TMP/work-ppa-2"
+if ./scripts/package.sh ppa --dry-run --workdir "$PPA_WORK2" \
+    --artifacts "$DIST2" --series noble >/dev/null 2>&1; then
+    orig2="$PPA_WORK2/ppa/noble/whoisthat_${VERSION}.orig.tar.gz"
+    [ "$(sha256sum "$orig" | awk '{print $1}')" = "$(sha256sum "$orig2" | awk '{print $1}')" ] &&
+        ok "orig deterministic across builds" || bad "orig differs across builds"
+else
+    bad "second ppa dry run failed"
+fi
 tar -tzf "$orig" > "$TMP/orig.list"
 sed -n '1p' "$TMP/orig.list" | grep -q "^whoisthat-${VERSION}/" &&
     ok "orig top-level directory" || bad "orig top-level directory"

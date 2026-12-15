@@ -176,6 +176,13 @@ if [ "$LEVEL" = pkgrel ]; then
     LEVEL="patch"
 fi
 
+if [ "$KIND" = packaging ] && [ "$LEVEL" != patch ]; then
+    die "--kind packaging only supports --bump-type 3, patch or pkgrel"
+fi
+if [ -n "$TUI_LEVEL" ] && [ "$KIND" != core-bundle ] && [ "$KIND" != protocol ]; then
+    die "--tui-bump-type only works with --kind core-bundle or protocol"
+fi
+
 if [ "$KIND" = protocol ]; then
     [ -n "$PROTOCOL_NEW" ] || die "--kind protocol needs --protocol N"
 else
@@ -233,7 +240,8 @@ case "$KIND" in
         core_new=$(bump_semver "$core_old" "$LEVEL") || die "cannot bump core"
         tui_new=$(bump_semver "$tui_old" "$TUI_LEVEL") || die "cannot bump TUI"
         pkgrel_new=1
-        uint_ok "$PROTOCOL_NEW" || die "--protocol must be an integer"
+        printf '%s' "$PROTOCOL_NEW" | grep -Eq '^[1-9][0-9]*$' ||
+            die "--protocol must be a positive integer without leading zeros"
         [ "$PROTOCOL_NEW" -gt "$protocol_old" ] || die "--protocol must be > $protocol_old"
         protocol_new=$PROTOCOL_NEW
         ;;
@@ -265,18 +273,31 @@ fi
 
 ./scripts/check-versions.sh || die "tree is already inconsistent; fix it first"
 
+# Include both uncommitted changes and commits since the last release tag:
+# a clean working tree can still carry committed source changes.
+tag_exists_local "$v_old_tag" || warn "tag $v_old_tag not found; checking working tree changes only"
+changed_paths_since() {
+    local base=$1
+    {
+        if tag_exists_local "$base"; then
+            git diff --name-only "$base"..HEAD 2>/dev/null || true
+        fi
+        git status --porcelain | sed -e 's/^...//' -e 's/.* -> //'
+    } | sed '/^$/d' | sort -u
+}
+
 if [ "$KIND" = packaging ] && [ "$ALLOW_SOURCE" -eq 0 ]; then
-    source_changes=$(git status --porcelain | sed -e 's/^...//' -e 's/.* -> //' | grep -E '^(src/|core/core/)' || true)
+    source_changes=$(changed_paths_since "$v_old_tag" | grep -E '^(src/|core/core/)' || true)
     [ -z "$source_changes" ] || die "--kind packaging only touches packaging; source changed: $(echo "$source_changes" | head -n3 | tr '\n' ' ')(use --allow-source to override)"
 fi
 
 if [ "$KIND" = core ]; then
-    tui_changes=$(git status --porcelain | sed -e 's/^...//' -e 's/.* -> //' | grep -E '^src/' || true)
+    tui_changes=$(changed_paths_since "$v_old_tag" | grep -E '^src/' || true)
     [ -z "$tui_changes" ] || warn "TUI sources changed; did you mean --kind core-bundle? They will ship in this bundle"
 fi
 
 if [ "$KIND" = tui ]; then
-    core_changes=$(git status --porcelain | sed -e 's/^...//' -e 's/.* -> //' | grep -E '^core/core/' || true)
+    core_changes=$(changed_paths_since "$v_old_tag" | grep -E '^core/core/' || true)
     [ -z "$core_changes" ] || warn "core sources changed; did you mean --kind core-bundle? CoreVersion will not bump and no core-v* tag will be created"
 fi
 
@@ -320,33 +341,52 @@ write_release_template() {
     printf '<!-- %s: release notes (bullets or prose) -->\n' "$SENTINEL" > "$RELEASE_FILE"
 }
 
+release_skeleton_text() {
+    local range=""
+    if tag_exists_local "$v_old_tag"; then
+        range="${v_old_tag}..HEAD"
+    fi
+    printf '<!-- skeleton from %s: edit into user-facing notes, then remove this comment -->\n' "${range:-last 20 commits}"
+    if [ -n "$range" ]; then
+        git log --format='- %s' "$range"
+    else
+        git log -20 --format='- %s'
+    fi
+}
+
 write_release_skeleton() {
     mkdir -p "$BUMP_DIR"
     local range=""
     if tag_exists_local "$v_old_tag"; then
         range="${v_old_tag}..HEAD"
     fi
-    {
-        printf '<!-- skeleton from %s: edit into user-facing notes, then remove this comment -->\n' "${range:-last 20 commits}"
-        if [ -n "$range" ]; then
-            git log --format='- %s' "$range"
-        else
-            git log -20 --format='- %s'
-        fi
-    } > "$RELEASE_FILE"
+    release_skeleton_text > "$RELEASE_FILE"
     warn "--skeleton: drafted $RELEASE_FILE from ${range:-HEAD~20..HEAD}; edit it before releasing"
 }
 
 if [ "$SKELETON" -eq 1 ]; then
     if [ ! -f "$RELEASE_FILE" ] || grep -q "$SENTINEL" "$RELEASE_FILE"; then
-        write_release_skeleton
+        if [ "$DRY" -eq 1 ]; then
+            release_skeleton_text
+        else
+            write_release_skeleton
+        fi
     else
         warn "--skeleton: $RELEASE_FILE already filled in, leaving it untouched"
     fi
+    exit 0
 fi
 
-[ -f "$COMMIT_FILE" ]  || { write_commit_template;  die "created $COMMIT_FILE; fill it in and rerun"; }
-[ -f "$RELEASE_FILE" ] || { write_release_template; die "created $RELEASE_FILE; fill it in and rerun"; }
+if [ ! -f "$COMMIT_FILE" ]; then
+    [ "$DRY" -eq 1 ] && die "$COMMIT_FILE is missing (dry-run writes nothing)"
+    write_commit_template
+    die "created $COMMIT_FILE; fill it in and rerun"
+fi
+if [ ! -f "$RELEASE_FILE" ]; then
+    [ "$DRY" -eq 1 ] && die "$RELEASE_FILE is missing (dry-run writes nothing)"
+    write_release_template
+    die "created $RELEASE_FILE; fill it in and rerun"
+fi
 
 grep -q "$SENTINEL" "$COMMIT_FILE"  && die "$COMMIT_FILE is still the template"
 grep -q "$SENTINEL" "$RELEASE_FILE" && die "$RELEASE_FILE is still the template"
@@ -460,12 +500,18 @@ status_count=$(git status --porcelain | wc -l | tr -d ' ')
 
 minor_range_hint() {
     local base=$1 label=$2
-    local range_file="$BUMP_DIR/range-${label}.txt" count
+    local range_file="$BUMP_DIR/range-${label}.txt" count log_text
     step "minor release: $label notes must cover every change since $base"
-    git log --format='  %h %s' "$base..HEAD" 2>/dev/null > "$range_file" || true
-    count=$(wc -l < "$range_file" | tr -d ' ')
-    printf 'Full committed range written to %s (%s commits); preview:\n' "$range_file" "$count"
-    head -n 40 "$range_file"
+    log_text=$(git log --format='  %h %s' "$base..HEAD" 2>/dev/null || true)
+    count=$(printf '%s\n' "$log_text" | sed '/^$/d' | wc -l | tr -d ' ')
+    if [ "$DRY" -eq 1 ]; then
+        printf 'Full committed range (%s commits; not written in dry-run); preview:\n' "$count"
+        printf '%s\n' "$log_text" | head -n 40
+    else
+        printf '%s\n' "$log_text" > "$range_file"
+        printf 'Full committed range written to %s (%s commits); preview:\n' "$range_file" "$count"
+        head -n 40 "$range_file"
+    fi
     printf 'Working tree vs %s:\n' "$base"
     git diff --stat "$base" 2>/dev/null | tail -n 20
 }
@@ -506,11 +552,28 @@ fi
 
 if [ "$FAST" -eq 0 ]; then
     step "pre-release checks"
-    cargo fmt --all --check        || die "cargo fmt failed"
-    cargo clippy --all-targets --no-deps || die "cargo clippy failed"
-    cargo test                     || die "cargo test failed"
-    ( cd core/core && go vet ./... && go build ./... && go test ./... ) || die "go checks failed"
-    git diff --check               || die "whitespace errors (git diff --check)"
+    ./scripts/check-docs.sh              || die "check-docs failed"
+    ./scripts/check-swallowed-errors.sh  || die "swallowed-errors check failed"
+    cargo fmt --all --check              || die "cargo fmt failed"
+    cargo clippy --all-targets --no-deps --locked -- -D warnings || die "cargo clippy failed"
+    cargo test --locked                  || die "cargo test failed"
+    gofmt_out=$(gofmt -l core/core)
+    [ -z "$gofmt_out" ] || die "gofmt needed: $gofmt_out"
+    ( cd core/core && \
+        go vet ./... && \
+        go build ./... && \
+        go mod tidy -diff && \
+        if command -v gcc >/dev/null 2>&1 && [ "$(go env CGO_ENABLED)" = 1 ]; then
+            go test -race -shuffle=on ./...
+        else
+            go test -shuffle=on ./...
+        fi ) || die "go checks failed"
+    if command -v shellcheck >/dev/null 2>&1; then
+        ./scripts/lint-shell.sh || die "shellcheck failed"
+    else
+        warn "shellcheck not found; skipping lint-shell (CI will run it)"
+    fi
+    git diff --check                     || die "whitespace errors (git diff --check)"
 else
     step "checks skipped (--fast)"
 fi
@@ -524,11 +587,18 @@ snapshot_files_from_dryrun() {
         mkdir -p "$snap/$(dirname "$f")"
         cp -p "$f" "$snap/$f"
     done < <(sed -n 's/^  would update //p' "$dry")
+    # makepkg --printsrcinfo may rewrite more than the version fields, so keep
+    # the pre-bump metadata even if the dry-run diff did not list a change.
+    if [ -f pkg/aur/.SRCINFO ]; then
+        mkdir -p "$snap/pkg/aur"
+        cp -p pkg/aur/.SRCINFO "$snap/pkg/aur/.SRCINFO"
+    fi
 }
 
 restore_snapshot() {
     local snap=$1 f
     while IFS= read -r -d '' f; do
+        [ -f "$snap/$f" ] || continue
         cp -p "$snap/$f" "$f"
     done < <(cd "$snap" && find . -type f -print0)
 }
@@ -589,31 +659,39 @@ fi
 commit_now() {
     local label=$1
     if [ -n "$commit_body" ]; then
-        git commit -m "$label: $summary" -m "$commit_body" || die "commit failed"
+        git commit -m "$label: $summary" -m "$commit_body" || return 1
     else
-        git commit -m "$label: $summary" || die "commit failed"
+        git commit -m "$label: $summary" || return 1
     fi
 }
 
 commit_all() {
     local label=$1
-    git add -A
-    [ -n "$(git diff --cached --name-only)" ] || die "nothing to commit for $label"
-    commit_now "$label"
+    git add -A || abort_bump "git add failed"
+    [ -n "$(git diff --cached --name-only)" ] || abort_bump "nothing to commit for $label"
+    if ! commit_now "$label"; then
+        # Preflight guarantees a clean index; restore the index and version
+        # files so the user's feature changes stay in the working tree.
+        git reset -q >/dev/null 2>&1 || true
+        rollback_all
+        die "commit failed (version files restored, index reset; working tree changes kept)"
+    fi
 }
 
-tag_new() { git tag -a "$1" -m "$1: $summary" || die "cannot create tag $1"; }
+tag_new() {
+    git tag -a "$1" -m "$1: $summary" ||
+        die "cannot create tag $1; commit $(git rev-parse --short HEAD 2>/dev/null || echo HEAD) exists, inspect git state and finish tags manually"
+}
 
 step "committing"
 commit_all "$v_new"
+# The commit exists now; snapshots are no longer used for rollback.
+for snap in "${SNAPS[@]}"; do rm -rf "$snap"; done
+SNAPS=()
 case "$KIND" in
     core|core-bundle|protocol) tag_new "$core_new_tag" ;;
 esac
 tag_new "$v_new"
-
-# From here on the tree is committed; do not roll back version files silently.
-for snap in "${SNAPS[@]}"; do rm -rf "$snap"; done
-SNAPS=()
 
 # --- publish -----------------------------------------------------------------
 

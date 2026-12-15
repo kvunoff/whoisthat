@@ -192,9 +192,83 @@ setup_case dryrun
 assert_eq "$?" "0" "dry run exits 0"
 assert_eq "$(tui_ver)" "0.15.1" "dry run writes nothing"
 assert_eq "$(git -C "$CASE_DIR" rev-list --count HEAD)" "1" "dry run creates no commit"
+[ ! -e "$CASE_DIR/.local/bump/range-bundle.txt" ] && pass "dry run writes no range file" || bad "dry run wrote range file"
 assert_grep "$TMP/out-dryrun.log" "would update Cargo.toml" "dry run shows diff"
 assert_grep "$TMP/out-dryrun.log" "release  create draft v0.16.0" "dry run shows plan"
 assert_grep "$TMP/out-dryrun.log" "minor release: bundle notes must cover every change since v0.15.0" "dry run prints minor hint"
+
+printf '\ndry run with missing templates\n'
+setup_case dryrun-missing
+rm -f "$CASE_DIR/.local/bump/commit.md" "$CASE_DIR/.local/bump/release.md"
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind tui --bump-type 3 --dry-run ) > "$TMP/out-dry-missing.log" 2>&1
+assert_eq "$?" "1" "dry run fails with missing texts"
+[ ! -e "$CASE_DIR/.local/bump/commit.md" ] && pass "dry run did not create commit template" || bad "dry run created commit template"
+[ ! -e "$CASE_DIR/.local/bump/release.md" ] && pass "dry run did not create release template" || bad "dry run created release template"
+
+printf '\nskeleton dry run\n'
+setup_case skeleton-dry
+rm -f "$CASE_DIR/.local/bump/release.md"
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind tui --bump-type 3 --skeleton --dry-run ) > "$TMP/out-skeleton.log" 2>&1
+assert_eq "$?" "0" "skeleton dry run exits 0"
+assert_grep "$TMP/out-skeleton.log" "skeleton from v0.15.1..HEAD" "skeleton printed to stdout"
+[ ! -e "$CASE_DIR/.local/bump/release.md" ] && pass "skeleton dry run wrote no file" || bad "skeleton dry run wrote release.md"
+
+printf '\ncommitted change guards\n'
+setup_case committed-packaging
+printf '\n// committed source change\n' >> "$CASE_DIR/src/main.rs"
+git -C "$CASE_DIR" add src/main.rs
+git -C "$CASE_DIR" commit -q -m "feat: source change"
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind packaging --bump-type 3 --fast --push ) > "$TMP/out-committed-packaging.log" 2>&1
+assert_eq "$?" "1" "packaging rejects committed source changes"
+assert_grep "$TMP/out-committed-packaging.log" "source changed" "committed source guard message"
+
+setup_case committed-tui
+printf '\n// committed core change\n' >> "$CASE_DIR/core/core/main.go"
+git -C "$CASE_DIR" add core/core/main.go
+git -C "$CASE_DIR" commit -q -m "fix(core): core change"
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind tui --bump-type 3 --dry-run ) > "$TMP/out-committed-tui.log" 2>&1
+assert_eq "$?" "0" "tui dry run succeeds"
+assert_grep "$TMP/out-committed-tui.log" "core sources changed" "committed core warning shown"
+
+printf '\ninvalid combinations\n'
+setup_case neg-packaging-major
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind packaging --bump-type 2 --fast --push ) > "$TMP/out-packaging-major.log" 2>&1
+assert_eq "$?" "1" "packaging minor rejected"
+assert_grep "$TMP/out-packaging-major.log" "packaging only supports" "packaging minor message"
+
+setup_case neg-tui-level
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind tui --bump-type 3 --tui-bump-type 2 --fast --push ) > "$TMP/out-tui-level.log" 2>&1
+assert_eq "$?" "1" "tui-bump-type with tui rejected"
+
+setup_case neg-protocol-zero
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind protocol --bump-type 3 --protocol 04 --fast --push ) > "$TMP/out-protocol-zero.log" 2>&1
+assert_eq "$?" "1" "protocol leading zero rejected"
+assert_grep "$TMP/out-protocol-zero.log" "leading zeros" "protocol leading zero message"
+
+printf '\ncommit failure rollback\n'
+setup_case commit-fail
+mkdir -p "$CASE_DIR/.git/hooks"
+printf '#!/bin/sh\nexit 1\n' > "$CASE_DIR/.git/hooks/pre-commit"
+chmod +x "$CASE_DIR/.git/hooks/pre-commit"
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind tui --bump-type 3 --fast --push ) > "$TMP/out-commit-fail.log" 2>&1
+assert_eq "$?" "1" "commit failure exits 1"
+assert_eq "$(tui_ver)" "0.15.1" "commit failure restores version"
+assert_eq "$(git -C "$CASE_DIR" rev-list --count HEAD)" "1" "commit failure creates no commit"
+[ -z "$(git -C "$CASE_DIR" diff --cached --name-only)" ] && pass "commit failure resets index" || bad "commit failure left staged files"
+
+printf '\ntag failure after commit\n'
+setup_case tag-fail
+mkdir -p "$CASE_DIR/.git/refs/tags/v0.15.2.lock"
+( cd "$CASE_DIR" && GH_LOG="$CASE_LOG" PATH="$TMP/bin:$PATH" ./scripts/bump.sh --kind tui --bump-type 3 --fast --push ) > "$TMP/out-tag-fail.log" 2>&1
+assert_eq "$?" "1" "tag failure exits 1"
+assert_eq "$(tui_ver)" "0.15.2" "commit stays after tag failure"
+assert_eq "$(git -C "$CASE_DIR" rev-list --count HEAD)" "2" "tag failure keeps commit"
+if git -C "$CASE_DIR" rev-parse -q --verify refs/tags/v0.15.2 >/dev/null 2>&1; then
+    bad "tag failure unexpectedly created tag"
+else
+    pass "tag failure leaves tag absent"
+fi
+assert_grep "$TMP/out-tag-fail.log" "commit .* exists" "tag failure reports committed state"
 
 printf '\nnegatives\n'
 setup_case neg-untracked

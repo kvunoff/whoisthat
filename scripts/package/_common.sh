@@ -8,6 +8,7 @@
 # shellcheck disable=SC2034  # read by package.sh and the target scripts
 PUBLISH=0
 DRY_RUN=0
+ALLOW_DOWNGRADE=0
 ARTIFACT_DIR="$ROOT/dist"
 WORKDIR=""
 # shellcheck disable=SC2034  # read by package/ppa.sh
@@ -41,6 +42,8 @@ Options:
   --series LIST      PPA series, comma-separated (default: noble,resolute)
   --deb-rev N        PPA revision suffix .N (default: 1; bump only to retry
                      an already-uploaded series upload)
+  --allow-downgrade  allow publishing an AUR version older than live pkgver
+                     (never used by CI)
   -h, --help
 EOF
 }
@@ -96,6 +99,10 @@ parse_args() {
                 [ $# -ge 2 ] || die "--deb-rev needs a value"
                 DEB_REV=$2
                 shift 2
+                ;;
+            --allow-downgrade)
+                ALLOW_DOWNGRADE=1
+                shift
                 ;;
             -h|--help)
                 usage
@@ -262,7 +269,7 @@ EOF
 
 # compute_pkgrel prints the pkgrel the AUR package should get:
 #   same version        -> increment the live pkgrel
-#   rollback to older   -> reuse the pkgrel from the tag
+#   rollback to older   -> refused unless --allow-downgrade
 #   new version         -> 1
 compute_pkgrel() {
     local dir=$1 aurver aurrel
@@ -272,14 +279,19 @@ compute_pkgrel() {
     fi
     aurver=$(sed -n 's/^pkgver=//p' "$dir/PKGBUILD" | head -n1)
     aurrel=$(sed -n 's/^pkgrel=//p' "$dir/PKGBUILD" | head -n1)
-    if [ -z "$aurver" ] || [ -z "$aurrel" ]; then
-        printf '1\n'
-        return 0
-    fi
+    [ -n "$aurver" ] || die "cannot read live AUR pkgver from $dir/PKGBUILD"
+    [ -n "$aurrel" ] || die "cannot read live AUR pkgrel from $dir/PKGBUILD"
+    printf '%s' "$aurver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
+        die "invalid live AUR pkgver '$aurver' in $dir/PKGBUILD"
+    printf '%s' "$aurrel" | grep -Eq '^[0-9]+$' ||
+        die "invalid live AUR pkgrel '$aurrel' in $dir/PKGBUILD"
 
     if [ "$aurver" = "$VERSION" ]; then
         printf '%s\n' "$((aurrel + 1))"
     elif [ "$(printf '%s\n%s\n' "$aurver" "$VERSION" | sort -V | head -n1)" = "$VERSION" ]; then
+        if [ "$ALLOW_DOWNGRADE" -ne 1 ]; then
+            die "refusing to downgrade AUR $aurver -> $VERSION (use --allow-downgrade to override)"
+        fi
         sed -n 's/^pkgrel=//p' "$ROOT/pkg/aur/PKGBUILD" | head -n1
     else
         printf '1\n'
