@@ -28,7 +28,13 @@ the [repository map](docs/developers/repository.md), and
 - Documentation ships in the same PR as the behavior it describes. Docs are
   a contract (see [Documentation Guide](docs/developers/documentation.md)):
   one canonical owner page per fact, valid frontmatter, updated sidebar and
-  content map when pages move, redirects for moved or removed pages.
+  content map when pages move, redirects for moved or removed pages. If a
+  code PR genuinely needs no docs change, add the `no-docs` label and explain
+  why in the Evidence section.
+- Every PR must carry one release label: `bug`, `enhancement`, `documentation`,
+  `dependencies`, `internal`, or `ignore-for-release`. The `PR labels`
+  workflow derives a label from the Conventional Commit title/paths when none
+  is present; `PR / labels` fails the PR until a release label exists.
 - Merges are **rebase only** (`gh pr merge <number> --rebase`). Squash
   merges and merge commits are disabled in this repository, and merged
   head branches are deleted automatically.

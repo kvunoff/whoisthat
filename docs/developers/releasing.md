@@ -158,6 +158,11 @@ Continuous integration is handled via GitHub Actions in `.github/workflows/`:
   7. Runs the real `install.sh` in Debian, Ubuntu, Fedora and Arch containers.
   8. Runs `scripts/check-published-channels.sh` to verify release assets,
      checksums, Latest and the selected AUR repositories.
+* **`pr-labels.yml`**: Derives one release label (`bug`, `enhancement`,
+  `documentation`, `dependencies`, `internal`) from the Conventional Commit
+  title/paths when no release label is present, and the required `PR / labels`
+  check fails PRs that have none (`ignore-for-release` is also accepted). The
+  labels drive `.github/release.yml` categories for generated release notes.
 * **`core-sync.yml`**: Mirrors `core/core` into `kvunoff/whoisthat-core` on
   `core/core/**` changes and `core-v*` tags.
 * **`deploy-docs.yml`**: Builds and deploys this VitePress documentation to GitHub Pages whenever changes are committed to `docs/**`.
