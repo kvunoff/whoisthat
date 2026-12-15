@@ -105,24 +105,37 @@ check_latest() {
 }
 
 check_aur() {
-    local repo=$1 dir="$TMP/aur-$1" attempt ver rel
+    local channel=$1 repo dir="$TMP/aur-$1" attempt ver rel
+    case "$channel" in
+        aur) repo=whoisthat ;;
+        aur-bin) repo=whoisthat-bin ;;
+        *) die "unknown AUR channel: $channel" ;;
+    esac
     local attempts="${AUR_RETRIES:-5}" delay="${AUR_RETRY_DELAY:-10}"
-    rm -rf "$dir"
+    local reason
     for ((attempt = 1; attempt <= attempts; attempt++)); do
         rm -rf "$dir"
-        if git clone -q --depth 1 "https://aur.archlinux.org/${repo}.git" "$dir" 2>/dev/null; then
-            break
+        reason="cannot clone live AUR repo $repo"
+        if git clone -q --depth 1 "https://aur.archlinux.org/${repo}.git" "$dir" 2>/dev/null &&
+           [ -f "$dir/PKGBUILD" ]; then
+            ver=$(sed -n 's/^pkgver=//p' "$dir/PKGBUILD" | head -n1)
+            rel=$(sed -n 's/^pkgrel=//p' "$dir/PKGBUILD" | head -n1)
+            if [ "$ver" = "$VERSION" ]; then
+                if printf '%s' "$rel" | grep -Eq '^[0-9]+$'; then
+                    log "$repo: pkgver=$ver pkgrel=$rel ok"
+                    return 0
+                fi
+                reason="$repo: invalid pkgrel='$rel'"
+            else
+                reason="$repo: live pkgver=$ver, expected $VERSION"
+            fi
         fi
-        [ "$attempt" -lt "$attempts" ] && sleep "$delay"
+        if [ "$attempt" -lt "$attempts" ]; then
+            log "$reason (attempt $attempt/$attempts); retrying"
+            sleep "$delay"
+        fi
     done
-    [ -f "$dir/PKGBUILD" ] || die "cannot clone live AUR repo $repo"
-    ver=$(sed -n 's/^pkgver=//p' "$dir/PKGBUILD" | head -n1)
-    rel=$(sed -n 's/^pkgrel=//p' "$dir/PKGBUILD" | head -n1)
-    [ "$ver" = "$VERSION" ] ||
-        die "$repo: live pkgver=$ver, expected $VERSION"
-    printf '%s' "$rel" | grep -Eq '^[0-9]+$' ||
-        die "$repo: invalid pkgrel='$rel'"
-    log "$repo: pkgver=$ver pkgrel=$rel ok"
+    die "$reason"
 }
 
 check_bundle
@@ -135,12 +148,12 @@ check_latest
 
 if [ -n "$AUR_CHANNELS" ]; then
     IFS=',' read -r -a channels <<< "$AUR_CHANNELS"
-    for repo in "${channels[@]}"; do
-        repo=$(printf '%s' "$repo" | tr -d '[:space:]')
-        [ -n "$repo" ] || continue
-        case "$repo" in
-            aur|aur-bin) check_aur "$repo" ;;
-            *) die "unknown AUR channel: $repo" ;;
+    for channel in "${channels[@]}"; do
+        channel=$(printf '%s' "$channel" | tr -d '[:space:]')
+        [ -n "$channel" ] || continue
+        case "$channel" in
+            aur|aur-bin) check_aur "$channel" ;;
+            *) die "unknown AUR channel: $channel" ;;
         esac
     done
 fi
