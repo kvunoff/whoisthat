@@ -40,15 +40,23 @@ fi
 
 if [ "${CREATE_ISSUE:-0}" = "1" ] && command -v gh >/dev/null 2>&1; then
     title="PPA verification failed for $TAG"
-    existing=$(gh issue list --state open --label ppa-verify --search "in:title $title" --json number -q '.[0].number' 2>/dev/null || true)
     body="The latest bundle release $TAG is missing from the PPA series:$missing
 
 Index checked: $INDEX_BASE/dists/<series>/main/binary-amd64/Packages.gz
 Re-run the Release workflow with deb-rev bumped for the affected series, or upload manually via scripts/package.sh ppa --tag $TAG --publish --deb-rev N."
-    if [ -n "$existing" ]; then
-        gh issue comment "$existing" --body "$body" >/dev/null 2>&1 || true
+    # Best effort: fails when the label already exists, or lacks permission;
+    # subsequent gh calls report real failures instead of swallowing them.
+    gh label create ppa-verify \
+        --description "PPA publication verification failure" \
+        --color b60205 >/dev/null 2>&1 || true
+    if ! existing=$(gh issue list --state open --label ppa-verify --search "in:title $title" --json number -q '.[0].number'); then
+        echo "check-ppa-published: gh issue list failed; not creating an issue" >&2
+    elif [ -n "$existing" ]; then
+        gh issue comment "$existing" --body "$body" >/dev/null ||
+            echo "check-ppa-published: gh issue comment failed" >&2
     else
-        gh issue create --title "$title" --label ppa-verify --body "$body" >/dev/null 2>&1 || true
+        gh issue create --title "$title" --label ppa-verify --body "$body" >/dev/null ||
+            echo "check-ppa-published: gh issue create failed" >&2
     fi
 fi
 

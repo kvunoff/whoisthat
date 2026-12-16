@@ -54,7 +54,7 @@ audit:
 	cargo audit
 
 vuln:
-	cd core/core && go run github.com/google/govulncheck/cmd/govulncheck@v1.9.0 ./...
+	cd core/core && go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
 tidy-check:
 	cd core/core && go mod tidy -diff

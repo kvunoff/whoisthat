@@ -12,7 +12,7 @@ if [ -z "$title" ]; then
 fi
 
 # type(optional-scope)[!]: description
-if printf '%s' "$title" | grep -qE '^(feat|fix|docs|build|test|refactor|chore|ci|perf|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^[:space:]].*'; then
+if printf '%s' "$title" | grep -qE '^(feat|fix|docs|build|test|refactor|chore|ci|perf|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^[:space:]].*'; then
     exit 0
 fi
 
