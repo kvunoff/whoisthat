@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"errors"
+	"os"
 	appconfig "whoisthat-core/lib/AppConfig"
 	"whoisthat-core/lib/logger"
 	proxy "whoisthat-core/lib/proxy/mainproxy"
@@ -25,20 +27,17 @@ func (cmd *Cmd) TestProfile(data structs.TestProfileData, proxy_manager *proxy.P
 // the `t` / `T` keybindings in the TUI when focused on a group, and by
 // the auto-test-on-subscribe hook.
 func (cmd *Cmd) TestGroup(data structs.TestGroupData, proxy_manager *proxy.ProxyManager) {
-	all, err := cmd.DB.GetAllGroupsAndProfiles()
+	group, err := cmd.DB.GetGroupDataAndProfiles(data.GroupId)
 	if err != nil {
-		logger.Warn("test-group: failed to load profiles:", err)
-		cmd.warn("test-group-failed", err.Error())
+		if !errors.Is(err, os.ErrNotExist) {
+			logger.Warn("test-group: failed to load profiles:", err)
+			cmd.warn("test-group-failed", err.Error())
+			return
+		}
+		cmd.warn("test-group-failed", "no profiles in group")
 		return
 	}
-	var profiles []structs.Profile
-	for _, g := range all {
-		if g.Group.Id == data.GroupId {
-			profiles = g.Profiles
-			break
-		}
-	}
-	if len(profiles) == 0 {
+	if len(group.Profiles) == 0 {
 		cmd.warn("test-group-failed", "no profiles in group")
 		return
 	}
@@ -46,7 +45,7 @@ func (cmd *Cmd) TestGroup(data structs.TestGroupData, proxy_manager *proxy.Proxy
 	if method == "" {
 		method = "http-get"
 	}
-	total := proxy_manager.TestGroup(profiles, method, data.SampleCount)
+	total := proxy_manager.TestGroup(group.Profiles, method, data.SampleCount)
 	proxy_manager.SeedTestProgress(data.GroupId, total)
 	cmd.send("test-progress", structs.TestProgress{
 		GroupId: data.GroupId,

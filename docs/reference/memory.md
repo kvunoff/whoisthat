@@ -58,8 +58,9 @@ core is a separate process and is not counted there.
   84 MiB; the full `application-state` was 15.5 MB. The TUI requests that full
   snapshot for its tree. Commands that do not need profile data request summary
   state (including `core status` and `core stop`); `profile list` pages profiles
-  but still reads every selected profile.
-  Neither runs periodically; [IPC & Event Flow](/architecture/ipc-flow)
+  but still reads every selected profile, and `test-group` reads only the
+  selected group.
+  None of these run periodically; [IPC & Event Flow](/architecture/ipc-flow)
   describes when summary state is used. A staged import writes the new files to disk but
   still holds O(profiles) metadata in RAM; a URI import
   also holds the body string. JSON subscriptions are streamed one configuration
