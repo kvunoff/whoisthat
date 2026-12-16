@@ -33,10 +33,13 @@ the core closed it before replying, so the TUI may spawn a fresh core.
 or killing a core that may be busy. A protocol mismatch is a successful attach;
 the TUI restarts the mismatched core as before.
 
-CLI commands open a session and ask for a summary state as a handshake, with a
-fixed 2-second timeout. Lifecycle commands (`core status/start/stop/restart`)
-and `wait_for_core` use the raw transport instead, so they keep working against
-an older core during an upgrade.
+CLI commands open a session and ask for a summary state as a handshake. The
+handshake has a fixed 2-second overall deadline that ignores `--timeout`;
+unrelated broadcast frames do not extend it. Lifecycle commands
+(`core status/start/stop/restart`) and `wait_for_core` use the raw transport
+instead, so they keep working against an older core during an upgrade. Ordinary
+replies keep `--timeout` as a per-frame timeout, so subscription progress frames
+still reset it.
 
 The CLI and TUI share `core_client`; they differ in who owns the terminal and
 whether they keep a long-lived event stream.

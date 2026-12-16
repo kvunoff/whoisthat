@@ -30,7 +30,7 @@ These work before or after the subcommand:
 | `--no-color` | Disable ANSI colours (also honours `NO_COLOR`). |
 | `--socket <PATH>` | Override the core Unix socket (conflicts with `--tcp`). |
 | `--tcp <HOST:PORT>` | Reach the core over loopback TCP (`tcp-enabled` must be on). Only loopback hosts are accepted; remote TCP is not supported and is rejected before the token is sent. |
-| `--timeout <SECS>` | Reply timeout. Command defaults: 10 s, 60 s for subscriptions, 120 s for batch tests. |
+| `--timeout <SECS>` | Reply timeout, applied per reply read/frame. Command defaults: 10 s, 60 s for subscriptions, 120 s for batch tests. The initial protocol handshake uses a fixed 2 s overall deadline and ignores `--timeout`; `core stop` also probes the kill-switch with a fixed 1 s deadline before sending `die`. |
 | `--no-spawn` | Never start `whoisthat-core` automatically. |
 | `-v`, `--version` | Print the TUI and core versions. |
 | `-h`, `--help` | Help for any level, e.g. `whoisthat route add --help`. |
@@ -149,7 +149,7 @@ Successful mutations in JSON mode use the `{"ok":true,"result":{...}}` wrapper. 
 
 `sub cancel` sends the request and exits; it does not wait for the import to unwind. The active `sub refresh` ends with `cancelled: true` and the previous profile list. If no import is active, the core emits a `cancel-subscription-failed` warning, but the one-shot CLI does not read it.
 
-`--timeout` bounds the wait between progress frames; a timeout does not stop the import in the core.
+`--timeout` is a per-frame timeout here: it bounds the wait between progress frames; a timeout does not stop the import in the core.
 
 `sub list` includes an `AUTO` column (`on 6h`, `on —`, `off`); `sub show --json` exposes
 `auto_update`, `update_interval`, `update_interval_override` and `update_interval_provider`.

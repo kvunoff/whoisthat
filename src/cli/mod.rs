@@ -6,6 +6,8 @@ mod commands;
 mod error;
 mod output;
 mod resolve;
+#[cfg(test)]
+mod test_support;
 
 pub use args::Cli;
 pub use error::CliError;
