@@ -20,7 +20,8 @@ the [repository map](docs/developers/repository.md), and
   `test/<topic>`.
 - Commit subjects and PR titles follow
   [Conventional Commits](https://www.conventionalcommits.org):
-  `feat(core): …`, `fix(tui): …`, `docs: …`, `build: …`, `test: …`.
+  `feat(core): …`, `fix(tui): …`, `docs: …`, `build: …`, `test: …`,
+  `style: …`.
   One commit per logical change; keep refactors separate from behavior
   changes. PR titles are checked in CI; commit subjects inside the PR are
   expected to follow the same style. Release commits (`vX.Y.Z: …`) are

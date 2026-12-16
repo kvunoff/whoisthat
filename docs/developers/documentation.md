@@ -412,6 +412,22 @@ Before a release:
 - [ ] Add docs links to the release notes.
 - [ ] Smoke-test old URLs after deployment.
 
+## The `no-docs` label
+
+A pull request that changes product code (`src/` or `core/core/`) must also
+update documentation (`docs/`, `README.md`, or `CONTRIBUTING.md`). The
+`Docs changed gate` step in the `docs` CI job runs
+`scripts/check-docs-changed.sh` and fails otherwise. Test-only changes
+(`*_test.go`, `*_test.rs`, `testdata/`) do not count as product code.
+
+Use the `no-docs` label only when a code change genuinely needs no documentation
+update, such as an internal refactor or a fix with no user-visible or contract
+effect. The pull request author adds the label when permitted; otherwise a
+maintainer adds it, and a maintainer may add or remove it during review. The
+gate checks only whether the label is present, not whether skipping docs is
+justified: explain the reason in the PR Evidence section, and review that
+justification before merging.
+
 ## Automation
 
 - `./scripts/check-docs.sh` checks IPC names, config keys, CLI nouns, doctor

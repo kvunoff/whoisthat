@@ -39,7 +39,8 @@ pkg/, debian/        Distribution packaging
 - Keep the IPC contract in `core/core/structs/` and
   `src/core_client/protocol.rs` in sync. The contract snapshot fails CI when the
   two sides drift.
-- Update documentation in the same pull request as the behavior change.
+- Update documentation in the same pull request as the behavior change, or
+  apply the `no-docs` label when no docs change is needed.
 - Run the checks in [Documentation Guide](/developers/documentation) for docs
   changes, and the relevant `make` targets for code changes.
 
