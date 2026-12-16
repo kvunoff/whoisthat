@@ -35,7 +35,7 @@ last_group_id = 0
 last_profile_id = 0
 
 # Last seen core version from the IPC handshake (display fallback only)
-core_version = "0.6.3"
+core_version = "0.6.4"
 
 # Display public IP address in the header
 show_ip = true
@@ -141,7 +141,7 @@ Auto-generated and synchronized by the Go core daemon:
   "disable-transparent-huge-pages": false,
   "hwid-enabled": true,
   "hwid": "1fb1e0141ab3e35a",
-  "user-agent": "whoisthat/v0.6.3",
+  "user-agent": "whoisthat/v0.6.4",
   "kill-switch-enabled": false,
   "autoconnect-enabled": false,
   "autoconnect-group-id": 0,
