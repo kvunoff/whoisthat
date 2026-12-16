@@ -664,4 +664,77 @@ mod tests {
         server.await.unwrap();
         let _ = std::fs::remove_file(path);
     }
+
+    fn test_socket_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "whoisthat-attach-{name}-{}-{}.sock",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[tokio::test]
+    async fn attach_classifies_missing_socket_as_unreachable() {
+        let path = test_socket_path("missing");
+        let _ = std::fs::remove_file(&path);
+        let endpoint = core_client::connection::Endpoint::Unix(path.to_string_lossy().into_owned());
+        let result = attach_core_with(&endpoint, Duration::from_millis(50)).await;
+        assert!(matches!(result, Err(AttachError::Unreachable)));
+    }
+
+    #[tokio::test]
+    async fn attach_classifies_peer_close_as_unreachable() {
+        let path = test_socket_path("closed");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut read, _write) = CoreConnection::from_unix(stream).into_split();
+            let request = read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            // Both halves drop when this task returns, closing the socket.
+        });
+
+        let endpoint = core_client::connection::Endpoint::Unix(path.to_string_lossy().into_owned());
+        let result = attach_core_with(&endpoint, Duration::from_millis(200)).await;
+        server.await.unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(matches!(result, Err(AttachError::Unreachable)));
+    }
+
+    #[tokio::test]
+    async fn attach_returns_mismatched_protocol_for_restart_policy() {
+        let path = test_socket_path("mismatch");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut read, mut write) = CoreConnection::from_unix(stream).into_split();
+            let request = read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            let id = request.id.expect("attach request must carry an id");
+            write
+                .send_with_id(
+                    &id,
+                    "application-state",
+                    &serde_json::json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected"},
+                        "protocol_version": 5
+                    }),
+                )
+                .await
+                .unwrap();
+        });
+
+        let endpoint = core_client::connection::Endpoint::Unix(path.to_string_lossy().into_owned());
+        let attach = attach_core_with(&endpoint, Duration::from_millis(500))
+            .await
+            .expect("mismatched protocol still attaches");
+        server.await.unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(attach.state.protocol_version, 5);
+        assert!(!core_protocol_matches(attach.state.protocol_version));
+    }
 }

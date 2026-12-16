@@ -52,6 +52,14 @@ flood therefore cannot consume UDS slots.
 5. The TUI applies the snapshot, then keeps the read loop open for `CoreEvent`s.
    It does not send a second immediate `get-application-state`.
 
+The CLI protocol handshake (`get-application-state` expecting
+`application-state`) runs under a fixed 2-second overall deadline that ignores
+`--timeout`; unrelated broadcast frames do not extend it. Ordinary waits keep
+`--timeout` as a per-frame timeout, so `subscription-progress` frames still
+reset it. `core stop` probes the kill-switch under a 1-second absolute deadline
+and still sends `die` after a probe timeout, then drops the session without
+further reads.
+
 `application-state` does not wait for an in-progress `connect`. Connection and
 TUN fields may therefore be transiently inconsistent with each other; clients
 apply the later `status-changed` and `tun-status-changed` frames instead of

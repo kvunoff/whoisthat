@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use crate::config;
@@ -5,7 +7,7 @@ use crate::core_client::protocol::*;
 use crate::settings::registry::{self, Source};
 
 use super::super::args::{GlobalArgs, SettingsArgs, SettingsCmd};
-use super::super::client::{Reply, Session};
+use super::super::client::{HANDSHAKE_TIMEOUT, Reply, Session};
 use super::super::error::CliError;
 use super::super::output::Out;
 use super::super::resolve;
@@ -54,51 +56,21 @@ pub async fn dispatch(g: &GlobalArgs, args: SettingsArgs) -> Result<(), CliError
 }
 
 async fn list(g: &GlobalArgs) -> Result<(), CliError> {
+    list_with_handshake_timeout(g, HANDSHAKE_TIMEOUT).await
+}
+
+async fn list_with_handshake_timeout(
+    g: &GlobalArgs,
+    handshake_timeout: Duration,
+) -> Result<(), CliError> {
     let out = Out::new(g);
     let cfg = config::load_config();
-    let mut entries: Vec<(String, Value, &'static str)> = Vec::new();
-
-    for key in local_keys() {
-        if let Some(v) = local_value(&cfg, key) {
-            entries.push((key.to_string(), v, "local"));
-        }
-    }
-
-    match Session::open(g).await {
-        Ok(mut session) => {
-            let state = session.state().await?;
-            for key in core_keys() {
-                if let Some(v) = core_value(&state, &cfg, key, legacy_local(g, &cfg)) {
-                    let source = if key == "autoconnect-profile"
-                        && legacy_local(g, &cfg)
-                        && !state
-                            .ipc_features
-                            .iter()
-                            .any(|feature| feature == "config-state")
-                    {
-                        "core-config"
-                    } else {
-                        "core"
-                    };
-                    entries.push((key.to_string(), v, source));
-                }
-            }
-            for key in READONLY_KEYS {
-                if let Some(v) = core_value(&state, &cfg, key, legacy_local(g, &cfg)) {
-                    entries.push(((*key).to_string(), v, "core"));
-                }
-            }
-        }
-        Err(CliError::Offline(_)) => {
-            for key in core_keys() {
-                entries.push((key.to_string(), Value::String("unknown".into()), "core"));
-            }
-            for key in READONLY_KEYS {
-                entries.push(((*key).to_string(), Value::String("unknown".into()), "core"));
-            }
-        }
+    let state = match Session::open_with_handshake_timeout(g, handshake_timeout).await {
+        Ok(mut session) => Some(session.state().await?),
+        Err(CliError::Offline(_)) => None,
         Err(err) => return Err(err),
-    }
+    };
+    let entries = list_entries(g, &cfg, state.as_ref());
 
     if g.json {
         let list: Vec<Value> = entries
@@ -113,6 +85,57 @@ async fn list(g: &GlobalArgs) -> Result<(), CliError> {
         println!("{key}={}  # {source}", value_label(&value));
     }
     Ok(())
+}
+
+fn list_entries(
+    g: &GlobalArgs,
+    cfg: &config::AppConfig,
+    state: Option<&ApplicationState>,
+) -> Vec<(String, Value, &'static str)> {
+    let mut entries: Vec<(String, Value, &'static str)> = Vec::new();
+
+    for key in local_keys() {
+        if let Some(v) = local_value(cfg, key) {
+            entries.push((key.to_string(), v, "local"));
+        }
+    }
+
+    let local = legacy_local(g, cfg);
+    match state {
+        Some(state) => {
+            for key in core_keys() {
+                if let Some(v) = core_value(state, cfg, key, local) {
+                    let source = if key == "autoconnect-profile"
+                        && local
+                        && !state
+                            .ipc_features
+                            .iter()
+                            .any(|feature| feature == "config-state")
+                    {
+                        "core-config"
+                    } else {
+                        "core"
+                    };
+                    entries.push((key.to_string(), v, source));
+                }
+            }
+            for key in READONLY_KEYS {
+                if let Some(v) = core_value(state, cfg, key, local) {
+                    entries.push(((*key).to_string(), v, "core"));
+                }
+            }
+        }
+        None => {
+            for key in core_keys() {
+                entries.push((key.to_string(), Value::String("unknown".into()), "core"));
+            }
+            for key in READONLY_KEYS {
+                entries.push(((*key).to_string(), Value::String("unknown".into()), "core"));
+            }
+        }
+    }
+
+    entries
 }
 
 async fn get(g: &GlobalArgs, key: &str) -> Result<(), CliError> {
@@ -935,6 +958,10 @@ fn value_label(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::test_support;
+    use crate::core_client::connection::CoreConnection;
+    use std::time::Instant;
+    use tokio::net::UnixListener;
 
     #[test]
     fn validates_tun_names_like_the_core() {
@@ -1014,5 +1041,175 @@ mod tests {
         assert!(validate("anti-dpi.noise.delay", "10-16").is_ok());
         assert!(is_bool_key("anti-dpi.fragment.enabled"));
         assert!(is_bool_key("anti-dpi.noise.enabled"));
+    }
+
+    #[test]
+    fn list_entries_marks_core_keys_unknown_offline() {
+        let g = GlobalArgs::default();
+        let cfg = config::AppConfig::default();
+        let entries = list_entries(&g, &cfg, None);
+        let unknown = Value::String("unknown".into());
+
+        assert!(
+            entries
+                .iter()
+                .any(|(k, v, s)| { k == "theme" && v == &json!("graphite-dark") && *s == "local" })
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|(k, v, s)| { k == "kill-switch" && v == &unknown && *s == "core" })
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|(k, v, s)| { k == "kill-switch-armed" && v == &unknown && *s == "core" })
+        );
+        let core: Vec<_> = entries.iter().filter(|(_, _, s)| *s == "core").collect();
+        assert!(!core.is_empty());
+        assert!(core.iter().all(|(_, v, _)| v == &unknown));
+    }
+
+    #[test]
+    fn list_entries_reads_core_state() {
+        let state: ApplicationState = serde_json::from_value(json!({
+            "groups": [],
+            "connection-status": {"connection": "disconnected", "connected_at": 0},
+            "protocol_version": crate::core_client::protocol::EXPECTED_CORE_PROTOCOL_VERSION,
+            "kill_switch": true,
+            "tun_name": "wtun",
+            "ipc_features": ["config-state"]
+        }))
+        .unwrap();
+        let entries = list_entries(
+            &GlobalArgs::default(),
+            &config::AppConfig::default(),
+            Some(&state),
+        );
+
+        assert!(
+            entries
+                .iter()
+                .any(|(k, v, s)| { k == "kill-switch" && v == &json!(true) && *s == "core" })
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|(k, v, s)| { k == "tun-name" && v == &json!("wtun") && *s == "core" })
+        );
+        assert!(
+            entries.iter().any(|(k, v, s)| {
+                k == "kill-switch-armed" && v == &json!(false) && *s == "core"
+            })
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|(_, v, _)| v == &Value::String("unknown".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn list_propagates_core_mismatch() {
+        let env = test_support::isolated_env("settings-core");
+        let socket = env.socket_path("core.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut read, mut write) = CoreConnection::from_unix(stream).into_split();
+            let request = read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            let id = request.id.as_deref().unwrap();
+            write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "protocol_version": 5
+                    }),
+                )
+                .await
+                .unwrap();
+        });
+
+        let g = GlobalArgs {
+            socket: Some(socket),
+            ..Default::default()
+        };
+        let err = list_with_handshake_timeout(&g, Duration::from_millis(500))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CliError::Core(message) if message.contains("expects")));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_propagates_handshake_timeout() {
+        let env = test_support::isolated_env("settings-timeout");
+        let socket = env.socket_path("core.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut read, mut write) = CoreConnection::from_unix(stream).into_split();
+            let request = read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            loop {
+                if write
+                    .send_with_id(
+                        "other-client",
+                        "warn",
+                        &json!({"key": "noise", "content": "ignore"}),
+                    )
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let g = GlobalArgs {
+            socket: Some(socket),
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            list_with_handshake_timeout(&g, Duration::from_millis(50)),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        server.abort();
+        let _ = server.await;
+        let err = result
+            .expect("handshake timeout must finish within the outer guard")
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                &err,
+                CliError::Timeout(message) if message.contains("core did not answer")
+            ),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(40),
+            "too early: {elapsed:?}"
+        );
+        assert!(elapsed < Duration::from_secs(1), "too slow: {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn list_returns_ok_when_core_offline() {
+        let env = test_support::isolated_env("settings-offline");
+        let g = GlobalArgs {
+            socket: Some(env.socket_path("missing.sock")),
+            ..Default::default()
+        };
+        let result = list_with_handshake_timeout(&g, Duration::from_millis(50)).await;
+        assert!(result.is_ok(), "offline list failed: {result:?}");
     }
 }

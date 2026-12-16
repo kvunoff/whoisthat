@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -13,6 +13,9 @@ use crate::core_client::protocol::*;
 use super::args::GlobalArgs;
 use super::error::CliError;
 use super::output::Out;
+
+/// The protocol handshake has a fixed overall budget independent of `--timeout`.
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub enum Reply<'a> {
     /// Wait for a frame carrying our request-id and one of these message types.
@@ -45,6 +48,15 @@ impl Session {
         Ok(session)
     }
 
+    pub(crate) async fn open_with_handshake_timeout(
+        g: &GlobalArgs,
+        handshake_timeout: Duration,
+    ) -> Result<Self, CliError> {
+        let mut session = Self::open_raw(g).await?;
+        session.handshake_with_timeout(handshake_timeout).await?;
+        Ok(session)
+    }
+
     /// Open the transport without a protocol handshake.
     pub async fn open_raw(g: &GlobalArgs) -> Result<Self, CliError> {
         let cfg = config::load_config();
@@ -61,13 +73,17 @@ impl Session {
     }
 
     /// Ask for a summary state and require the same wire protocol. The
-    /// timeout is fixed: a busy core must not turn a CLI call into a 120s wait.
+    /// deadline is fixed and absolute: unrelated frames cannot extend it.
     pub async fn handshake(&mut self) -> Result<(), CliError> {
-        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+        self.handshake_with_timeout(HANDSHAKE_TIMEOUT).await
+    }
+
+    async fn handshake_with_timeout(&mut self, budget: Duration) -> Result<(), CliError> {
         let previous = self.timeout;
-        self.timeout = HANDSHAKE_TIMEOUT;
+        self.timeout = budget;
+        let deadline = Instant::now() + budget;
         let result = self
-            .request(
+            .request_until(
                 "get-application-state",
                 &GetApplicationStateData {
                     profile_mode: "summary".to_string(),
@@ -76,6 +92,7 @@ impl Session {
                     expect: &["application-state"],
                     fatal_warns: &[],
                 },
+                Some(deadline),
             )
             .await;
         self.timeout = previous;
@@ -192,8 +209,18 @@ impl Session {
         data: &impl Serialize,
         reply: Reply<'_>,
     ) -> Result<T, CliError> {
+        self.request_until(msg, data, reply, None).await
+    }
+
+    async fn request_until<T: DeserializeOwned>(
+        &mut self,
+        msg: &str,
+        data: &impl Serialize,
+        reply: Reply<'_>,
+        deadline: Option<Instant>,
+    ) -> Result<T, CliError> {
         let id = self.send(msg, data).await?;
-        self.wait(&id, reply).await
+        self.wait_impl(&id, reply, None, deadline).await
     }
 
     pub async fn state(&mut self) -> Result<ApplicationState, CliError> {
@@ -211,7 +238,14 @@ impl Session {
     /// Ask for a group/routing-only snapshot. Old cores ignore `profile_mode`
     /// and return the full state, which is a safe fallback.
     pub async fn state_summary(&mut self) -> Result<ApplicationState, CliError> {
-        self.request(
+        self.state_summary_with_deadline(None).await
+    }
+
+    pub(crate) async fn state_summary_with_deadline(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<ApplicationState, CliError> {
+        self.request_until(
             "get-application-state",
             &GetApplicationStateData {
                 profile_mode: "summary".to_string(),
@@ -220,6 +254,7 @@ impl Session {
                 expect: &["application-state"],
                 fatal_warns: &[],
             },
+            deadline,
         )
         .await
     }
@@ -317,7 +352,7 @@ impl Session {
         id: &str,
         reply: Reply<'_>,
     ) -> Result<T, CliError> {
-        self.wait_impl(id, reply, None).await
+        self.wait_impl(id, reply, None, None).await
     }
 
     pub async fn wait_with_progress<T: DeserializeOwned>(
@@ -326,7 +361,7 @@ impl Session {
         reply: Reply<'_>,
         on_progress: &mut dyn FnMut(&SubscriptionProgress),
     ) -> Result<T, CliError> {
-        self.wait_impl(id, reply, Some(on_progress)).await
+        self.wait_impl(id, reply, Some(on_progress), None).await
     }
 
     async fn wait_impl<T: DeserializeOwned>(
@@ -334,9 +369,20 @@ impl Session {
         id: &str,
         reply: Reply<'_>,
         mut on_progress: Option<&mut dyn FnMut(&SubscriptionProgress)>,
+        deadline: Option<Instant>,
     ) -> Result<T, CliError> {
         loop {
-            let msg = tokio::time::timeout(self.timeout, self.read.recv())
+            let wait = match deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(CliError::Timeout(format!("waiting for reply to '{id}'")));
+                    }
+                    remaining.min(self.timeout)
+                }
+                None => self.timeout,
+            };
+            let msg = tokio::time::timeout(wait, self.read.recv())
                 .await
                 .map_err(|_| CliError::Timeout(format!("waiting for reply to '{id}'")))??;
 
@@ -696,8 +742,13 @@ mod tests {
     #[test]
     fn only_offline_errors_spawn_a_core() {
         assert!(should_spawn(&CliError::Offline("gone".into())));
+        assert!(!should_spawn(&CliError::Usage("bad args".into())));
         assert!(!should_spawn(&CliError::Core("protocol".into())));
         assert!(!should_spawn(&CliError::Timeout("busy".into())));
+        assert!(!should_spawn(&CliError::Io(std::io::Error::other("io"))));
+        assert!(!should_spawn(&CliError::Json(
+            serde_json::from_str::<serde_json::Value>("{").unwrap_err()
+        )));
     }
 
     #[tokio::test]
@@ -875,6 +926,210 @@ mod tests {
         .expect("fatal warning should abort before the session timeout");
         assert!(
             matches!(result, Err(CliError::Core(message)) if message == "no settings backup available")
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_times_out_despite_unrelated_frames() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let server = tokio::spawn(async move {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "get-application-state");
+            loop {
+                if server_write
+                    .send_with_id(
+                        "other-client",
+                        "warn",
+                        &json!({"key": "noise", "content": "ignore"}),
+                    )
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                if server_write
+                    .send_with_id(
+                        "other-client",
+                        "subscription-progress",
+                        &json!({"group_id": 1, "phase": "fetching"}),
+                    )
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            session.handshake_with_timeout(Duration::from_millis(100)),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        server.abort();
+        let _ = server.await;
+        let result = result.expect("handshake must finish within the outer guard");
+
+        assert!(
+            matches!(
+                &result,
+                Err(CliError::Timeout(message))
+                    if message.contains("core did not answer the protocol handshake")
+            ),
+            "unexpected handshake result: {result:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(80),
+            "handshake returned too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "unrelated frames extended the handshake deadline: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_silent_core_times_out() {
+        let (mut session, mut server_read, _server_write) = pair_with_server();
+        let server = tokio::spawn(async move {
+            let _request = server_read.recv().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+
+        let started = Instant::now();
+        let result = session
+            .handshake_with_timeout(Duration::from_millis(50))
+            .await;
+        let elapsed = started.elapsed();
+        server.abort();
+        let _ = server.await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(CliError::Timeout(message))
+                    if message.contains("core did not answer the protocol handshake")
+            ),
+            "unexpected handshake result: {result:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(40),
+            "handshake returned too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "silent handshake did not finish near its deadline: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_protocol_mismatch_5() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.handshake_with_timeout(Duration::from_millis(500));
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "protocol_version": 5
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(operation, responder);
+        match result {
+            Err(CliError::Core(message)) => {
+                assert!(message.contains("protocol 5"), "{message}");
+                assert!(message.contains("expects 6"), "{message}");
+            }
+            other => panic!("expected protocol mismatch error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_ignores_smaller_cli_timeout() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        session.timeout = Duration::from_millis(10);
+        let operation = session.handshake_with_timeout(Duration::from_millis(200));
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let id = request.id.as_deref().unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            server_write
+                .send_with_id(
+                    id,
+                    "application-state",
+                    &json!({
+                        "groups": [],
+                        "connection-status": {"connection": "disconnected", "connected_at": 0},
+                        "protocol_version": EXPECTED_CORE_PROTOCOL_VERSION
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(operation, responder);
+        result.unwrap();
+        assert_eq!(session.timeout, Duration::from_millis(10));
+    }
+
+    #[tokio::test]
+    async fn wait_with_progress_keeps_per_frame_timeout() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        session.timeout = Duration::from_millis(100);
+        let id = session
+            .send("update-subscription", &json!({}))
+            .await
+            .unwrap();
+        let progress = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let progress_sink = progress.clone();
+        let mut on_progress =
+            move |p: &SubscriptionProgress| progress_sink.borrow_mut().push(p.phase.clone());
+        let operation = session.wait_with_progress::<serde_json::Value>(
+            &id,
+            Reply::Id {
+                expect: &["subscription-updated"],
+                fatal_warns: &[],
+            },
+            &mut on_progress,
+        );
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let request_id = request.id.as_deref().unwrap();
+            for i in 0..6 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                server_write
+                    .send_with_id(
+                        request_id,
+                        "subscription-progress",
+                        &json!({"group_id": 1, "profiles": i, "phase": "fetching"}),
+                    )
+                    .await
+                    .unwrap();
+            }
+            server_write
+                .send_with_id(request_id, "subscription-updated", &json!({}))
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(operation, responder);
+        result.unwrap();
+        assert_eq!(
+            progress
+                .borrow()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["fetching"; 6]
         );
     }
 
