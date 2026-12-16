@@ -29,6 +29,8 @@ func TestRestoreSnapshotCopyFailureLeavesLive(t *testing.T) {
 	root := t.TempDir()
 	d := &DB{Path: filepath.Join(root, "db")}
 	writeDBFile(t, filepath.Join(d.Path, "live"), "live")
+	d.degraded.Store(true)
+	d.degradedErr.Store("boom")
 	src := filepath.Join(d.backupsDir(), "db-20250101")
 	writeDBFile(t, filepath.Join(src, "old"), "old")
 
@@ -53,6 +55,15 @@ func TestRestoreSnapshotCopyFailureLeavesLive(t *testing.T) {
 	}
 	if broken, _ := filepath.Glob(d.Path + ".broken-*"); len(broken) != 0 {
 		t.Fatalf("broken copy created on pre-commit failure: %v", broken)
+	}
+	if !d.degraded.Load() {
+		t.Fatal("pre-commit failure cleared degraded state")
+	}
+	if got, ok := d.degradedErr.Load().(string); !ok || got != "boom" {
+		t.Fatalf("degradedErr = %v, want boom", d.degradedErr.Load())
+	}
+	if st := d.Status(); st.State != "read-only" || st.Error != "boom" {
+		t.Fatalf("Status() = %+v, want read-only with boom", st)
 	}
 }
 
@@ -80,36 +91,56 @@ func TestRestoreSnapshotExchangeFallback(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(broken[0], "live")); err != nil || string(got) != "live" {
 		t.Fatalf("previous database = %q, %v", got, err)
 	}
+	for _, dir := range []string{d.Path, broken[0]} {
+		if _, err := os.Stat(markerPath(dir)); !os.IsNotExist(err) {
+			t.Fatalf("restore marker left behind in %s", dir)
+		}
+	}
 	if staging, _ := filepath.Glob(d.Path + ".restore-*"); len(staging) != 0 {
 		t.Fatalf("staging left behind: %v", staging)
 	}
 }
 
 func TestRecoverRestoreStaging(t *testing.T) {
-	t.Run("live wins and stale staging is removed", func(t *testing.T) {
+	const stamp = int64(1700000000000000000)
+
+	t.Run("live wins and staging moves to orphan", func(t *testing.T) {
 		root := t.TempDir()
 		d := &DB{Path: filepath.Join(root, "db")}
 		writeDBFile(t, filepath.Join(d.Path, "live"), "live")
-		writeDBFile(t, filepath.Join(d.Path+".restore-1", "marker"), "staging")
+		staging := makeUnmarkedStaging(t, d, 1, stamp, "staging")
 
 		if err := d.recoverRestoreStaging(); err != nil {
 			t.Fatalf("recoverRestoreStaging: %v", err)
 		}
-		if _, err := os.Stat(d.Path + ".restore-1"); !os.IsNotExist(err) {
-			t.Fatal("stale staging survived")
+		requirePathAbsent(t, staging)
+		orphan := dirGlob(t, d.Path+".orphan-*")
+		if len(orphan) != 1 {
+			t.Fatalf("orphan dirs = %v, want 1", orphan)
+		}
+		requireFileContent(t, filepath.Join(orphan[0], "data"), "staging")
+		requireFileContent(t, filepath.Join(d.Path, "live"), "live")
+		if broken := dirGlob(t, d.Path+".broken-*"); len(broken) != 0 {
+			t.Fatalf("unexpected broken dirs: %v", broken)
 		}
 	})
 
 	t.Run("staging completes an interrupted restore", func(t *testing.T) {
 		root := t.TempDir()
 		d := &DB{Path: filepath.Join(root, "db")}
-		writeDBFile(t, filepath.Join(d.Path+".restore-1", "marker"), "staging")
+		makeValidStaging(t, d, 1, stamp, "staging")
 
 		if err := d.recoverRestoreStaging(); err != nil {
 			t.Fatalf("recoverRestoreStaging: %v", err)
 		}
-		if got, err := os.ReadFile(filepath.Join(d.Path, "marker")); err != nil || string(got) != "staging" {
-			t.Fatalf("recovered database = %q, %v", got, err)
+		requireFileContent(t, filepath.Join(d.Path, "data"), "staging")
+		requireNoRestoreMarker(t, d.Path)
+		requireStagingAbsent(t, d)
+		if orphan := dirGlob(t, d.Path+".orphan-*"); len(orphan) != 0 {
+			t.Fatalf("unexpected orphan dirs: %v", orphan)
+		}
+		if broken := dirGlob(t, d.Path+".broken-*"); len(broken) != 0 {
+			t.Fatalf("unexpected broken dirs: %v", broken)
 		}
 	})
 
@@ -124,20 +155,53 @@ func TestRecoverRestoreStaging(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(d.Path, "marker")); err != nil || string(got) != "old" {
 			t.Fatalf("recovered database = %q, %v", got, err)
 		}
+		requireNoRestoreMarker(t, d.Path)
+	})
+
+	t.Run("invalid staging name is not promoted", func(t *testing.T) {
+		root := t.TempDir()
+		d := &DB{Path: filepath.Join(root, "db")}
+		invalid := d.Path + ".restore-1"
+		writeDBFile(t, filepath.Join(invalid, "marker"), "staging")
+
+		err := d.recoverRestoreStaging()
+		if err == nil {
+			t.Fatal("recoverRestoreStaging promoted an invalid staging name")
+		}
+		if !strings.Contains(err.Error(), invalid) {
+			t.Fatalf("error %q does not mention %s", err, invalid)
+		}
+		requirePathExists(t, invalid)
+		requirePathAbsent(t, d.Path)
 	})
 
 	t.Run("rename failure is returned", func(t *testing.T) {
 		root := t.TempDir()
 		d := &DB{Path: filepath.Join(root, "db")}
-		writeDBFile(t, filepath.Join(d.Path+".restore-1", "marker"), "staging")
+		chosen := makeValidStaging(t, d, 10, stamp+200, "chosen")
+		makeUnmarkedStaging(t, d, 11, stamp+100, "other")
 
 		oldRename := renameDirFn
-		renameDirFn = func(string, string) error { return errors.New("injected rename failure") }
+		renameDirFn = func(src, dst string) error {
+			if dst == d.Path {
+				return errors.New("injected rename failure")
+			}
+			return os.Rename(src, dst)
+		}
 		t.Cleanup(func() { renameDirFn = oldRename })
 
 		if err := d.recoverRestoreStaging(); err == nil {
 			t.Fatal("recoverRestoreStaging accepted a failed rename")
 		}
+		requirePathExists(t, chosen)
+		requirePathExists(t, markerPath(chosen))
+		requireFileContent(t, filepath.Join(chosen, "data"), "chosen")
+		requirePathAbsent(t, d.Path)
+		orphan := dirGlob(t, d.Path+".orphan-*")
+		if len(orphan) != 1 {
+			t.Fatalf("orphan dirs = %v, want 1", orphan)
+		}
+		requireFileContent(t, filepath.Join(orphan[0], "data"), "other")
 	})
 }
 

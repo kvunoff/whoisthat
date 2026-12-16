@@ -120,16 +120,48 @@ replaced with an encrypted one; older plaintext snapshots are removed after the
 new encrypted snapshot succeeds. `routing/geo/*.dat` assets stay open by design
 and are not treated as plaintext metadata.
 
-`RestoreSnapshot` stages a copy next to the database, syncs it, and swaps it in
-with `RENAME_EXCHANGE` (or the fallback rename pair). The previous database is
-kept as `db.broken-<timestamp>` for inspection. Only directories matching
-`db-YYYYMMDD` count; a `.tmp` left by a crash is ignored and cleaned up. The
+`RestoreSnapshot` stages a copy in `db.restore-<pid>-<nano>`, runs `syncfs` on
+it, and writes a `.restore-ready` marker (`{"id": ..., "created_ns": ...}`,
+where `created_ns` matches the staging name) before fsyncing the marker and the
+staging directory. The marker records that the copy is complete; it is excluded
+from snapshots and copies by its root-relative path, so nested files with the
+same name are preserved. Only then is the staging directory swapped in with
+`RENAME_EXCHANGE` (or the fallback rename pair) and the parent directory
+fsynced. The previous database moves to a unique `db.broken-<timestamp>` (or
+`db.broken-<timestamp>-<n>` on a name collision) and is fsynced before the
+marker is removed from live and the live directory is fsynced. The marker stays
+with the live database until the old copy is durable, so a crash or failure
+before that point never loses the previous database.
+
+Only directories matching `db-YYYYMMDD` count; a `.tmp` left by a crash is
+ignored and cleaned up. `ListSnapshots` and the daily-snapshot scan ignore
+every other name, including `.broken-*`, `.orphan-*`, and `.tmp` entries. The
 in-app restore uses the newest snapshot; the CLI can select a day.
 
-If a restore is interrupted, the next start finishes it before creating the
-database directory: a complete `db.restore-*` staging directory is installed,
-or the newest `db.broken-*` is put back. An empty database is never created in
-that window.
+If a restore is interrupted, the next start reconciles the parent directory
+before creating the database directory. An incomplete or unmarked staging
+directory is never installed:
+
+- If live exists with `.restore-ready`, every `db.restore-*` staging directory
+  is moved to its own unique `db.broken-*` directory and fsynced before the
+  marker is removed from live.
+- If live exists without a marker, each staging directory is moved to a unique
+  `db.orphan-*` directory with a warning and never restored.
+- If live is missing and a valid-marker staging exists, the newest one (by
+  `created_ns`, then directory name) is installed and the others are moved to
+  `db.orphan-*` before the rename.
+- If live is missing and no valid-marker staging exists, staging directories
+  are moved to `db.orphan-*` before the newest `db.broken-*` is restored. The
+  newest broken directory is chosen in local time from the nano
+  `YYYYMMDD-HHMMSS.nnnnnnnnn` or legacy `YYYYMMDD-HHMMSS` name, its optional
+  `-<n>` suffix, and the modification time for manual `db.broken` or
+  unparseable names. If there is no broken copy either, the start fails with
+  the staging paths instead of creating an empty database.
+
+`db.broken-*` and `db.orphan-*` directories are never deleted automatically:
+inspect them and remove them manually. Recovery may restore the newest
+`db.broken-*` when live is missing, but `db.orphan-*` is never restored.
+An empty database is never created in that window.
 
 On current installs `db.key` lives outside the database directory and is not
 part of the snapshot. Legacy layouts keep a `.key` inside the database
