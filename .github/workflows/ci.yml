@@ -201,7 +201,13 @@ jobs:
           go-version-file: core/core/go.mod
           cache-dependency-path: core/core/go.sum
       - name: Install shellcheck
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+        run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck --version | head -n 2
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
       - name: shellcheck
         run: ./scripts/lint-shell.sh
       - name: actionlint
