@@ -60,23 +60,35 @@ xdg-mime default '' x-scheme-handler/wit
 Creates a subscription group and fetches it. Latency tests follow the normal
 **Auto-test on refresh** policy; this is not a silent background connect.
 
+Action aliases: `sub`, `subscription`, `add-sub`, `install-sub`, `import-sub`.
+
 * **Query Parameter Format**:
   ```
   wit://sub?url=https%3A%2F%2Fprovider.com%2Fapi%2Fsub%3Ftoken%3Dxyz&name=Premium
   ```
+  `url`, `link`, and `sub` are accepted for the subscription URL; `name` and
+  `title` set the group name (default: the URL host).
 * **Path Format**:
   ```
   wit://sub/https://provider.com/api/sub?token=xyz
   ```
+  The prefixes `sub/`, `subscription/`, `add-sub/`, and `import-sub/` accept a
+  direct `https://` URL or a fully percent-encoded one (`https%3A%2F%2F...`).
 * **Direct HTTPS Prefix**:
   ```
   wit://https://provider.com/api/sub?token=xyz
   ```
+* **Unrecognized action fallback**: when the action name does not match a
+  command but the query has `url`, `sub`, or `link`, an `https://` URL is
+  treated as a subscription import. `link=happ://routing/...` still imports
+  Happ routing (see below).
 
 Only `https://` subscription URLs are accepted. `wit://http://…`,
-`wit://sub/http://…`, an encoded `http%3A%2F%2F` path and an `http://` `url=`
-parameter are rejected before any request; the error never echoes the URL or
-its token. The core applies the same rule.
+`wit://sub/http://…`, an encoded `http%3A%2F%2F` path, an `http://` query
+parameter, and an `http://` fallback link are rejected before any request; the
+error never echoes the URL, action, or its token. Unknown actions return a
+fixed `Unknown deep link action` error without echoing the input. The core
+applies the same https rule.
 
 ---
 
