@@ -67,11 +67,16 @@ fn derive_name_from_url(url: &str) -> String {
 ///    `wit://sub?url=https%3A%2F%2F...&name=MySub`
 ///    `wit://add-sub?url=...&name=...`
 ///    `wit://install-sub?url=...&name=...`
+///    `wit://import-sub?url=...&name=...`
 ///    `wit://subscription?url=...&name=...`
+///    Query parameters `url`, `link`, `sub` and `name`, `title` are accepted.
 ///
 /// 2. Direct subscription URL:
 ///    `wit://sub/https://example.com/sub`
 ///    `wit://https://example.com/sub`
+///
+///    Path prefixes `sub/`, `subscription/`, `add-sub/`, `import-sub/` accept
+///    a direct or percent-encoded `https://` URL.
 ///
 /// HTTP subscription URLs are rejected.
 ///
@@ -158,6 +163,7 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
         .strip_prefix("sub/")
         .or_else(|| without_leading_slashes.strip_prefix("subscription/"))
         .or_else(|| without_leading_slashes.strip_prefix("add-sub/"))
+        .or_else(|| without_leading_slashes.strip_prefix("import-sub/"))
     {
         let lower = rest.to_ascii_lowercase();
         let encoded = lower.starts_with("https%3a%2f%2f") || lower.starts_with("http%3a%2f%2f");
@@ -250,11 +256,16 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
                 }
             }
 
-            // Fallback: If query contains url, treat as subscription
-            if let Some(url) = query_params.get("url").or_else(|| query_params.get("sub")) {
+            // Fallback: If query contains url, sub or link, treat as subscription
+            if let Some(url) = query_params
+                .get("url")
+                .or_else(|| query_params.get("sub"))
+                .or_else(|| query_params.get("link"))
+            {
                 ensure_https_subscription(url)?;
                 let name = query_params
                     .get("name")
+                    .or_else(|| query_params.get("title"))
                     .cloned()
                     .unwrap_or_else(|| derive_name_from_url(url));
                 return Ok(DeepLinkAction::AddSubscription {
@@ -272,7 +283,8 @@ pub fn parse_deeplink(raw: &str) -> Result<DeepLinkAction, String> {
                 });
             }
 
-            Err(format!("Unknown deep link action: '{action_part}'"))
+            // Never echo action_part: it can be an attacker-supplied URL/token.
+            Err("Unknown deep link action".to_string())
         }
     }
 }
@@ -305,6 +317,119 @@ mod tests {
                 url: "https://sub.provider.org/clash.yaml".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn test_parse_subscription_aliases_query_params() {
+        for alias in ["subscription", "add-sub", "import-sub"] {
+            for param in ["url", "link", "sub"] {
+                for name_param in ["name", "title"] {
+                    let link = format!(
+                        "wit://{alias}?{param}=https%3A%2F%2Fprovider.example%2Fsub%3Ftoken%3Dsecret-token&{name_param}=Alias%20Sub"
+                    );
+                    let action = parse_deeplink(&link).expect("must parse subscription alias");
+                    assert_eq!(
+                        action,
+                        DeepLinkAction::AddSubscription {
+                            name: "Alias Sub".to_string(),
+                            url: "https://provider.example/sub?token=secret-token".to_string(),
+                        },
+                        "alias={alias} param={param} name_param={name_param}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_subscription_path_aliases() {
+        for prefix in ["subscription/", "add-sub/", "import-sub/"] {
+            for encoded in [false, true] {
+                let link = if encoded {
+                    format!(
+                        "wit://{prefix}https%3A%2F%2Fprovider.example%2Fsub%3Ftoken%3Dsecret-token"
+                    )
+                } else {
+                    format!("wit://{prefix}https://provider.example/sub?token=secret-token")
+                };
+                let action = parse_deeplink(&link).expect("https path form must parse");
+                assert_eq!(
+                    action,
+                    DeepLinkAction::AddSubscription {
+                        name: "provider.example".to_string(),
+                        url: "https://provider.example/sub?token=secret-token".to_string(),
+                    },
+                    "prefix={prefix} encoded={encoded}"
+                );
+            }
+
+            for http in [
+                format!("wit://{prefix}http://provider.example/sub?token=secret-token"),
+                format!("wit://{prefix}http%3A%2F%2Fprovider.example%2Fsub%3Ftoken%3Dsecret-token"),
+            ] {
+                let err = parse_deeplink(&http).expect_err("http path form must be rejected");
+                assert_eq!(err, "subscription URL must use https://");
+                assert!(!err.contains("secret-token"));
+                assert!(!err.contains("provider.example"));
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_unknown_action_fallbacks() {
+        for param in ["url", "sub", "link"] {
+            for name_param in ["name", "title"] {
+                let link = format!(
+                    "wit://anything?{param}=https%3A%2F%2Fprovider.example%2Fsub%3Ftoken%3Dsecret-token&{name_param}=Fallback"
+                );
+                let action = parse_deeplink(&link).expect("fallback must parse https subscription");
+                assert_eq!(
+                    action,
+                    DeepLinkAction::AddSubscription {
+                        name: "Fallback".to_string(),
+                        url: "https://provider.example/sub?token=secret-token".to_string(),
+                    },
+                    "param={param} name_param={name_param}"
+                );
+            }
+
+            for raw in [
+                "http://provider.example/sub?token=secret-token",
+                "http%3A%2F%2Fprovider.example%2Fsub%3Ftoken%3Dsecret-token",
+            ] {
+                let link = format!("wit://anything?{param}={raw}");
+                let err = parse_deeplink(&link).expect_err("http fallback must be rejected");
+                assert_eq!(err, "subscription URL must use https://");
+                assert!(!err.contains("secret-token"));
+                assert!(!err.contains("provider.example"));
+            }
+        }
+
+        let action =
+            parse_deeplink("wit://anything?link=happ%3A%2F%2Frouting%2Fadd%2Fabc&group=Work")
+                .expect("happ routing link fallback must parse");
+        assert_eq!(
+            action,
+            DeepLinkAction::ImportHappRouting {
+                link: "happ://routing/add/abc".to_string(),
+                group: Some("Work".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_unknown_action_error_does_not_leak_input() {
+        for link in [
+            "wit://oops/https://provider.example/sub/secret-token",
+            "wit://https%3A%2F%2Fprovider.example%2Fsub%3Ftoken%3Dsecret-token",
+        ] {
+            let err = parse_deeplink(link).expect_err("unknown action must be rejected");
+            assert_eq!(err, "Unknown deep link action");
+            assert!(!err.contains("oops"));
+            assert!(!err.contains("provider.example"));
+            assert!(!err.contains("secret-token"));
+            assert!(!err.contains("http"));
+        }
     }
 
     #[test]
