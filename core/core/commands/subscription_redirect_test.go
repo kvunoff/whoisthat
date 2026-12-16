@@ -117,6 +117,32 @@ func TestSubscriptionCheckRedirectPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("cross host empty user agent clears credentials", func(t *testing.T) {
+		req := &http.Request{URL: parse("https://other.example.com/next"), Header: http.Header{}}
+		req.Header.Set("X-Hwid", "hwid")
+		req.Header.Set("Cookie", "session=secret")
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("If-None-Match", "etag")
+		req.Header.Set("Referer", "ref")
+		via := initial("https://example.com/start")
+		via[0].Header.Set("User-Agent", "")
+		if err := subscriptionCheckRedirect(req, via); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range []string{"X-Hwid", "Cookie", "Authorization", "If-None-Match", "Referer"} {
+			if got := req.Header.Get(h); got != "" {
+				t.Fatalf("%s leaked: %q", h, got)
+			}
+		}
+		// An empty UA is expected to survive as an empty value (or no value),
+		// never as a non-empty header.
+		for _, v := range req.Header.Values("User-Agent") {
+			if v != "" {
+				t.Fatalf("user-agent = %q, want empty", v)
+			}
+		}
+	})
+
 	t.Run("nil header cross host", func(t *testing.T) {
 		req := &http.Request{URL: parse("https://other.example.com/next")}
 		if err := subscriptionCheckRedirect(req, initial("https://example.com/start")); err != nil {
@@ -171,6 +197,56 @@ func TestSubscriptionRedirectRejectsHTTP(t *testing.T) {
 	}
 }
 
+func TestSubscriptionRedirectAllowsHTTPLoopbackInTestMode(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "")
+	prepareSubscriptionTestConfig(t)
+
+	var targetHits, redirectorHits atomic.Int32
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	ln, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 is not available: %v", err)
+	}
+	origListener := target.Listener
+	target.Listener = ln
+	_ = origListener.Close()
+	target.Start()
+	t.Cleanup(target.Close)
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectorHits.Add(1)
+		http.Redirect(w, r, "http://"+ln.Addr().String()+"/final", http.StatusFound)
+	}))
+	t.Cleanup(redirector.Close)
+
+	// Build the client while TestMode is off; CheckRedirect must read the env
+	// dynamically when the request is made, not at client construction.
+	swapSubClient(t, redirector.Client().Transport)
+	t.Setenv("WHOISTHAT_TEST_MODE", "1")
+
+	resp, err := doSubscriptionRequest(context.Background(), redirector.URL+"/sub", "", "")
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if got := redirectorHits.Load(); got != 1 {
+		t.Fatalf("redirector hits = %d, want 1", got)
+	}
+	if got := targetHits.Load(); got != 1 {
+		t.Fatalf("target hits = %d, want 1", got)
+	}
+	if got := resp.Request.URL.Hostname(); got != "127.0.0.2" {
+		t.Fatalf("final host = %q, want 127.0.0.2", got)
+	}
+}
+
 func TestSubscriptionRedirectDropsCrossHostHeaders(t *testing.T) {
 	t.Setenv("WHOISTHAT_TEST_MODE", "")
 	prepareSubscriptionTestConfig(t)
@@ -199,6 +275,64 @@ func TestSubscriptionRedirectDropsCrossHostHeaders(t *testing.T) {
 			}
 			if got := r.Header.Get("User-Agent"); got != "test-agent/1.0" {
 				t.Errorf("cross-host user-agent = %q", got)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		default:
+			t.Errorf("unexpected host %q", r.Host)
+		}
+	}))
+	t.Cleanup(server.Close)
+	swapSubClient(t, server.Client().Transport)
+
+	resp, err := doSubscriptionRequest(context.Background(), "https://example.com/sub", "etag-1", "date-1")
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+func TestSubscriptionRedirectEmptyUserAgentCrossHost(t *testing.T) {
+	t.Setenv("WHOISTHAT_TEST_MODE", "")
+	prepareSubscriptionTestConfig(t)
+	appconfig.SetUserAgent("")
+	t.Cleanup(func() { appconfig.SetUserAgent("test-agent/1.0") })
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("User-Agent"); got != "" {
+			t.Errorf("%s User-Agent = %q, want empty", r.Host, got)
+		}
+		for _, v := range r.Header.Values("User-Agent") {
+			if strings.Contains(v, "Go-http-client") {
+				t.Errorf("%s leaked default User-Agent %q", r.Host, v)
+			}
+		}
+		if got := r.Header.Get("Referer"); got != "" {
+			t.Errorf("%s Referer leaked: %q", r.Host, got)
+		}
+		switch r.Host {
+		case "example.com":
+			if got := r.Header.Get("x-hwid"); got == "" {
+				t.Error("first hop missing x-hwid")
+			}
+			if got := r.Header.Get("If-None-Match"); got != "etag-1" {
+				t.Errorf("first hop If-None-Match = %q", got)
+			}
+			if got := r.Header.Get("If-Modified-Since"); got != "date-1" {
+				t.Errorf("first hop If-Modified-Since = %q", got)
+			}
+			http.Redirect(w, r, "https://other.example.com/final", http.StatusFound)
+		case "other.example.com":
+			for _, h := range []string{
+				"x-hwid", "x-device-os", "x-ver-os", "x-device-model",
+				"If-None-Match", "If-Modified-Since", "Referer",
+			} {
+				if got := r.Header.Get(h); got != "" {
+					t.Errorf("cross-host leaked %s = %q", h, got)
+				}
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))

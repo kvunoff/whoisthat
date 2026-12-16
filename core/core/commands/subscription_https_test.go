@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,32 +34,72 @@ func waitForWarn(t *testing.T, ch chan []byte, key string, timeout time.Duration
 	}
 }
 
-func expectNoMessage(t *testing.T, ch chan []byte, msg string, timeout time.Duration) {
+type notificationFrame struct {
+	Msg  string          `json:"msg"`
+	Data json.RawMessage `json:"data"`
+}
+
+// collectFrames drains every queued broadcast frame instead of skipping
+// unexpected messages, so a stray notification cannot hide a rejected call.
+func collectFrames(t *testing.T, ch chan []byte) []notificationFrame {
 	t.Helper()
-	deadline := time.After(timeout)
+	var frames []notificationFrame
 	for {
 		select {
 		case raw := <-ch:
-			var frame struct {
-				Msg string `json:"msg"`
+			var frame notificationFrame
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				t.Fatalf("unmarshal frame: %v", err)
 			}
-			if err := json.Unmarshal(raw, &frame); err == nil && frame.Msg == msg {
-				t.Fatalf("unexpected %s frame", msg)
-			}
-		case <-deadline:
-			return
+			frames = append(frames, frame)
+		default:
+			return frames
 		}
 	}
+}
+
+func expectRejectedWarn(t *testing.T, cmd *Cmd, ch chan []byte, key string) structs.Warning {
+	t.Helper()
+	cmd.waitBackground()
+	if cmd.background != nil {
+		t.Errorf("rejected call started a background refresh")
+	}
+	frames := collectFrames(t, ch)
+	if len(frames) != 1 {
+		t.Fatalf("rejected call emitted %d frames, want exactly one warn %q: %+v", len(frames), key, frames)
+	}
+	if frames[0].Msg != "warn" {
+		t.Fatalf("rejected call frame = %q, want warn %q", frames[0].Msg, key)
+	}
+	var warn structs.Warning
+	if err := json.Unmarshal(frames[0].Data, &warn); err != nil {
+		t.Fatalf("unmarshal warn: %v", err)
+	}
+	if warn.Key != key {
+		t.Fatalf("warn key = %q, want %q", warn.Key, key)
+	}
+	return warn
 }
 
 func TestAddGroupRejectsInsecureURL(t *testing.T) {
 	t.Setenv("WHOISTHAT_TEST_MODE", "")
 	cmd, pm, msgChan := newTestCmd(t)
 
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	swapSubClient(t, server.Client().Transport)
+
 	cmd.AddGroup(structs.AddGroupData{Name: "bad", SubscriptionUrl: "http://example.com/sub"}, pm)
-	warn := waitForWarn(t, msgChan, "add-group-failed", 2*time.Second)
+	warn := expectRejectedWarn(t, cmd, msgChan, "add-group-failed")
 	if !strings.Contains(warn.Content, "https") {
 		t.Fatalf("warn content = %q", warn.Content)
+	}
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("rejected AddGroup sent %d HTTP requests", got)
 	}
 	groups, err := cmd.DB.GetAllGroupConfigs()
 	if err != nil {
@@ -90,6 +133,14 @@ func TestUpdateGroupLegacyHTTP(t *testing.T) {
 		t.Fatalf("SaveGroup: %v", err)
 	}
 
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	swapSubClient(t, server.Client().Transport)
+
 	cmd.UpdateGroup(structs.UpdateGroupData{
 		Id:              1,
 		Name:            "Renamed",
@@ -109,14 +160,15 @@ func TestUpdateGroupLegacyHTTP(t *testing.T) {
 	cmd.UpdateGroup(structs.UpdateGroupData{
 		Id:              1,
 		Name:            "Renamed",
-		SubscriptionUrl: "http://other.example/sub",
+		SubscriptionUrl: "http://other.example.com/sub",
 	}, pm)
-	warn := waitForWarn(t, msgChan, "update-group-failed", 2*time.Second)
+	warn := expectRejectedWarn(t, cmd, msgChan, "update-group-failed")
 	if !strings.Contains(warn.Content, "https") {
 		t.Fatalf("warn content = %q", warn.Content)
 	}
-	cmd.waitBackground()
-	expectNoMessage(t, msgChan, "subscription-updated", 100*time.Millisecond)
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("rejected UpdateGroup sent %d HTTP requests", got)
+	}
 
 	loaded, err := cmd.DB.LoadGroupConfig(1)
 	if err != nil {
