@@ -592,9 +592,11 @@ func (p *ProxyManager) GetStatus() structs.ProxyStatus {
 	if snapshot := p.statusSnapshot.Load(); snapshot != nil {
 		return snapshot.(structs.ProxyStatus)
 	}
-	// Before Init the manager is disconnected. Do not take p.mu here: callers
-	// read state while Connect may hold it for the whole Xray start.
-	return structs.ProxyStatus{}
+	// A zero-value manager (before Init) reports disconnected, matching the
+	// application-state.connection-status contract. Do not take p.mu here:
+	// callers read state while Connect may hold it for the whole Xray start.
+	// A nil receiver is not supported.
+	return structs.ProxyStatus{Connection: "disconnected"}
 }
 
 func (p *ProxyManager) UpdateMovedProfile(oldId structs.ProfileID, newProfile structs.Profile) {

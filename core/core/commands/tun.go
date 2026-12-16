@@ -48,7 +48,7 @@ func (cmd *Cmd) EnableTun(data structs.EnableTunData, proxy_manager *proxy.Proxy
 func (cmd *Cmd) EnableTunForProfile(profile structs.Profile, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) {
 	ConnectionMutex.Lock()
 	defer ConnectionMutex.Unlock()
-	status := proxy_manager.GetStatus()
+	status := proxyStatus(proxy_manager)
 	if status.Connection != "connected" ||
 		status.Profile.Id != profile.Id ||
 		status.Profile.GroupId != profile.GroupId {
@@ -146,8 +146,12 @@ func (cmd *Cmd) refreshDnsHijackFor(profile structs.Profile) {
 	}
 }
 
+// Test seam: unit tests must not touch the network just because the host has
+// CAP_NET_ADMIN.
+var hasNetAdmin = utils.HasNetAdmin
+
 func (cmd *Cmd) enableTun(profile structs.Profile, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) error {
-	if !utils.HasNetAdmin() {
+	if !hasNetAdmin() {
 		return cmd.tunFailure(errors.New("TUN unavailable: check network capabilities and /dev/net/tun"))
 	}
 	var resolved *utils.ResolvedIPs

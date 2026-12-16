@@ -44,6 +44,8 @@ go test ./...
 * **PortPool Allocator** (`lib/PortPool`): Concurrent ephemeral port lease and release without race conditions.
 * **Startup Reconcile & Split** (`lib/proxy/tun`): Idempotency of nftables teardown scripts and routing table rule restoration.
 
+**Known gaps:** Hysteria2 routing reload is not covered. `TestReloadRouting_Hysteria` exits before reloading because the fake Xray core is not running, so real `reloadCoreLocked` coverage needs a separate refactor.
+
 ### IPC contract snapshots
 
 `core/core/testdata/ipc-contract.json` is generated from the Go structs and parsed back by the Rust types. The Go test fails when the structs change, and the Rust test fails when the client can no longer round-trip the same payloads — so a field rename cannot silently drift across the language boundary.

@@ -213,25 +213,40 @@ func TestReloadRouting_Disconnected(t *testing.T) {
 	if err := p.ReloadRouting("whoisthattun"); err != nil {
 		t.Errorf("ReloadRouting when disconnected = %v, want nil", err)
 	}
-	if p.status.Connection != "disconnected" {
-		t.Errorf("status = %v, want disconnected", p.status.Connection)
+	if got := p.GetStatus().Connection; got != "disconnected" {
+		t.Errorf("status = %v, want disconnected", got)
 	}
 }
 
+// Known gap: this test does not cover an actual Hysteria2 routing reload.
+// newTestProxyManager's XrayCore is not running, so ReloadRouting returns
+// early at the p.core.IsRunning() check. Exercising the real path needs a
+// reloadCoreLocked refactor (config validation, Xray start, meter/watchdog)
+// and is tracked in docs/developers/testing.md.
 func TestReloadRouting_Hysteria(t *testing.T) {
 	p := newTestProxyManager()
-	p.status = structs.ProxyStatus{
+	p.setStatusLocked(structs.ProxyStatus{
 		Connection: "connected",
 		Profile: structs.Profile{
 			Protocol: "hysteria2",
 			Name:     "hy2-node",
 		},
+	})
+	if got := p.GetStatus().Connection; got != "connected" {
+		t.Fatalf("setup status = %q, want connected", got)
 	}
 	if err := p.ReloadRouting("whoisthattun"); err != nil {
 		t.Errorf("ReloadRouting for hysteria = %v, want nil", err)
 	}
-	if p.status.Connection != "connected" {
-		t.Errorf("status = %v, want connected", p.status.Connection)
+	if got := p.GetStatus().Connection; got != "connected" {
+		t.Errorf("status = %v, want connected", got)
+	}
+}
+
+func TestGetStatusNilReturnsDisconnected(t *testing.T) {
+	p := &ProxyManager{} // no Init: the status snapshot is nil
+	if got := p.GetStatus(); got.Connection != "disconnected" {
+		t.Fatalf("zero-value GetStatus().Connection = %q, want disconnected", got.Connection)
 	}
 }
 
@@ -255,7 +270,10 @@ func TestGetStatusDoesNotWaitForMutex(t *testing.T) {
 
 func TestStop_ClearsStatusAndStats(t *testing.T) {
 	p := newTestProxyManager()
-	p.status = structs.ProxyStatus{Connection: "connected"}
+	p.setStatusLocked(structs.ProxyStatus{Connection: "connected"})
+	if got := p.GetStatus().Connection; got != "connected" {
+		t.Fatalf("setup status = %q, want connected", got)
+	}
 	p.trafficSnapshot.Store(structs.TrafficSample{})
 	p.meter = traffic.New(traffic.NopSource{}, "1-1", p.StatsChanged, p.setTraffic)
 	p.meter.Start()
@@ -295,9 +313,12 @@ func TestSetTunMode_DisconnectedUpdatesConfig(t *testing.T) {
 
 func TestUpdateMovedProfile_Connected(t *testing.T) {
 	p := newTestProxyManager()
-	p.status = structs.ProxyStatus{
+	p.setStatusLocked(structs.ProxyStatus{
 		Connection: "connected",
 		Profile:    structs.Profile{Id: 1, GroupId: 2, Name: "old"},
+	})
+	if got := p.GetStatus(); got.Connection != "connected" || got.Profile.Name != "old" {
+		t.Fatalf("setup status = %+v, want connected old", got)
 	}
 
 	p.UpdateMovedProfile(
