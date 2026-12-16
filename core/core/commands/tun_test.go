@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	appconfig "whoisthat-core/lib/AppConfig"
 	tunmode "whoisthat-core/lib/proxy/tun"
@@ -114,5 +116,70 @@ func TestDnsHijackForManualModeUsesLegacy(t *testing.T) {
 	plan := cmd.dnsHijackFor(structs.Profile{GroupId: group.Id})
 	if !plan.Legacy || plan.Happ {
 		t.Errorf("manual routing must use the legacy hijack: %+v", plan)
+	}
+}
+
+func TestEnableTunForProfileRefusesDisconnected(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+	tm := &tunmode.TunModeManager{}
+	tm.Init()
+
+	cmd.EnableTunForProfile(structs.Profile{Id: 1, GroupId: 2}, pm, tm)
+	assertNoBroadcast(t, msgChan)
+	if tm.Enabled() {
+		t.Fatal("TUN enabled while disconnected")
+	}
+}
+
+func TestEnableTunForProfileRefusesForeignProfile(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+	tm := &tunmode.TunModeManager{}
+	tm.Init()
+	stubProxyStatus(t, structs.ProxyStatus{
+		Connection: "connected",
+		Profile:    structs.Profile{Id: 1, GroupId: 2, Name: "connected"},
+	})
+	oldHasNetAdmin := hasNetAdmin
+	hasNetAdmin = func() bool {
+		t.Fatal("foreign profile must not enter enableTun")
+		return false
+	}
+	t.Cleanup(func() { hasNetAdmin = oldHasNetAdmin })
+
+	cmd.EnableTunForProfile(structs.Profile{Id: 9, GroupId: 2}, pm, tm)
+	cmd.EnableTunForProfile(structs.Profile{Id: 1, GroupId: 9}, pm, tm)
+	assertNoBroadcast(t, msgChan)
+	if tm.Enabled() {
+		t.Fatal("TUN enabled for a foreign profile")
+	}
+}
+
+func TestEnableTunForProfileMatchingConnectedEntersEnableTun(t *testing.T) {
+	cmd, pm, msgChan := newTestCmd(t)
+	tm := &tunmode.TunModeManager{}
+	tm.Init()
+	profile := structs.Profile{Id: 1, GroupId: 2, Name: "connected"}
+	stubProxyStatus(t, structs.ProxyStatus{
+		Connection: "connected",
+		Profile:    profile,
+	})
+	oldHasNetAdmin := hasNetAdmin
+	capabilityChecks := 0
+	hasNetAdmin = func() bool {
+		capabilityChecks++
+		return false
+	}
+	t.Cleanup(func() { hasNetAdmin = oldHasNetAdmin })
+
+	cmd.EnableTunForProfile(profile, pm, tm)
+	if capabilityChecks != 1 {
+		t.Fatalf("capability checks = %d, want 1", capabilityChecks)
+	}
+	warn := waitForWarn(t, msgChan, "enable-tun-failed", time.Second)
+	if !strings.Contains(warn.Content, "TUN unavailable") {
+		t.Fatalf("warn content = %q", warn.Content)
+	}
+	if tm.Enabled() {
+		t.Fatal("TUN enabled without CAP_NET_ADMIN")
 	}
 }

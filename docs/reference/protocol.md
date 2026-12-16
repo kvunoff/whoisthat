@@ -70,6 +70,23 @@ persisted intent, `armed` is the actual kernel state.
   * **Unix Domain Socket (Default)**: mode `0600`, owned by the invoking user. Resolution order: `/run/whoisthat/<uid>/whoisthat/core.sock`, then `$XDG_RUNTIME_DIR/whoisthat/core.sock`, then `/tmp/whoisthat-<uid>/whoisthat/core.sock`. The init backend uses the canonical `/run/whoisthat/<uid>` path with no fallback.
   * **Loopback TCP (Opt-in)**: `127.0.0.1:4897` / `[::1]:4897` (when `tcp-enabled: true` in `config.json`).
 
+### Connection status
+
+`application-state.connection-status` is a `ProxyStatus` object. The same
+object contract is used for `operation-result.connection_status` and the
+payload of `status-changed`:
+
+```json
+{"connection": "connected" | "disconnected", "profile": { ... }, "connected_at": int, "reason": "string"?}
+```
+
+`connection` is `"disconnected"` when no session is active, including a
+freshly started core before its proxy manager is initialized (a zero-value
+manager reports `disconnected`). While disconnected, `profile` is the zero
+profile and `connected_at` is `0`. While connected, `profile` identifies the
+active profile and `connected_at` is the Unix timestamp of the session start.
+`reason` is present only when an existing connection dropped unexpectedly.
+
 ### Connection operation results
 
 When `application-state.ipc_features` contains `operation-result`, clients may
@@ -77,8 +94,9 @@ send `"want_result": true` in the request envelope alongside a nonempty `id`.
 This is supported by `connect`, `disconnect`, `enable-tun` and `disable-tun`.
 The core sends one `operation-result` to the requesting connection, echoing its
 `id`. Its data contains `operation`, `ok`, `connection_status` (the same
-shape as `status-changed`), and `tun_enabled`. A failed operation includes
-`error` with `key` and `content`. The key is the command name with
+`connection-status` object as `application-state.connection-status`; see
+[Connection status](#connection-status)), and `tun_enabled`. A failed operation
+includes `error` with `key` and `content`. The key is the command name with
 `-failed` appended, or `invalid-request` for a malformed request. A failure
 can leave the previous session running or leave the core disconnected. Use
 the returned status to tell which happened.
@@ -182,7 +200,7 @@ rules for choosing between full and summary state.
 | :--- | :--- | :--- |
 | `db-backups` | `{"backups": [{"day": "YYYYMMDD", "size_bytes": int, "modified_at": int?}]}` | Response to `list-db-backups`, newest first. `size_bytes` is the logical size of regular files (hardlinks are counted per path); `modified_at` is the snapshot directory mtime. Request-scoped, never broadcast. |
 | `group-profiles` | `{"group_id": int, "offset": int, "limit": int, "total": int, "profiles": [ ... ]}` | Response to `get-group-profiles`, request-scoped. `total` counts profile IDs, including corrupt files that are skipped in `profiles`; `limit` is the effective clamp. A client advances by `limit`, not by `len(profiles)`. |
-| `application-state` | Complete system state | Response to `get-application-state` (the TUI requests it on connect). Includes groups, profiles, active connection, TUN status, `tun_name`, `test_config`, `anti_dpi`, and configurations. With `profile_mode: "summary"` profiles are empty and `profiles_omitted` is true; `profile_count` carries the count (an upper bound if profile files are corrupt). `tun_name`/`test_config` are authoritative: the TUI mirrors them into `config.toml` instead of the other way around. `anti_dpi` is absent only when the running core predates global anti-DPI. `network_settings` carries `tun_mtu` and `dns_servers`; it is absent only when the running core predates the TUN/DNS settings block, and clients must then show `unsupported (core)` instead of substituting defaults. `config_status` (`ok`/`missing`/`corrupt`/`repaired`/`orphaned`) and `db_status` (`ok`/`read-only` plus `snapshot_at`) report unreadable files so the TUI can offer a one-click restore. |
+| `application-state` | Complete system state | Response to `get-application-state` (the TUI requests it on connect). Includes groups, profiles, active connection (`connection-status`, see [Connection status](#connection-status)), TUN status, `tun_name`, `test_config`, `anti_dpi`, and configurations. With `profile_mode: "summary"` profiles are empty and `profiles_omitted` is true; `profile_count` carries the count (an upper bound if profile files are corrupt). `tun_name`/`test_config` are authoritative: the TUI mirrors them into `config.toml` instead of the other way around. `anti_dpi` is absent only when the running core predates global anti-DPI. `network_settings` carries `tun_mtu` and `dns_servers`; it is absent only when the running core predates the TUN/DNS settings block, and clients must then show `unsupported (core)` instead of substituting defaults. `config_status` (`ok`/`missing`/`corrupt`/`repaired`/`orphaned`) and `db_status` (`ok`/`read-only` plus `snapshot_at`) report unreadable files so the TUI can offer a one-click restore. |
 | `profile-details` | `{"group_id": int, "id": int, "transport": "str"?, "security": "str"?, "sni": "str"?, "flow": "str"?, "alpn": "str"?, "path": "str"?, "host": "str"?, "service_name": "str"?, "mode": "str"?, "fingerprint": "str"?, "public_key": "str"?, "short_id": "str"?, "spider_x": "str"?, "obfs": "str"?, "cipher": "str"?, "allow_insecure": bool?}` | Response to `get-profile-details` for a managed JSON profile. Contains display-only stream metadata extracted from the provider config; credentials are never included. Empty fields mean the provider config does not specify them. |
 | `status-changed` | `{"connection": "connected" \| "disconnected", "profile": { ... }, "connected_at": int, "reason": "string"?}` | Fired when VPN connects or disconnects. `reason` is present when the connection dropped unexpectedly. |
 | `profiles-added` | `{"profiles": [ ... ]}` | Fired when new server profiles are imported. |

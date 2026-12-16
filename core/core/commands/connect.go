@@ -29,13 +29,19 @@ func (cmd *Cmd) Connect(data structs.ConnectData, proxy_manager *proxy.ProxyMana
 	return cmd.connectLocked(data, proxy_manager, tun_manager)
 }
 
+// proxyStatus is a test seam: command tests need a connected snapshot without
+// spawning Xray. Production reads the manager's lock-free status snapshot.
+var proxyStatus = func(p *proxy.ProxyManager) structs.ProxyStatus {
+	return p.GetStatus()
+}
+
 // ConnectIfIdle connects only when no session is active. skipped=true means an
 // existing connection was left untouched; a failure returns skipped=false and
 // the connect error.
 func (cmd *Cmd) ConnectIfIdle(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (skipped bool, err error) {
 	ConnectionMutex.Lock()
 	defer ConnectionMutex.Unlock()
-	if proxy_manager.GetStatus().Connection == "connected" {
+	if proxyStatus(proxy_manager).Connection == "connected" {
 		return true, nil
 	}
 	return false, cmd.connectLocked(data, proxy_manager, tun_manager)

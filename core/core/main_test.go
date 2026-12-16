@@ -5,6 +5,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+	"time"
+
+	cmd "whoisthat-core/commands"
+	appconfig "whoisthat-core/lib/AppConfig"
+	"whoisthat-core/lib/TCPServer"
+	proxy "whoisthat-core/lib/proxy/mainproxy"
+	tunmode "whoisthat-core/lib/proxy/tun"
+	"whoisthat-core/structs"
 )
 
 func TestAcquireInstanceLock(t *testing.T) {
@@ -68,5 +76,49 @@ func TestVersionLineFormat(t *testing.T) {
 	pattern := regexp.MustCompile(`^whoisthat-core v\d+\.\d+\.\d+ \(protocol \d+\)\n$`)
 	if !pattern.MatchString(versionLine()) {
 		t.Fatalf("versionLine() = %q does not match %s", versionLine(), pattern)
+	}
+}
+
+// ConnectIfIdle's connected-skip branch is covered in commands; here the
+// connector seam reports that existing session so bootAutoconnect's handling
+// of skipped=true can be observed without starting Xray or sleeping 5s.
+func TestBootAutoconnectSkipsExistingConnectionBeforeTun(t *testing.T) {
+	oldSleep, oldConnect, oldCanTun := bootAutoconnectSleep, bootAutoconnectConnect, bootAutoconnectCanTun
+	t.Cleanup(func() {
+		bootAutoconnectSleep, bootAutoconnectConnect, bootAutoconnectCanTun = oldSleep, oldConnect, oldCanTun
+	})
+
+	sleeps := 0
+	bootAutoconnectSleep = func(time.Duration) { sleeps++ }
+	connects := 0
+	bootAutoconnectConnect = func(_ *cmd.Cmd, data structs.ConnectData, _ *proxy.ProxyManager, _ *tunmode.TunModeManager) (bool, error) {
+		connects++
+		if data.Profile.Id != 7 || data.Profile.GroupId != 3 {
+			t.Fatalf("boot connect target = %+v, want gid=3 pid=7", data.Profile)
+		}
+		return true, nil
+	}
+	canTunCalls := 0
+	bootAutoconnectCanTun = func() bool {
+		canTunCalls++
+		return false
+	}
+
+	cfg := appconfig.AppConfig{
+		AutoconnectEnabled:   true,
+		AutoconnectProfileId: 7,
+		AutoconnectGroupId:   3,
+		AutoconnectMode:      "tun",
+	}
+	bootAutoconnectWithConfig(cfg, nil, &proxy.ProxyManager{}, nil, &TCPServer.Server{})
+
+	if connects != 1 {
+		t.Fatalf("connect calls = %d, want 1 (no retries)", connects)
+	}
+	if sleeps != 1 {
+		t.Fatalf("sleep calls = %d, want 1 (only the startup delay)", sleeps)
+	}
+	if canTunCalls != 0 {
+		t.Fatalf("CanTun calls = %d, want 0 (skipped branch must return before TUN)", canTunCalls)
 	}
 }

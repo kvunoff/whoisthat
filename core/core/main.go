@@ -472,13 +472,26 @@ func coreAlreadyRunning() bool {
 	return false
 }
 
+// Test seams for bootAutoconnect: tests skip the fixed retry sleeps, simulate
+// an existing session, and observe the TUN gate without touching the network.
+var (
+	bootAutoconnectSleep   = time.Sleep
+	bootAutoconnectConnect = func(command_handler *cmd.Cmd, data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (bool, error) {
+		return command_handler.ConnectIfIdle(data, proxy_manager, tun_manager)
+	}
+	bootAutoconnectCanTun = utils.CanTun
+)
+
 func bootAutoconnect(database *db.DB, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager, server *TCPServer.Server) {
-	cfg := appconfig.GetConfig()
+	bootAutoconnectWithConfig(appconfig.GetConfig(), database, proxy_manager, tun_manager, server)
+}
+
+func bootAutoconnectWithConfig(cfg appconfig.AppConfig, database *db.DB, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager, server *TCPServer.Server) {
 	if !cfg.AutoconnectEnabled || cfg.AutoconnectProfileId == 0 {
 		return
 	}
 
-	time.Sleep(5 * time.Second)
+	bootAutoconnectSleep(5 * time.Second)
 
 	command_handler := cmd.Cmd{DB: database, Broadcast: server.Broadcast, TunManager: tun_manager}
 	connectData := structs.ConnectData{
@@ -491,7 +504,7 @@ func bootAutoconnect(database *db.DB, proxy_manager *proxy.ProxyManager, tun_man
 	connected := false
 	for attempt := 0; attempt < 3; attempt++ {
 		logger.Infof("boot-autoconnect: connect attempt %d (gid=%d pid=%d)", attempt+1, cfg.AutoconnectGroupId, cfg.AutoconnectProfileId)
-		skipped, err := command_handler.ConnectIfIdle(connectData, proxy_manager, tun_manager)
+		skipped, err := bootAutoconnectConnect(&command_handler, connectData, proxy_manager, tun_manager)
 		switch {
 		case skipped:
 			status := proxy_manager.GetStatus()
@@ -500,7 +513,7 @@ func bootAutoconnect(database *db.DB, proxy_manager *proxy.ProxyManager, tun_man
 			return
 		case err != nil:
 			logger.Warnf("boot-autoconnect: attempt %d failed: %v", attempt+1, err)
-			time.Sleep(5 * time.Second)
+			bootAutoconnectSleep(5 * time.Second)
 		default:
 			logger.Info("boot-autoconnect: connected")
 			connected = true
@@ -519,7 +532,7 @@ func bootAutoconnect(database *db.DB, proxy_manager *proxy.ProxyManager, tun_man
 		return
 	}
 
-	if !utils.CanTun() {
+	if !bootAutoconnectCanTun() {
 		logger.Warn("boot-autoconnect: TUN mode was requested but this core cannot manage the network.")
 		logger.Warn("boot-autoconnect: this usually means capabilities were lost after a rebuild, or the user is not authorized.")
 		logger.Warnf("boot-autoconnect: fix: sudo /usr/lib/whoisthat/authorize-core --add %d", utils.RealUserUid())
@@ -544,7 +557,7 @@ func bootAutoconnect(database *db.DB, proxy_manager *proxy.ProxyManager, tun_man
 			return
 		}
 		logger.Warnf("boot-autoconnect: tun attempt %d failed, retrying in 5s", attempt+1)
-		time.Sleep(5 * time.Second)
+		bootAutoconnectSleep(5 * time.Second)
 	}
 	logger.Warn("boot-autoconnect: all tun attempts failed")
 }
