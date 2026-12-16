@@ -217,10 +217,19 @@ support hardlinks, regular files are hardlinked; otherwise the core falls back
 to copying. Because database writes replace files by rename, later updates do
 not mutate an existing snapshot. A `db-YYYYMMDD.tmp` directory left by a crash
 is not a valid snapshot and is removed on the next start. Restore stages the
-snapshot next to the database and swaps it in, so the live database and the
-backup do not share inodes. An interrupted restore is finished on the next
-start from `db.restore-*` or the newest `db.broken-*`; an empty database is not
-created in that window.
+snapshot next to the database, writes a completion marker, and swaps it in
+only after the copy is synced, so the live database and the backup do not
+share inodes and an incomplete staging copy is never installed. The previous
+database is kept as `db.broken-<timestamp>` (or `db.broken-<timestamp>-2`,
+`-3`, … if that name already exists). An interrupted restore is finished or
+quarantined on the next start: complete staging can become live, staging next
+to a marked live database is moved to `db.broken-*`, other staging is kept as
+`db.orphan-*`, and the newest `db.broken-*` can be put back when no live
+database exists. With no live database, no valid staging, and no `db.broken-*`,
+startup fails with `db.restore-*` kept for manual inspection instead of creating
+an empty database. `db.broken-*` and `db.orphan-*` are never deleted
+automatically; inspect them and remove them manually after recovery.
+`db.orphan-*` is never restored automatically.
 
 For an encrypted database the snapshot files stay encrypted and can only be
 restored with the same `db.key`. A snapshot is skipped when the current key
@@ -295,7 +304,13 @@ cp -a ~/.local/share/whoisthat/backups/db-YYYYMMDD ~/.local/share/whoisthat/db
 
 Keep `~/.config/whoisthat/db.key` in place — the snapshot is encrypted with it.
 The in-app restore does the same and automatically renames the old database to
-`db.broken-<timestamp>`.
+`db.broken-<timestamp>` (adding `-2`, `-3`, … if that name exists). If a
+restore was interrupted, start the core once to finish or quarantine the
+staging copy; do not create an empty database by hand. Recovery may put the
+newest `db.broken-*` (including a manual `db.broken` by modification time)
+back when the live database is missing, but it never restores `db.orphan-*`
+and never deletes either kind of directory automatically — inspect and remove
+them manually after checking their contents.
 
 ## Lost or corrupted key
 

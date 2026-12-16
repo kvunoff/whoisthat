@@ -103,6 +103,11 @@ while [ "$SECONDS" -lt "$deadline" ]; do
       \[*\]) ;;
       *) echo "ipc-e2e: core backups returned invalid JSON: $backups" >&2; exit 1 ;;
     esac
+    backup_day=$(printf '%s\n' "$backups" | tr '{' '\n' | sed -n 's/.*"day":"\([0-9][0-9]*\)".*/\1/p' | head -n 1)
+    if [ "${#backup_day}" -ne 8 ]; then
+      echo "ipc-e2e: core backups --json did not report a snapshot day: $backups" >&2
+      exit 1
+    fi
 
     # --- traffic contract -------------------------------------------------
     # In TEST_MODE the core runs a deterministic synthetic meter, so the
@@ -214,6 +219,45 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     case "$profiles" in
       *'"name":"E2E"'*) ;;
       *) echo "ipc-e2e: paginated profile list did not return the seeded profile: $profiles" >&2; exit 1 ;;
+    esac
+
+    # --- database restore --------------------------------------------------
+    # Run this after the group/profile checks: restoring the startup snapshot
+    # rolls the live database back and keeps the previous one as db.broken-*.
+    restored=$("$TUI_BIN" core restore --day "$backup_day" --yes --socket "$SOCKET" --json) || {
+      echo "ipc-e2e: core restore --json failed" >&2
+      exit 1
+    }
+    case "$restored" in
+      *'"ok":true'*'"day":"'"$backup_day"'"'*) ;;
+      *) echo "ipc-e2e: core restore returned unexpected JSON: $restored" >&2; exit 1 ;;
+    esac
+    db_dir="$XDG_DATA_HOME/whoisthat/db"
+    if [ ! -d "$db_dir" ]; then
+      echo "ipc-e2e: restore did not leave a live database at $db_dir" >&2
+      exit 1
+    fi
+    if [ -e "$db_dir/.restore-ready" ]; then
+      echo "ipc-e2e: restore left .restore-ready in the live database" >&2
+      exit 1
+    fi
+    broken_count=$(find "$XDG_DATA_HOME/whoisthat" -maxdepth 1 -type d -name 'db.broken-*' | wc -l | tr -d ' ')
+    if [ "$broken_count" -lt 1 ]; then
+      echo "ipc-e2e: restore did not keep the previous database as db.broken-*" >&2
+      exit 1
+    fi
+    staging_count=$(find "$XDG_DATA_HOME/whoisthat" -maxdepth 1 -type d -name 'db.restore-*' | wc -l | tr -d ' ')
+    if [ "$staging_count" -ne 0 ]; then
+      echo "ipc-e2e: restore left staging directories behind" >&2
+      exit 1
+    fi
+    subs_after=$("$TUI_BIN" sub list --socket "$SOCKET" --json) || {
+      echo "ipc-e2e: sub list after restore failed" >&2
+      exit 1
+    }
+    case "$subs_after" in
+      \[\]) ;;
+      *) echo "ipc-e2e: restore did not roll back the seeded group: $subs_after" >&2; exit 1 ;;
     esac
 
     if command -v python3 >/dev/null 2>&1; then

@@ -190,6 +190,7 @@ func TestRestoreSnapshotChosenDay(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "old"), []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	stubExchangeSwap(t)
 
 	day, err := d.RestoreSnapshot("20250101")
 	if err != nil {
@@ -204,6 +205,7 @@ func TestRestoreSnapshotChosenDay(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d.Path, "live")); !os.IsNotExist(err) {
 		t.Fatal("live database was not moved aside")
 	}
+	requireNoRestoreMarker(t, d.Path)
 }
 
 func TestRestoreSnapshotRejectsUnknownDay(t *testing.T) {

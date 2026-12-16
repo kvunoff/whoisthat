@@ -34,10 +34,15 @@ IPC server. The Rust client only sends commands and renders events.
 10. If no core is live, run `tunmode.ReconcileOrphanedRules()` and re-arm the
     kill-switch when `kill-switch-enabled` is set.
 11. Ensure geo assets (`geoip.dat`, `geosite.dat`).
-12. Initialize the encrypted database and load the master key. Before the
-    daily snapshot, recover a group left in fallback staging, remove
+12. Initialize the encrypted database and load the master key. Before creating
+    the database directory, reconcile an interrupted snapshot restore: an
+    incomplete or unmarked `db.restore-*` staging directory is never installed,
+    staging next to a markerless live is moved to `db.orphan-*`, staging next
+    to a marked live is moved to `db.broken-*`, and with no live database the
+    newest complete staging or `db.broken-*` copy is restored. Before the daily
+    snapshot, recover a group left in fallback staging, remove
     `.new-*`/`.del-*`/`.geo-staging-*` leftovers, and only then run the legacy
-    encryption migration.
+    encryption migration; a migration error skips the snapshot.
 13. Initialize `ProxyManager`, its pre-start kill-switch handler, and the
     persisted test config.
 14. Initialize `TunModeManager`.

@@ -399,10 +399,8 @@ func (db *DB) MigrateToEncrypted() error {
 	}
 
 	routingPath := db.GetRoutingFilePath()
-	if _, err := os.Stat(routingPath); err == nil {
-		if err := db.migrateFileToEncrypted(routingPath); err != nil {
-			errs = append(errs, err)
-		}
+	if err := db.migrateFileToEncrypted(routingPath); err != nil {
+		errs = append(errs, err)
 	}
 
 	entries, err := os.ReadDir(db.GetGroupsDirPath())
