@@ -2,6 +2,9 @@
   "name": "whoisthat-docs",
   "version": "0.20.4",
   "description": "Comprehensive documentation for WhoisThat VPN client",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
