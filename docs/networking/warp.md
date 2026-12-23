@@ -153,8 +153,9 @@ chain was built and started — **never that the WARP handshake succeeded**. Whe
 the path from your VPN provider to a particular WARP endpoint IP blackholes the
 handshake, the session sits at `connected` with no internet and (where DNS goes
 through WARP) failing DNS lookups, with **no automatic fallback to VPN-only or
-direct** (fail-closed by design). Reconnecting does not help until the underlying
-endpoint path responds or `Endpoint` changes.
+direct** (fail-closed by design). For official `engage.cloudflareclient.com`
+profiles, a fresh reconnect now automatically tries the next official Cloudflare
+ingress candidate instead of reusing the failed one (see below).
 
 Observed in host testing on one real VLESS+WebSocket+TLS carrier profile (single
 proxy outbound, no balancers):
@@ -175,21 +176,55 @@ proxy outbound, no balancers):
   3/3 TUN-mode real `whoisthat` cycles with `warp=on`** (including system DNS in TUN
   and no `wg*` interface).
 
-Practical workaround if your WARP stays `connected` without traffic:
+### Automatic ingress rotation on reconnect (no `.conf` editing)
 
-1. Open the WireGuard `.conf` file before importing and change the `Endpoint`
-   line's host to another official Cloudflare WARP endpoint IP (for example
-   `Endpoint = 188.114.97.1:2408`, or `188.114.96.1:2408` / `188.114.99.1:2408`),
-   keeping port `2408`. A literal IP endpoint is accepted by the parser and also
-   skips endpoint DNS resolution at `connect` time.
-2. Re-import with `whoisthat warp import <file>` and reconnect (`set-warp` changes
-   apply on next `connect`; a reconnect uses the new endpoint snapshot).
-3. If alternate endpoints also fail, your VPN provider's UDP relay/path to WARP is
-   the bottleneck — test another VPN profile/protocol with working UDP relay.
+You do **not** need to edit your `wgcf`/WireGuard file by hand. Import it exactly
+as produced by your tool. For endpoints using the official
+`engage.cloudflareclient.com` hostname, the core builds a deduplicated candidate
+list at `connect` time: strict-resolved A records first (via your configured
+`dns-servers`), then AAAA records, then the official Cloudflare WARP ingress
+fallback IPs `188.114.97.1`, `188.114.96.1` and `188.114.99.1`. Each fresh `connect`
+picks the next candidate **round-robin**:
 
-`188.114.97.1` is an example observed working on one provider's network, not a
-guarantee for every provider or country — treat it as a diagnostic option, and do
-not assume every IP in those ranges stays reachable forever.
+- `connect #1` uses the first strict-DNS address (typically `162.159.192.1:2408`);
+- `connect #2` uses `188.114.97.1:2408`, `connect #3` uses `188.114.96.1:2408`,
+  `connect #4` uses `188.114.99.1:2408` (then wraps around, keeping the port from
+  your `Endpoint`).
+
+Why this is safe: WireGuard authenticates the server cryptographically by peer
+`PublicKey`, not by IP address, so any official Cloudflare WARP ingress IP serves
+the same peer key.
+
+What to do as a user if your first `connect` lands on a blackholed path and you
+get no internet/DNS:
+
+1. Simply **disconnect and reconnect once** (`whoisthat disconnect` then
+   `whoisthat connect <profile>`, or disconnect/connect in the TUI). The next
+   `connect` automatically uses the next official ingress IP — no file editing,
+   no re-import. With the candidate order above and `162.159.192.1` first, the
+   very next `connect` switches to `188.114.97.1` (which passed reliably on the
+   tested provider path).
+2. Once a session works, the chosen literal endpoint IP is **pinned in that
+   session's snapshot**: TUN on/off and routing reloads keep that same endpoint
+   and do not jump to another IP. `application-state.warp.pending` stays `false`
+   on such reconnects because `pending` compares your saved record (original
+   `Endpoint` hostname), not the resolved literal IP, and
+   `application-state.warp.endpoint` continues to display the saved endpoint.
+3. If rotation through all official candidates still leaves you with no traffic,
+   your VPN provider's UDP relay/path to Cloudflare is the bottleneck — try
+   another VPN profile with working UDP relay.
+
+Scope and strict-DNS rules: rotation applies **only** to the
+`engage.cloudflareclient.com` hostname. Literal IP `Endpoint` values (if you
+explicitly configure an IP) and custom domains **never** rotate or get redirected
+to Cloudflare IPs. Strict DNS resolution of `engage.cloudflareclient.com` through
+`dns-servers` still runs on every `connect` and still fails closed if DNS
+fails — fallback IPs are candidates *after* successful strict resolution, not a
+way around DNS failure. Canonical details are in
+[DNS & FakeDNS — Official WARP domain ingress rotation](/networking/dns#official-warp-domain-ingress-rotation-at-connect).
+Also note `188.114.97.1` (and peers in `188.114.96.0/22`) are examples that
+passed reliably on one provider's network, not a permanent guarantee for every
+provider or country.
 
 ## Requirements and carrier support
 
@@ -305,7 +340,11 @@ Xray config and before starting Xray:
   immediate error. Queries to configured servers run in parallel under one
   shared **5-second** budget using context-aware exchanges (`ExchangeContext`).
 - IPv4 is preferred when any A record exists; otherwise an AAAA address is
-  formatted with `net.JoinHostPort` as `[ip]:port`.
+  formatted with `net.JoinHostPort` as `[ip]:port`. For the official
+  `engage.cloudflareclient.com` host only, each fresh `connect` rotates
+  round-robin over the strict-resolved addresses plus official Cloudflare
+  ingress fallbacks (see
+  [Automatic ingress rotation on reconnect](#automatic-ingress-rotation-on-reconnect-no-conf-editing)).
 - `peers[0].endpoint` in the Xray config is always a literal `ip:port`. The
   original endpoint hostname and the VPN server hostname are merged
   non-overwriting into bootstrap `dns.hosts` across legacy/share-link (where
