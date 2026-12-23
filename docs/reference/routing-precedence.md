@@ -19,13 +19,15 @@ These are emitted by the core, not by the provider, and always come first:
 | :---: | :--- | :--- |
 | 1 | Stats API traffic (`inboundTag: api → api`) | Stats enabled |
 | 2 | TUN DNS capture (`tun-in`, port 53, tcp+udp → `dns-out`) | TUN + Happ DNS |
-| 3 | Tagged resolvers (`domestic-dns → direct`, `remote-dns → proxy`) | TUN + Happ DNS |
-| 4 | Legacy DNS (`port 53, udp → proxy`) | No Happ DNS section |
+| 3 | Tagged resolvers (`domestic-dns → direct`, `remote-dns → proxy` — `remote-dns` becomes `warp-out` with WARP) | TUN + Happ DNS |
+| 4 | Legacy DNS (`port 53, udp → proxy` — becomes `port 53, udp → warp-out` with WARP) | No Happ DNS section |
 
 The legacy Xray rule keeps DNS queries that reach Xray away from user domain
 rules. Separately, the kernel DNAT path sends system port-53 traffic to the
 configured `dns-servers` through the physical gateway; both exist in legacy
-mode. With Happ DNS, rules 2–3 replace the Xray legacy rule.
+mode. With Happ DNS, rules 2–3 replace the Xray legacy rule. With WARP enabled
+the two proxy-bound rules above are rewritten to `warp-out`; rules 1 and 2
+(`api` and `dns-out`) are not rewritten.
 
 ---
 
@@ -91,8 +93,63 @@ See [JSON Subscriptions](/networking/json-subscriptions) for the format and runt
 
 ---
 
+## Cloudflare WARP overlay rewrite
+
+When WARP is enabled and valid for the active profile, `xrayjson.ApplyWarp`
+rewrites proxy targets to a WireGuard outbound tagged `warp-out` and appends
+`warp-out` **at the end of `outbounds`** (order is never rearranged):
+
+- **Carrier tag**: share-link profiles use `proxy`; managed JSON must have
+  exactly one proxy outbound (`len(ProxyTags) == 1`), and its tag is the carrier.
+  `ApplyWarp` runs after provider preparation/manual rule mapping and anti-DPI,
+  so rules already pointing at the carrier are unambiguous.
+- **Rules rewritten**: every rule with `outboundTag` equal to the carrier tag is
+  rewritten to `warp-out` (this includes proxy-targeted manual rules, Happ
+  `ProxySites`/`ProxyIp` rules, and proxy-targeted structural rules 3 and 4
+  above). Rules targeting `direct`, `block`, `dns-out` or `api` are untouched.
+- **Default outbound**: Xray's default for traffic matching no rule is
+  `outbounds[0]` — the first outbound in the array, not "whichever proxy". The
+  original `outbounds[0]` is evaluated **before** rewriting.
+- **Terminal catch-all**: added at the end of `routing.rules` **only if** the
+  original default outbound (`outbounds[0]`) is the carrier **and** the existing
+  `routing.rules` contains **no** effective catch-all (Xray matches the first
+  matching rule, not the last). The appended rule is a full field rule because
+  Xray rejects a rule with no effective fields:
+  ```json
+  {"type": "field", "network": "tcp,udp", "outboundTag": "warp-out"}
+  ```
+  If `routing` is absent and the default is the carrier, `routing.rules` is
+  created with this catch-all.
+- **Existing catch-all priority**:
+  - A catch-all that pointed at the carrier and was just rewritten to `warp-out`
+    already covers unmatched traffic — no second `warp-out` catch-all is added.
+  - A catch-all to `direct` or `block` (for example Happ `GlobalProxy=false` or a
+    provider JSON `→ direct` catch-all) **keeps its priority**: it matches before
+    any appended rule, unmatched traffic goes to `direct`/`block`, and no
+    `warp-out` catch-all is appended. (`domainStrategy` is left unchanged.)
+  - If the original default is not the carrier (for example `outbounds[0]` is
+    `direct`), **no** `warp-out` catch-all is added; only explicit proxy rules
+    go to `warp-out` and unmatched traffic keeps its original default.
+- **Carrier stays as transport only**: the carrier outbound object remains in
+  `outbounds` unchanged as the handler referenced by
+  `warp-out.streamSettings.sockopt.dialerProxy`, and `warp-out` is never
+  targeted by `dialerProxy` itself (no loop).
+
+Multi-proxy-outbound configs, `balancerTag` rules, balancer selectors or
+`fallbackTag` that can select the carrier or `warp-out`, and non-empty
+`routing.script` are rejected before this rewrite rather than partially
+rewritten. See [Cloudflare WARP Overlay](/networking/warp) for the full limits.
+
+---
+
 ## Domain strategy and fallback
 
 The final `domainStrategy` is `IPIfNonMatch` unless the profile or manual config sets another value. FakeDNS forces `IPIfNonMatch` even if the profile asked for `AsIs`, otherwise IP rules would see fake addresses.
 
-Changing rules, activating a Happ profile, or switching modes triggers a routing reload. The order above is rebuilt from scratch on every reload; the TUN device and system routes stay up.
+Changing rules, activating a Happ profile, or switching modes triggers a routing reload. The order above is rebuilt from scratch on every reload; the TUN device and system routes stay up. When WARP is enabled, live reloads rebuild and re-apply `ApplyWarp` from the active session's WARP snapshot (not from unapplied `set-warp` edits saved after `connect`).
+
+## See also
+
+- [Cloudflare WARP Overlay](/networking/warp)
+- [Routing Engine](/architecture/routing-engine)
+- [DNS & FakeDNS](/networking/dns)

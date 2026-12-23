@@ -70,6 +70,42 @@ In `include` split mode the Happ hijack and `resolvectl` changes are disabled; t
 
 ---
 
+## TUN packet path with Cloudflare WARP
+
+With the optional [Cloudflare WARP overlay](/networking/warp) enabled, the only
+kernel tunnel interface is still `whoisthattun` (MTU `tun-mtu`, default `1400`).
+Inside Xray the packet path becomes:
+
+```text
+whoisthattun → tun-in → Xray routing → warp-out (wireguard, noKernelTun: true)
+             → sockopt.dialerProxy → carrier VPN outbound → physical interface → VPN server → WARP
+```
+
+- `noKernelTun: true` prevents Xray from creating a `wg*` kernel TUN interface or
+  changing `sysctl` (`rp_filter`), routes or `ip rule` policy tables 100/200. No
+  `sockopt.mark` is set on `warp-out`. The WARP inner interface MTU is `1280`
+  (fixed in stage 1) while TUN MTU stays `1400` (or your configured `tun-mtu`).
+- **DNS**: in legacy TUN mode (manual routing/share-link, or Happ without DNS)
+  application DNS queries are still DNATed to `dns-servers` via the physical
+  gateway — **they do not pass through WARP**. Only Happ `remote-dns` (rewritten
+  to `warp-out`) and Xray-internal port-53 queries match WARP in TUN mode. See
+  [DNS & FakeDNS](/networking/dns#legacy-resolver-hijack).
+- **Kill-switch and split**: kill-switch needs no extra exception for the WARP
+  endpoint IP (outer UDP is encapsulated in VPN traffic to the VPN server IP),
+  and `include` remains incompatible with kill-switch. Split `exclude` apps
+  bypass both VPN and WARP; `include` apps travel VPN → WARP.
+- **Fail-closed and lazy handshake**: invalid or incompatible WARP/carrier
+  configs fail `connect` closed rather than falling back to plain VPN. An
+  unreachable WARP endpoint may still show `connected`/`active: true` initially
+  because WireGuard handshakes lazily on first traffic, but traffic fails inside
+  the chain without leaking direct. TUN activation errors before the Xray swap
+  leave WARP running in proxy mode (`enable-tun-failed`).
+
+These kernel-side properties are unit/config checked so far; network-namespace
+and real-WARP end-to-end runs are part of the hardening stage.
+
+---
+
 ## Incoming Connections & Server Hosting (Conntrack)
 
 Many VPN clients break local network servers, Docker container ports, or SSH access when TUN mode is active because reply packets get sucked into the VPN tunnel instead of returning to the local client.
@@ -143,4 +179,5 @@ never prompts on the TUN toggle itself. The kernel-side details are in
 - [Kernel Networking](/architecture/networking)
 - [DNS & FakeDNS](/networking/dns)
 - [Kill-Switch](/usage/kill-switch)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Security & Cryptography](/architecture/security)

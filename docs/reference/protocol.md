@@ -36,8 +36,8 @@ without an id.
 
 | Kind | Examples | Has `id` |
 | :--- | :--- | :---: |
-| Direct command replies | `application-state`, `group-profiles`, `db-backups`, `profile-details`, `group-added`, `group-updated`, `profiles-added`, `subscription-updated`, `routing-updated`, `kill-switch-updated`, `split-tunnel-updated`, `tun-name-updated`, `hwid-updated`, `test-config-updated`, `anti-dpi-updated`, `network-settings-updated`, `is-root-answer` | yes |
-| Request-scoped warnings | `warn` with keys such as `connect-failed`, `add-group-failed`, `update-group-failed`, `update-subscription-failed`, `test-group-failed`, `group-profiles-failed`, `db-backups-failed`, `db-restore-failed`, `config-repair-failed`, `set-anti-dpi-failed`, `set-network-settings-failed` | yes |
+| Direct command replies | `application-state`, `group-profiles`, `db-backups`, `profile-details`, `group-added`, `group-updated`, `profiles-added`, `subscription-updated`, `routing-updated`, `kill-switch-updated`, `split-tunnel-updated`, `tun-name-updated`, `hwid-updated`, `test-config-updated`, `anti-dpi-updated`, `network-settings-updated`, `warp-updated`, `is-root-answer` | yes |
+| Request-scoped warnings | `warn` with keys such as `connect-failed`, `add-group-failed`, `update-group-failed`, `update-subscription-failed`, `test-group-failed`, `group-profiles-failed`, `db-backups-failed`, `db-restore-failed`, `config-repair-failed`, `set-anti-dpi-failed`, `set-network-settings-failed`, `set-warp-failed` | yes |
 | Opt-in progress | `subscription-progress` (broadcast to all clients; echoes the request id when the request had one) | yes, if requested with an id |
 | Background/broadcast events | `status-changed`, `tun-status-changed`, `traffic-sample`, `test-progress` (after the first frame), `profile-updated` (test results), `xray-progress`, `warn died` | no |
 | Commands without a reply | `die`, `cancel-tests`, `set-log-level` | — |
@@ -49,7 +49,8 @@ Some commands emit **two** id-carrying frames. Wait for the terminal one, not th
 * `update-routing` and `set-manual-routing-source` → `group-updated`, then `routing-updated`;
 * `add-group` / `update-group` → `group-added` / `group-updated`, then a background `subscription-updated`;
 * `set-active-routing-profile` → `group-updated`, then an async `subscription-updated`;
-* `test-group` → the first `test-progress` carries the id, later progress frames are broadcasts.
+* `test-group` → the first `test-progress` carries the id, later progress frames are broadcasts;
+* `set-warp` → request-scoped `warp-updated` (sent **only** to the requesting connection, never broadcast), then a broadcast `application-state` carrying the updated `warp`. On failure the terminal request-scoped reply may instead be `warn` `set-warp-failed` (see [set-warp behavior](#set-warp-behavior)).
 
 `add-group` and `update-group` may terminate with a request-scoped `warn`
 instead of the success frame. The keys are `add-group-failed` and
@@ -92,6 +93,8 @@ active profile and `connected_at` is the Unix timestamp of the session start.
 When `application-state.ipc_features` contains `operation-result`, clients may
 send `"want_result": true` in the request envelope alongside a nonempty `id`.
 This is supported by `connect`, `disconnect`, `enable-tun` and `disable-tun`.
+`set-warp` does **not** support `want_result` and never produces an
+`operation-result` frame.
 The core sends one `operation-result` to the requesting connection, echoing its
 `id`. Its data contains `operation`, `ok`, `connection_status` (the same
 `connection-status` object as `application-state.connection-status`; see
@@ -114,7 +117,10 @@ advertises the paginated `get-group-profiles` command. The `autoconnect.target` 
 and the `target` in `autoconnect-updated` hold a profile reference
 `{"group_id": int, "id": int}` when configured. Connecting interactively
 leaves the saved target unchanged. `set-autoconnect-failed` reports a failed
-write, followed by the authoritative `autoconnect-updated` state.
+write, followed by the authoritative `autoconnect-updated` state. The `warp`
+feature advertises the `set-warp` command and the `warp` block in
+`application-state` (plus the `warp-updated` request-scoped reply). WARP support
+is additive on protocol version `6`, which is unchanged.
 
 ### TCP authentication handshake
 
@@ -168,6 +174,7 @@ The core replies with `{"msg":"hello-ok","data":{"protocol_version":6}}` or `{"m
 | `set-test-config` | `{"config": {"concurrency": int, "timeout_seconds": int, "samples_per_test": int, "test_endpoint": "str", "auto_test_on_subscribe": bool}}` | `test-config-updated` |
 | `set-anti-dpi` | `{"config": {"fragment": {"enabled": bool, "packets": "str", "length": "str", "interval": "str"}, "noise": {"enabled": bool, "type": "str", "packet": "str", "delay": "str"}}}` | `anti-dpi-updated` (sanitized config); invalid values emit `warn` with key `set-anti-dpi-failed` |
 | `set-network-settings` | `{"config": {"tun_mtu": int, "dns_servers": ["str"]}}` | `network-settings-updated` (persisted block); invalid values emit `warn` with key `set-network-settings-failed`. Both fields are written atomically, so clients read the current `application-state` and change only the field they edit. |
+| `set-warp` | `{"enabled": bool?, "wireguard_config": "string"?, "clear": bool?}` | Request-scoped `warp-updated` (`{"state": { ...WarpState }}`), then a broadcast `application-state` with updated `warp`. Errors emit request-scoped `warn` with key `set-warp-failed` (see [set-warp behavior](#set-warp-behavior)). Requires the `warp` feature. |
 | `import-happ-routing` | `{"group_id": int, "link": "string"}` | `subscription-updated` or `warn` |
 | `set-group-routing-mode` | `{"group_id": int, "mode": "auto" \| "manual" \| "subscription"}` | `group-updated` |
 | `set-active-routing-profile` | `{"group_id": int, "profile_id": "string"}` (`"off"` deactivates) | `group-updated`, then `subscription-updated` after any geo refresh |
@@ -192,6 +199,79 @@ TUI applies any `application-state` it receives and treats an unknown `msg` as
 an error event. [IPC & Event Flow](/architecture/ipc-flow) explains the client
 rules for choosing between full and summary state.
 
+### `set-warp` behavior
+
+`set-warp` updates the encrypted WARP profile and its saved on/off intent in
+`db/warp.json` (`SetWarpData`). It never changes the active Xray session directly;
+saved changes apply on the next `connect`, while live reloads keep the snapshot
+from `connect` (see [Cloudflare WARP Overlay](/networking/warp)).
+
+Fields (all optional in JSON):
+
+- `enabled` (`*bool`, omitted = `null`/absent) — when present (`true` or `false`),
+  sets the saved intent; when omitted, leaves the intent unchanged. An explicit
+  `false` is serialized as `"enabled": false`, distinct from omission.
+- `wireguard_config` (string, `omitempty`) — WireGuard INI text. Empty or omitted
+  means "do not change the profile".
+- `clear` (bool, `omitempty`) — `true` disables WARP and deletes `warp.json`.
+
+Combination and no-op rules:
+
+- `clear: true` **cannot** be combined with **any** `enabled` value (even
+  `"enabled": false`) or a non-empty `wireguard_config`. Such a request is
+  rejected with `set-warp-failed` and changes nothing.
+- `clear: true` is handled **before** `LoadWarp` and before profile validation.
+  It is idempotent, works when `warp.json` is corrupted or undecryptable (even in
+  a degraded/read-only DB), and deletes **only** `warp.json` (unlink + directory
+  `fsync`, no other DB files touched). It does not itself clear the DB degraded
+  flag: after a decrypt failure, `db_status` stays `read-only` until a core
+  restart (re-initialization) or a database restore. Recovery order is
+  `clear` → restart core (or restore DB snapshot) → import the profile again.
+- `enabled: true` with no saved profile and no `wireguard_config` fails with
+  `set-warp-failed` (`content` reports `warp profile is not configured`).
+- `enabled: false` with no saved profile is a successful no-op that does **not**
+  create `warp.json`. With a saved profile, `enabled: false` updates only the
+  saved intent atomically (`UpdateWarp` read-modify-write under `db.mu`).
+
+`wireguard_config` (and the merged `WarpRecord` on save/toggle) is parsed and
+validated **before** encryption and atomic write, so an invalid request never
+overwrites an existing valid `warp.json`. In a degraded/read-only DB, normal
+saves/toggles are refused; only `clear` is permitted.
+
+Reply and broadcast matrix:
+
+| Outcome | Requester receives | Broadcast to other clients? |
+| :--- | :--- | :--- |
+| Success (save, toggle, or `clear`) | `warp-updated` `{"state": WarpState}` via request-scoped reply (echoes request `id` if present), built from the saved record and the lock-free runtime snapshot | Core then broadcasts existing `application-state` with updated `warp` and `tun-status` |
+| New `wireguard_config` fails parse/validation, or invalid field combination / `enabled: true` without profile | `warn` `{"key": "set-warp-failed", "content": "..."}` via request-scoped warning (`cmd.replyWarn`), no `warp.error` added | No — saved state did not change |
+| Read/write of saved state fails (including read/validation failure of saved `warp.json` or a `clear` delete error) | `warn` `{"key": "set-warp-failed", "content": "..."}` via request-scoped warning | Core broadcasts `application-state` (carrying `warp.error` for saved-file errors) **before** sending that request-scoped `set-warp-failed`, so the request-scoped warning stays the last frame with this request `id` |
+
+`warp-updated` is sent **only** to the connection that issued `set-warp`, never
+broadcast. A client that does not send `set-warp` never receives `warp-updated`,
+so older TUI/CLI peers never see an unknown `msg` (which an older TUI would treat
+as an error event). No new `warp-*` broadcast notification or `warn` key is
+introduced for connections.
+
+Error `warn` keys used by WARP paths:
+
+- `set-warp-failed` — request-scoped warning for `set-warp` only.
+- `connect-failed` — existing `warn` key for failed `connect` when WARP fails to
+  load (`warp.json` unreadable even if saved `enabled` was `false`), strict DNS
+  endpoint resolution, `ApplyWarp`, or fail-closed preflight fails; the human-readable
+  WARP cause is in `content`. With `want_result` on `connect`, the
+  `operation-result.error` key is likewise `connect-failed` (unchanged
+  `finishOperation` semantics). In TUN reload paths a pre-swap reload error can
+  surface through existing `enable-tun-failed` via `tunFailure` (see
+  `enable-tun` / TUN warnings).
+
+Compatibility matrix (protocol version stays **`6`**):
+
+| Pair | Behavior |
+| :--- | :--- |
+| New client + old core | `application-state.warp` is absent and `ipc_features` lacks `"warp"`. Client must treat WARP as unsupported and must **not** send `set-warp` (older cores ignore or reject unknown commands; feature-gate before sending). |
+| Old client + new core | `application-state` contains optional `warp` (present even when off: `{"enabled": false, "configured": false}`), which old serde structs ignore. Old client never sends `set-warp`, so it never receives `warp-updated` or `set-warp-failed`; after another client changes WARP it only receives the familiar broadcast `application-state`. |
+| Two new clients on one core | One client's `set-warp` returns `warp-updated` only to its own socket and broadcasts `application-state` to both, so both converge on the same saved `warp` and `tun-status` without a new broadcast message type. |
+
 ---
 
 ## Core Notifications (broadcast unless noted)
@@ -200,7 +280,7 @@ rules for choosing between full and summary state.
 | :--- | :--- | :--- |
 | `db-backups` | `{"backups": [{"day": "YYYYMMDD", "size_bytes": int, "modified_at": int?}]}` | Response to `list-db-backups`, newest first. `size_bytes` is the logical size of regular files (hardlinks are counted per path); `modified_at` is the snapshot directory mtime. Request-scoped, never broadcast. |
 | `group-profiles` | `{"group_id": int, "offset": int, "limit": int, "total": int, "profiles": [ ... ]}` | Response to `get-group-profiles`, request-scoped. `total` counts profile IDs, including corrupt files that are skipped in `profiles`; `limit` is the effective clamp. A client advances by `limit`, not by `len(profiles)`. |
-| `application-state` | Complete system state | Response to `get-application-state` (the TUI requests it on connect). Includes groups, profiles, active connection (`connection-status`, see [Connection status](#connection-status)), TUN status, `tun_name`, `test_config`, `anti_dpi`, and configurations. With `profile_mode: "summary"` profiles are empty and `profiles_omitted` is true; `profile_count` carries the count (an upper bound if profile files are corrupt). `tun_name`/`test_config` are authoritative: the TUI mirrors them into `config.toml` instead of the other way around. `anti_dpi` is absent only when the running core predates global anti-DPI. `network_settings` carries `tun_mtu` and `dns_servers`; it is absent only when the running core predates the TUN/DNS settings block, and clients must then show `unsupported (core)` instead of substituting defaults. `config_status` (`ok`/`missing`/`corrupt`/`repaired`/`orphaned`) and `db_status` (`ok`/`read-only` plus `snapshot_at`) report unreadable files so the TUI can offer a one-click restore. |
+| `application-state` | Complete system state | Response to `get-application-state` (the TUI requests it on connect). Includes groups, profiles, active connection (`connection-status`, see [Connection status](#connection-status)), TUN status, `tun_name`, `test_config`, `anti_dpi`, and configurations. With `profile_mode: "summary"` profiles are empty and `profiles_omitted` is true; `profile_count` carries the count (an upper bound if profile files are corrupt). `tun_name`/`test_config` are authoritative: the TUI mirrors them into `config.toml` instead of the other way around. `anti_dpi` is absent only when the running core predates global anti-DPI. `network_settings` carries `tun_mtu` and `dns_servers`; it is absent only when the running core predates the TUN/DNS settings block, and clients must then show `unsupported (core)` instead of substituting defaults. `config_status` (`ok`/`missing`/`corrupt`/`repaired`/`orphaned`) and `db_status` (`ok`/`read-only` plus `snapshot_at`) report unreadable files so the TUI can offer a one-click restore. `ipc_features` contains `"warp"` when WARP is supported; `warp` (see [WARP state](#warp-state)) is present on a core with WARP support even when disabled and absent on an older core. |
 | `profile-details` | `{"group_id": int, "id": int, "transport": "str"?, "security": "str"?, "sni": "str"?, "flow": "str"?, "alpn": "str"?, "path": "str"?, "host": "str"?, "service_name": "str"?, "mode": "str"?, "fingerprint": "str"?, "public_key": "str"?, "short_id": "str"?, "spider_x": "str"?, "obfs": "str"?, "cipher": "str"?, "allow_insecure": bool?}` | Response to `get-profile-details` for a managed JSON profile. Contains display-only stream metadata extracted from the provider config; credentials are never included. Empty fields mean the provider config does not specify them. |
 | `status-changed` | `{"connection": "connected" \| "disconnected", "profile": { ... }, "connected_at": int, "reason": "string"?}` | Fired when VPN connects or disconnects. `reason` is present when the connection dropped unexpectedly. |
 | `profiles-added` | `{"profiles": [ ... ]}` | Fired when new server profiles are imported. |
@@ -220,7 +300,7 @@ rules for choosing between full and summary state.
 | `hwid-updated` | `{"enabled": bool, "hwid": "str", "user_agent": "str", ...}` | Fired when HWID parameters are changed or reset. |
 | `traffic-sample` | Cumulative snapshot: `session_id`, `timestamp_ms`, `interval_ms`, `connected`, `source`, `proxy_up/down`, `direct_up/down`, `bypass_up/down`, `proxy_rate_up/down`, `direct_rate_up/down`, `bypass_rate_up/down` | Broadcast every 1 second. Up/Down are cumulative bytes for the session; the rate fields are bytes per second over the interval used for that class, normally `interval_ms`. After a partial firewall read, bypass rates cover the gap since the last successful bypass read while `interval_ms` stays the sampler tick. The core owns the totals, so clients render instead of accumulating deltas. `session_id` changes on each connect/reload/stop and resets the client's view. `source` is `xray`, `partial`, `resync` or `unavailable`; when conditions overlap, `unavailable` wins over `resync`, which wins over `partial`. `direct` covers Xray freedom outbounds; `bypass` covers traffic that leaves through the physical gateway without Xray (L3 bytes). `application-state` carries the same snapshot as `traffic` for cold start. |
 | `routing-updated` | `{"group_id": int, "config": { ... }, "source": "global" \| "custom", "custom": { ... }?}` | Fired when routing rules, the manual rule source, or active Happ profiles change. `custom` carries the stored per-group override when one exists. |
-| `warn` | `{"key": "string", "content": "string"}` | Warning or actionable hint (e.g. missing binary, invalid routing link, capability failure). |
+| `warn` | `{"key": "string", "content": "string"}` | Warning or actionable hint (e.g. missing binary, invalid routing link, capability failure). WARP uses no `warp-*` warn keys: `set-warp` fails with request-scoped `set-warp-failed`, `connect` fails with `connect-failed` (cause in `content`), and TUN activation failures use existing `enable-tun-failed`. |
 | `error` | `{"key": "string", "content": "string"}` | Terminal or non-recoverable error surfaced to the client; the TUI shows it as an error rather than a warning. |
 | `kill-switch-updated` | `{"enabled": bool, "armed": bool}` | Fired when Kill-Switch state changes. `enabled` is the persisted intent; `armed` is whether the kernel rules are installed. |
 | `split-tunnel-updated` | `{"mode": "off" \| "exclude" \| "include"}` | Fired when split-tunnel mode changes. |
@@ -229,6 +309,7 @@ rules for choosing between full and summary state.
 | `test-config-updated` | `{"config": { ...TestConfig }}` | Fired when test timeout, samples, concurrency, endpoint or auto-test flag change. |
 | `anti-dpi-updated` | `{"config": { ...AntiDPIConfig }}` | Fired after `set-anti-dpi`; carries the sanitized global fragment/noise settings. |
 | `network-settings-updated` | `{"config": {"tun_mtu": int, "dns_servers": ["str"]}}` | Fired after `set-network-settings`; carries the persisted TUN MTU and DNS servers. |
+| `warp-updated` | `{"state": { ...WarpState }}` | **Request-scoped reply** to `set-warp` (`cmd.reply`), sent only to the requesting connection and never broadcast. See [WARP state](#warp-state). Followed by a broadcast `application-state` on success. |
 | `xray-progress` | `{"status": "downloading" \| ..., "version": "str", "progress": int, "bytes_downloaded": int?, "total_bytes": int?, "error": "str"?}` | Streamed while the pinned Xray runtime is downloading or failing. |
 
 ### Subscription progress and cancellation
@@ -369,6 +450,118 @@ Group naming: `add-group` with an empty `name` uses the subscription group's nam
 * **`remote_dns` / `domestic_dns`**: short display labels derived from the profile (`DoH host`, `DoU address`). Empty when the profile has no usable DNS server.
 * These DNS fields are additive: older clients can ignore them without breaking the IPC handshake.
 
+### WARP state
+
+`application-state.warp` and `warp-updated.data.state` carry a `WarpState`
+object (`core/core/structs/warp.go::WarpState`). It contains client-safe display
+metadata only — **never** `PrivateKey`, `PresharedKey`, `Reserved`, or the raw
+WireGuard config.
+
+| Field | JSON type | Presence | Meaning |
+| :--- | :--- | :--- | :--- |
+| `enabled` | bool | Required | Saved intent stored in `warp.json` (`WarpRecord.Enabled`). |
+| `active` | bool | `omitempty` | WARP is applied in the current Xray session: lock-free runtime snapshot present **and** `connection-status.connection == "connected"`. |
+| `pending` | bool | `omitempty` | Saved config differs from the active session snapshot and needs a new `connect` to take effect. |
+| `configured` | bool | Required | A valid WARP profile is saved and loaded without error. |
+| `endpoint` | string | `omitempty` | Saved endpoint from the original profile (original `host:port`, for display — not the resolved IP). |
+| `addresses` | string[] | `omitempty` | Saved interface addresses (`Address` values). |
+| `mtu` | int | `omitempty` | WireGuard interface MTU (`1280` in stage 1; distinct from TUN MTU `1400`). |
+| `error` | string | `omitempty` | Sanitized error reading or validating `warp.json`. Never contains key material. |
+
+`pending` formula:
+
+- When `connection-status.connection != "connected"`, `pending` is `false`.
+- When connected, `pending` is `saved.Enabled != activeBool ||
+  (saved.Enabled && activeBool && savedRecord != activeRecord)`, where
+  `activeBool` is whether the active WARP snapshot is applied in the session and
+  `savedRecord != activeRecord` compares the **original `WarpRecord`** (`Enabled`
+  and `Profile`), not the resolved endpoint.
+- Examples: connected without WARP and then saved `enabled: true` → `pending`
+  `true`; connected with WARP and then replacing the profile or saving
+  `enabled: false` → `pending` `true`; saved domain endpoint resolved to a
+  literal `ip:port` in the active session → `pending` `false`.
+
+`active` and lazy handshake caveat: `active` is published after Xray `Start`
+succeeds (before status becomes `connected`) and cleared on stop/disconnect,
+unexpected Xray exit, failed `connect` after the old core stopped, and failed
+reload `Start` after the core stopped. A TUN activation failure before the core
+swap leaves base Xray running in proxy mode with WARP `active: true`. WireGuard
+handshakes happen lazily on first traffic, so `active: true` and `connected` do
+**not** prove a completed WARP handshake or working WARP traffic (and there is
+no handshake health check in stage 1). Reads of `active` are lock-free:
+`get-application-state` does not block on `connect` holding the connection mutex.
+
+Error placeholder on `LoadWarp` failure: when reading or validating `warp.json`
+returns an error, `warp` reports `enabled: false` and `configured: false` as
+placeholders (never treat this as simply "off"), `error` non-empty (**higher
+display priority** than `off` or `not configured`), `active` from the live
+runtime session snapshot if one is still running, and `pending: false`. In that
+same frame `db_status` is `read-only` if the failure was a base64/decryption
+error of a well-formed `ciphertext` wrapper; a malformed/plaintext wrapper or an
+invalid decrypted record sets `warp.error` while `db_status` stays `ok`. A
+missing `warp.json` is `enabled: false, configured: false` with **no** `error`
+and does not block `connect`. Storage and recovery details are owned by
+[Configuration Files Reference](/reference/configuration) and
+[Cloudflare WARP Overlay](/networking/warp).
+
+Synthetic examples (placeholder keys are not real values; keys are shown here
+only inside the request's `wireguard_config` string, never in replies):
+
+`set-warp` request — import a profile and enable it:
+
+```json
+{
+  "msg": "set-warp",
+  "data": {
+    "enabled": true,
+    "wireguard_config": "[Interface]\nPrivateKey = <32-byte-base64-private-key>\nAddress = 172.16.0.2/32, 2606:4700:110:8::2/128\nMTU = 1280\n\n[Peer]\nPublicKey = <32-byte-base64-public-key>\nEndpoint = 198.51.100.1:2408\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
+  }
+}
+```
+
+`set-warp` request — import while keeping current intent unchanged, then clear:
+
+```json
+{"msg": "set-warp", "data": {"wireguard_config": "[Interface]\nPrivateKey = <32-byte-base64-private-key>\nAddress = 172.16.0.2/32, 2606:4700:110:8::2/128\n\n[Peer]\nPublicKey = <32-byte-base64-public-key>\nEndpoint = engage.cloudflareclient.com:2408\n"}}
+{"msg": "set-warp", "data": {"clear": true}}
+```
+
+Request-scoped `warp-updated` reply after importing an enabled profile while
+disconnected (so `active` is `false` and omitted):
+
+```json
+{
+  "msg": "warp-updated",
+  "data": {
+    "state": {
+      "enabled": true,
+      "configured": true,
+      "endpoint": "198.51.100.1:2408",
+      "addresses": ["172.16.0.2/32", "2606:4700:110:8::2/128"],
+      "mtu": 1280
+    }
+  }
+}
+```
+
+`application-state.warp` while connected with WARP running and a different
+profile saved for the next `connect` (`active` `true`, `pending` `true`):
+
+```json
+{
+  "warp": {
+    "enabled": true,
+    "active": true,
+    "pending": true,
+    "configured": true,
+    "endpoint": "engage.cloudflareclient.com:2408",
+    "addresses": ["172.16.0.2/32", "2606:4700:110:8::2/128"],
+    "mtu": 1280
+  },
+  "connection-status": {"connection": "connected", "profile": {}, "connected_at": 1712345678}
+}
+```
+
 ---
 
 ## Practical Client Implementation Example
@@ -426,4 +619,5 @@ while True:
 - [Real-Time Traffic Monitoring](/usage/traffic)
 - [Status JSON](/reference/status-json)
 - [IPC & Event Flow](/architecture/ipc-flow)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [CLI Reference](/reference/cli)

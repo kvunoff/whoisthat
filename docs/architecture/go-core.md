@@ -92,7 +92,22 @@ connection changes so two clients cannot race the Xray/TUN transition.
 - `ProxyManager` resolves routing, builds Xray JSON in memory, preflights it,
   starts/stops Xray and publishes stats. Global anti-DPI settings are compiled
   into `streamSettings.finalmask` for URI and managed JSON profiles; provider
-  masks win and only missing directions are filled.
+  masks win and only missing directions are filled. When WARP is enabled,
+  `mainproxy` loads and strict-resolves the WARP endpoint before config assembly,
+  appends `warp-out` via `xrayjson.ApplyWarp`, and publishes an immutable active
+  session WARP snapshot in a lock-free field after Xray `Start` succeeds.
+- WARP overlay state (`core/core/structs/warp.go`): `lib/warp` parses and
+  validates the WireGuard INI (`ValidateWarpProfile` is shared by the parser, DB
+  layer and `ApplyWarp`). `db/warp.go` (`LoadWarp`, `SaveWarp`, `UpdateWarp`,
+  `DeleteWarp`, all under `db.mu`) persists `WarpRecord` in strict AES-256-GCM
+  `warp.json` with no plaintext fallback. `commands/warp.go` (`SetWarp`) handles
+  `clear` before `LoadWarp`, replies request-scoped `warp-updated` and broadcasts
+  `application-state`. The `application-state.warp` builder computes `Active`
+  and `Pending` from the saved record plus lock-free runtime snapshot (`Active`
+  reads do not take `ProxyManager`'s connection mutex), and reads `warp` before
+  `db_status` so a decrypt failure's `markDegraded` appears in the same frame.
+  Full behavior is in [Cloudflare WARP Overlay](/networking/warp) and wire schema
+  in [IPC & Wire Protocol](/reference/protocol).
 - `TunModeManager` owns TUN, policy routing, split cgroups, DNS hijack,
   kill-switch and orphan reconciliation. The `network_settings` block (`tun_mtu`
   and `dns_servers`) is stored in `AppConfig` and applied on the next connect:
@@ -117,7 +132,12 @@ enables Xray's inbound/outbound counters and exposes `StatsService` on a
 loopback port; `XraySource` reads all per-outbound counters over one reused gRPC
 connection and classifies them by the protocol of the outbound in the config
 actually handed to Xray (`freedom` is direct, `dns`/`blackhole`/`api` are
-excluded). `tunmode.BypassCounters()` reads the byte counters of the firewall
+excluded). For a WARP chain (`warp-out` wireguard with `dialerProxy`),
+`ClassifyOutbounds` classifies `warp-out` as `proxy` and a carrier used purely as
+`dialerProxy` transport (not targeted by rules/balancers, default covered by
+catch-all) as `other` so encapsulated traffic is not counted twice; non-WARP
+provider configs with `dialerProxy` keep their existing classification.
+`tunmode.BypassCounters()` reads the byte counters of the firewall
 rules that mark split-`exclude` and conntrack-bypass traffic; it reads only the
 tables WhoisThat owns (`ip`/`ip6 whoisthat_mangle`, and `inet whoisthat_split`
 in `exclude`), never the whole ruleset, and skips the poll in `include`.
@@ -177,6 +197,9 @@ it if the intent is still enabled).
 | Port leasing | `core/core/lib/PortPool/` |
 | Config and storage | `core/core/lib/AppConfig/` |
 | Network settings contract | `core/core/structs/network.go`, `core/core/commands/network-settings.go` |
+| WARP structs and IPC command | `core/core/structs/warp.go`, `core/core/commands/warp.go`, `core/core/commands/application-state.go` |
+| WARP profile parser and storage | `core/core/lib/warp/`, `core/core/db/warp.go` |
+| WARP Xray chain builder | `core/core/lib/xrayjson/warp.go` |
 
 ## See also
 
@@ -184,3 +207,4 @@ it if the intent is still enabled).
 - [IPC & Event Flow](/architecture/ipc-flow)
 - [Kernel Networking](/architecture/networking)
 - [Routing Engine](/architecture/routing-engine)
+- [Cloudflare WARP Overlay](/networking/warp)

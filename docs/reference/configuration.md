@@ -264,7 +264,8 @@ errors forward the underlying error to the client.
 
 | Directory Path | Content & Purpose | Permissions |
 | :--- | :--- | :---: |
-| `~/.local/share/whoisthat/db/` | AES-256-GCM encrypted database: `routing.json` and per-group directories (`groups/<id>/group_config.json`, profile files). The daemon `config.json` lives in `~/.config/whoisthat/`. | `0700` |
+| `~/.local/share/whoisthat/db/` | AES-256-GCM encrypted database: `routing.json`, optional `warp.json` (WARP profile), and per-group directories (`groups/<id>/group_config.json`, profile files). The daemon `config.json` lives in `~/.config/whoisthat/`. | `0700` |
+| `~/.local/share/whoisthat/db/warp.json` | Optional encrypted WARP profile and saved on/off intent (see [WARP overlay storage](#warp-overlay-storage-warpjson)). Absent until first saved profile. | `0600` |
 | `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Daily database snapshot (last three kept) used by **Repair WhoisThat** on the next start. | `0700` |
 | `~/.config/whoisthat/config.json.bak` | Last known good copy of the daemon settings; `config.json` is never replaced by defaults when it cannot be parsed. | `0600` |
 | `~/.local/share/whoisthat/db/routing.json` | Global manual routing rules shared by groups that inherit them. | `0600` |
@@ -277,3 +278,117 @@ errors forward the underlying error to the client.
 | `~/.local/share/whoisthat/db/groups/<id>/routing/geo/<profile_id>/<version>/` | Isolated Happ routing profile geo assets. | `0700` |
 | `$XDG_RUNTIME_DIR/whoisthat/core.sock` | Active Unix Domain Socket IPC endpoint. Resolution order: `/run/whoisthat/<uid>/whoisthat/core.sock`, then `$XDG_RUNTIME_DIR/whoisthat/core.sock`, then `/tmp/whoisthat-<uid>/whoisthat/core.sock`. The init backend uses the canonical `/run/whoisthat/<uid>` path with no fallback. | `0600` |
 | `$XDG_RUNTIME_DIR/whoisthat/ipc.token` | Shared secret required by the opt-in TCP IPC transport (64 hex chars). | `0600` |
+
+## WARP overlay storage (`warp.json`)
+
+The optional Cloudflare WARP overlay stores its configuration in
+`$XDG_DATA_HOME/whoisthat/db/warp.json` (`~/.local/share/whoisthat/db/warp.json`
+by default) inside the encrypted database directory — **not** in `config.json`.
+`AppConfig` has no WARP key: neither `config.json`, `config.json.bak`,
+`config.toml`, `application-state`, logs nor `doctor` contain the WARP private key.
+
+Properties of `warp.json`:
+
+- **Contents**: a single `WarpRecord` holding `enabled` (saved boolean intent)
+  and `profile` (private key, addresses, peer public key, optional preshared key,
+  endpoint, optional `reserved` bytes, `allowed_ips`, `mtu`, `keep_alive`).
+  Keeping intent and profile in one file makes a `set-warp` toggle or import one
+  atomic update.
+- **Encryption and writes**: AES-256-GCM wrapper `{"ciphertext": "<base64...>"}`
+  with a non-empty string `ciphertext` and **no plaintext fallback**, mode
+  `0600`, written atomically (temp file + `fsync` + rename + directory `fsync`).
+  No special migration runs: the file is created encrypted on first save and is
+  absent while no profile is configured.
+- **Management in this stage**: via the IPC `set-warp` command and read through
+  `application-state.warp` (schemas in [IPC & Wire Protocol](/reference/protocol)).
+  There is **no** `warp` key in `whoisthat settings` and no `whoisthat warp`
+  CLI command yet — client CLI/TUI controls arrive in the follow-up client
+  update. Recovery below likewise uses `set-warp` or a database snapshot restore.
+- **Next-connect semantics**: `set-warp` writes only saved state; an active
+  session keeps its `connect`-time snapshot and reloads reuse it. New settings
+  apply on the next `connect` (`application-state.warp.pending` signals that
+  difference while connected).
+
+Stage-1 limits (full rules and carrier/transport allowlists in
+[Cloudflare WARP Overlay](/networking/warp)): exactly one VPN proxy outbound
+(share-link or single-proxy managed JSON), dual-stack WARP addresses (IPv4 +
+IPv6), full `AllowedIPs` coverage of both families, `MTU` fixed at `1280` (TUN
+MTU stays `tun-mtu`, default `1400`), TCP-based carrier protocol/transport
+allowlists, and no multi-proxy-outbound JSON, balancers selecting the carrier,
+`routing.script`, or foreign `dialerProxy` chains. `set-warp` validates the
+WireGuard profile itself; carrier and routing compatibility are checked at
+`connect`/preflight/TUN reload.
+
+### Corrupted `warp.json` blocks `connect`
+
+A present but unreadable `warp.json` is never treated as "WARP off". `LoadWarp`
+returns an error and `connect` fails closed with `warn` key `connect-failed`
+**even if** the saved intent inside a readable record would have been
+`enabled: false`.
+
+`application-state.warp` then reports:
+
+- `enabled: false` and `configured: false` (placeholders), `pending` omitted
+  (`false`), `active` reflecting the live runtime snapshot if an older session
+  is still running, and `error` set to a sanitized message;
+- `error` takes **priority** over displaying `off` or `not configured` in clients.
+
+Error classes and `db_status` (details in
+[Data & Encryption](/architecture/data-and-encryption#warp-profile-file)):
+
+- Malformed wrapper (plaintext JSON, missing/empty/non-string `ciphertext`, or
+  truncated JSON): `warp.error`, while `db_status` stays `ok` (not degraded).
+- Non-empty valid-string `ciphertext` that fails base64 decode or AES-GCM
+  decryption: `warp.error` **and** `db_status.state: "read-only"` in the same
+  `application-state` (core marks the DB degraded).
+- Decrypts cleanly but holds an invalid record/profile: `warp.error` without
+  degrading `db_status`.
+
+A read-only/degraded DB refuses WARP saves and toggles, but permits deleting
+only `warp.json` via `clear`.
+
+### Recovering a corrupted `warp.json`
+
+1. **Delete the damaged WARP file over IPC**: send `set-warp` with
+   `{"clear": true}` (or have your IPC client issue it). `clear` runs before
+   `LoadWarp`, is idempotent, removes only `warp.json`, and works on corrupted
+   or undecryptable files and in a read-only/degraded DB. Do not combine `clear`
+   with `enabled` or `wireguard_config` (rejected with `set-warp-failed`).
+2. **Clear the read-only flag if decryption failed**: deleting the file does not
+   reset the DB degraded flag. Restart the core (for example `whoisthat core
+   restart`) or restore a database snapshot so `db_status` returns to `ok`.
+   Then verify `db_status` before importing.
+3. **Import a valid WireGuard profile again** via `set-warp`
+   (`wireguard_config` plus `enabled: true` as desired). Alternatively, if you
+   prefer a known-good backup over deleting, restore the database snapshot first
+   (see [Maintenance](/guide/maintenance#manual-database-restore)).
+
+### Daily snapshots and WARP state
+
+Daily snapshots (`backups/db-YYYYMMDD/`) hardlink-copy the `db/` tree, so they
+include `warp.json` whenever it exists at snapshot time. Snapshots are taken at
+core startup, at most once per day (`snapshotAfterStartup` calls
+`snapshotDaily(false)`, which keeps an already-existing snapshot for today; a
+forced replacement happens only to replace a legacy plaintext snapshot). This
+means:
+
+- A `warp.json` **created after today's snapshot** is not added to today's
+  snapshot on normal same-day restarts; it first appears in **tomorrow's** (the
+  next day's) startup snapshot, or in a later day's first snapshot. (Exception:
+  if today's existing snapshot is detected to contain legacy plaintext files,
+  startup forces a snapshot replacement and rebuilds today's snapshot from the
+  current `db/` tree.)
+- A `warp.json` **updated after today's snapshot** is replaced by rename
+  (atomic write), which breaks the hardlink: today's snapshot keeps the older
+  file version from snapshot time, not the new one.
+- **Restore returns the snapshot-time WARP state**: restoring a snapshot brings
+  back the `warp.json` (and saved `enabled`/profile) as it was in that snapshot —
+  or leaves no `warp.json` if none existed then. Importing a new profile right
+  after a restore overwrites the restored WARP record.
+
+## See also
+
+- [Data & Encryption](/architecture/data-and-encryption)
+- [Cloudflare WARP Overlay](/networking/warp)
+- [Maintenance, Upgrading & Recovery](/guide/maintenance)
+- [IPC & Wire Protocol](/reference/protocol)

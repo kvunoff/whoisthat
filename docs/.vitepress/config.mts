@@ -108,7 +108,8 @@ export default withMermaid(defineConfig({
           { text: 'Routing Rules', link: '/networking/routing-rules' },
           { text: 'Happ Routing Profiles', link: '/networking/happ-routing' },
           { text: 'JSON Subscriptions', link: '/networking/json-subscriptions' },
-          { text: 'Supported Protocols', link: '/networking/protocols' }
+          { text: 'Supported Protocols', link: '/networking/protocols' },
+          { text: 'Cloudflare WARP', link: '/networking/warp' }
         ]
       },
       {

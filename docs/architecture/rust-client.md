@@ -130,6 +130,72 @@ policy (`open_or_spawn`) and the per-command reply timeouts. `sub cancel` uses
 `send` rather than `wait`: it requests cancellation and exits without waiting
 for the refresh to unwind.
 
+### WARP protocol types (stage 1)
+
+`src/core_client/protocol.rs` mirrors the Go WARP wire structs from
+`core/core/structs/warp.go` so the IPC contract snapshot tests pass in stage 1:
+
+- `ApplicationState` gains `pub warp: Option<WarpState>` with
+  `#[serde(rename = "warp", default, skip_serializing_if = "Option::is_none")]`.
+  `None` means an older core that predates WARP — the client must treat WARP as
+  unsupported on that core (no `"warp"` in `ipc_features` either) and must never
+  send `set-warp` to it. A new core sends `warp` even when off
+  (`{"enabled": false, "configured": false}`), which deserializes to `Some`.
+- `WarpState` has required `enabled: bool` and `configured: bool`, and value-typed
+  fields matching Go's `omitempty` tags so `assert_ipc_roundtrip` against
+  `core/core/testdata/ipc-contract.json` produces byte-identical field sets:
+  - `active: bool`, `pending: bool` with `#[serde(default, skip_serializing_if = "is_false")]`;
+  - `endpoint: String`, `error: String` with `#[serde(default, skip_serializing_if = "String::is_empty")]`;
+  - `addresses: Vec<String>` with `#[serde(default, skip_serializing_if = "Vec::is_empty")]`;
+  - `mtu: i32` with `#[serde(default, skip_serializing_if = "is_zero_i32")]` (the
+    `is_zero_i32` helper is unit-tested alongside minimal `{"enabled":false,"configured":false}`
+    deserialization). `default` is required on every `omitempty` field or serde
+    would fail to read frames that omit them.
+- `SetWarpData` has `enabled: Option<bool>` (`default`, `skip_serializing_if =
+  "Option::is_none"`), `wireguard_config: String` (`default`,
+  `String::is_empty`), and `clear: bool` (`default`, `is_false`). Because
+  `enabled` is an `Option<bool>`, `SetWarpData { enabled: Some(false), .. }`
+  serializes `"enabled": false` (explicit off), whereas `None` omits the field
+  (do not change intent). An all-omitted `{}` deserializes via `Default`.
+- `WarpUpdated` wraps `pub state: WarpState` (`{"state": ...}`).
+
+`SetWarpData` and `WarpUpdated` (and `WarpState` while not yet read by UI code)
+carry `#[allow(dead_code)]` in stage 1 — not `#[expect]`, which would trigger
+`unfulfilled_lint_expectations` in test targets — until the client stage uses
+them in production paths. Contract round-trip tests cover the `warp_state`,
+`set_warp_request`, `set_warp_import_request` and `warp_updated` fixtures.
+
+The `pending` meaning encoded in `WarpState` matches the core formula (owned by
+[IPC & Wire Protocol](/reference/protocol#warp-state)): `false` whenever
+`connection-status.connection != "connected"`; otherwise `saved.enabled !=
+active` or (when both are `true`) the saved record differs from the active
+session's original `WarpRecord` (not the resolved endpoint). Stage 1 client code
+does **not** render `pending` as UI state yet; it only preserves the field
+through serde.
+
+::: info Client flow lands in the client stage (not implemented in stage 1)
+CLI, TUI and event-loop integration for WARP are a separate follow-up change and
+are **not** in stage 1. That change will add `SettingsId::Warp` (`CoreOptional`,
+group `GroupId::Warp` "WARP" under `SectionId::Network`, `Hook::None`), a
+`set_warp(enabled, wireguard_config, clear)` helper in `commands.rs`, a request-scoped `warp-updated` arm
+in `src/core_client/dispatch.rs` mapping to a typed `CoreEvent` (safe on the TUI's
+shared connection because `warp-updated` is never broadcast — older TUIs never
+receive it, and new TUI handles both `warp-updated` and the follow-up broadcast
+`application-state`), TUI toggles that do not update optimistically, and CLI
+`whoisthat warp import/clear/status` plus `whoisthat settings set/toggle warp`.
+Client UI must also:
+- add an explicit `state.warp.is_none()` branch to `unsupported_optional` (the
+  existing helper checks only anti-DPI and `network_settings`, which would
+  otherwise misclassify a core that has `network_settings` but lacks `warp` and
+  send it an unsupported `set-warp`); TUI shows `unsupported (core)`, CLI
+  returns `unsupported` after a precheck before sending `set-warp`;
+- refresh state via `client.get_application_state()` after `StatusChanged`,
+  `TunStatusChanged` and reload events so `active`/`pending` do not go stale;
+- give `error` priority over `off`/`not configured` and sanitize display strings
+  (`clean_label` on `endpoint`, `error`, `addresses`) before terminal rendering;
+- show `saved, applies on next connect` when `pending` is `true`.
+:::
+
 In the profiles tree and details pane, <kbd>Ctrl+X</kbd> resolves to
 `AppAction::CancelSubscription`; it sends `cancel-subscription` for the current
 group.
@@ -175,5 +241,5 @@ diagnostic framework with typed checks and a JSON report.
 
 - [IPC & Event Flow](/architecture/ipc-flow)
 - [Go Core Daemon](/architecture/go-core)
-- [Build & Run](/developers/build)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Repository Map](/developers/repository)

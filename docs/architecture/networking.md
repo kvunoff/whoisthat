@@ -88,6 +88,35 @@ sink itself, and the VPN server addresses. `resolvectl` points
 systemd-resolved at the same sink. The full resolver matrix is in
 [DNS & FakeDNS](/networking/dns).
 
+## WARP overlay and the kernel
+
+With Cloudflare WARP enabled, `warp-out` is an Xray `wireguard` outbound with
+`noKernelTun: true` (mandatory). Xray runs WireGuard in its userspace (gVisor)
+stack instead of `proxy/wireguard/tun_linux.go`:
+
+- No second kernel TUN or `wg*` interface is created.
+- Xray does not write `sysctl` (`rp_filter`, `disable_ipv6`) for WARP and adds no
+  routes or `ip rule` entries; policy tables 100 and 200 and their `fwmark 1` /
+  `fwmark 2` rules are unchanged.
+- `warp-out` sets **no** `sockopt.mark`. Its peer `endpoint` is dialed with
+  `sockopt.dialerProxy` set to the carrier outbound tag, so Xray redirects the
+  outer UDP datagrams into the carrier VPN outbound in process. The only UDP
+  packets on the physical NIC are the existing VPN server packets (already
+  bypassing TUN via `SO_MARK = 1` or the legacy uidrange rule). The kernel never
+  opens a socket to the WARP endpoint IP, so `setupProxyIpRoutes`,
+  `profileIPs` and the kill-switch allowlist gain no WARP endpoint exception.
+
+The kernel TUN MTU stays at `tun-mtu` (default `1400`); the WARP interface MTU
+inside Xray is fixed at `1280` for the inner IP packets carried over WireGuard →
+VPN. Legacy kernel DNS hijack is also unchanged: in legacy TUN mode application
+DNS still DNATs to `dns-servers` via the physical gateway rather than WARP (see
+[DNS & FakeDNS](/networking/dns#legacy-resolver-hijack)).
+
+Unit and config tests assert `noKernelTun: true` and the routing shape; runtime
+absence of `wg*`, sysctl writes and route changes is planned for verification in
+network namespaces/containers/VMs in the hardening stage. Overlay behavior is
+owned by [Cloudflare WARP Overlay](/networking/warp).
+
 ## Kill-switch
 
 The kill-switch is an independent outbound policy, not a TUN rule. It uses
@@ -159,4 +188,4 @@ with `getcap` and the allowlist.
 - [DNS & FakeDNS](/networking/dns)
 - [Split Tunneling](/usage/split-tunnel)
 - [Kill-Switch](/usage/kill-switch)
-- [Go Core Daemon](/architecture/go-core)
+- [Cloudflare WARP Overlay](/networking/warp)

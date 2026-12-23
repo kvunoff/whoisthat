@@ -67,6 +67,41 @@ An exception is per address, not per rule: if a direct rule also matches a port
 or protocol, the whole destination is accepted while the switch is armed,
 because the firewall has no per-rule context.
 
+## Kill-switch with Cloudflare WARP
+
+When the optional [Cloudflare WARP overlay](/networking/warp) is enabled, the
+kill-switch allowlist does **not** gain entries for the WARP endpoint IP (for
+example `engage.cloudflareclient.com:2408`). WireGuard packets to Cloudflare
+leave `warp-out` through `sockopt.dialerProxy` *inside* the VPN carrier tunnel —
+they are encapsulated toward the VPN server IP, which the kill-switch already
+allows, and Xray never opens a kernel socket to the WARP endpoint directly.
+The WARP endpoint IP is also not added to `profileIPs` or direct-route pins.
+
+Behavior with the switch armed:
+
+- **Fail-closed connect**: a corrupted `warp.json`, failed strict endpoint DNS
+  lookup, or WARP carrier/preflight error aborts `connect` (`connect-failed`).
+  The kill-switch block is not removed during connect, and remains in place.
+- **Unreachable WARP endpoint**: WireGuard handshakes lazily on first traffic,
+  so the session can report `connected` and `warp.active: true` while WARP
+  traffic fails inside the chain. No traffic leaks `direct` around the VPN or
+  falls back to VPN-without-WARP; the firewall allowlist stays unchanged.
+- **`include` incompatibility**: kill-switch remains incompatible with
+  `split-tunnel: include` (see below) — WARP does not relax or change that rule.
+  `exclude` apps continue to be allowed by their `fwmark 1`/direct exceptions
+  and bypass both VPN and WARP.
+- **`enable-tun-failed` vs `connect-failed`**: if enabling TUN with WARP fails
+  *before* the Xray core swap (TUN setup or pre-reload validation), base Xray
+  keeps running in proxy mode with WARP still active (`warp.active: true`) and
+  the core broadcasts `enable-tun-failed`. If a reload already stopped the old
+  core and the new Xray fails to start, the session becomes `disconnected` with
+  `warp.active: false` (and the kill-switch block stays up as usual).
+
+Verification status: rule generation and `noKernelTun: true` config properties
+are covered by unit/config tests. Privileged network-namespace, container or VM
+verification of an armed kill-switch with live WARP traffic (and confirming no
+direct leak with an unreachable endpoint) is planned for the hardening stage.
+
 ## Include-mode incompatibility
 
 Kill-Switch is **not compatible with `split-tunnel: include`**. Include mode
@@ -153,4 +188,5 @@ sudo nft delete table inet whoisthat_ks 2>/dev/null
 - [Split Tunneling](/usage/split-tunnel)
 - [Settings Reference](/usage/settings)
 - [Networking internals](/architecture/networking)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Troubleshooting & FAQ](/reference/troubleshooting)

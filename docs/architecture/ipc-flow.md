@@ -148,6 +148,7 @@ Two patterns coexist:
 | Two frames | `test-group` | the first `test-progress` carries the id; later ones are broadcasts |
 | Opt-in progress | `update-subscription` with `progress: true` | `subscription-progress` frames (broadcast with the request id when present), then `subscription-updated` |
 | No direct reply | `cancel-subscription` | the active import ends with `subscription-updated` `cancelled: true`; with no active import, a `warn` |
+| Scoped reply + state broadcast | `set-warp` | request-scoped `warp-updated` (or request-scoped `warn` `set-warp-failed`), then broadcast `application-state` on success / saved-state error |
 
 `subscription-progress` is broadcast to every client, not unicast. The id only
 correlates it with the request; the TUI sends `update-subscription` without an
@@ -158,6 +159,51 @@ the refresh request, not the cancel request.
 authoritative and may be followed (or preceded) by a `*-failed` warning.
 Compare the requested value with the reply, not the warning alone. The
 kill-switch reply carries both `enabled` (intent) and `armed` (kernel state).
+
+### `set-warp` reply vs broadcast flow
+
+`set-warp` combines a request-scoped reply with a broadcast on an **existing**
+`msg` so multi-client state converges without a protocol version bump:
+
+1. On success, `commands/warp.go` builds `WarpState` from the saved record and the
+   lock-free runtime WARP snapshot and sends `warp-updated` `{"state": ...}` via
+   `cmd.reply(...)` — only to the connection that issued `set-warp`, echoing its
+   `id` when provided.
+2. It then calls `GetApplicationState` and broadcasts the existing
+   `application-state` (with updated `warp` and `tun-status`) to all clients. A
+   second connected TUI or CLI already handles `application-state` and updates
+   without knowing `warp-updated`.
+3. On a **new-input** validation failure (bad `wireguard_config`, bad `clear`/
+   `enabled` combination, enabling with no saved profile) the core sends only a
+   request-scoped `warn` with key `set-warp-failed` via `cmd.replyWarn` — no
+   `warp.error` is added and nothing is broadcast. Only when the IPC reply hook
+   is absent (non-IPC background/test use) does warning delivery fall back to
+   broadcast `cmd.warn`; real IPC requests use `replyWarn` so one client's typo
+   never pops up a warning in another user's window.
+4. On a saved-state read/write failure (for example corrupted `warp.json` or a
+   read-only DB refusing a write), the core sends request-scoped `set-warp-failed`
+   to the requester **and** broadcasts `application-state` (with `warp.error`
+   populated for saved-file read errors) so other clients see the real stored
+   state instead of a stale view.
+
+**Why no broadcast `warp-updated`**: the TUI treats an unknown `msg` as an error
+event, and applies every `application-state` it receives. Broadcasting a new
+`warp-updated` notification to every client would break older TUIs that never
+sent `set-warp`. Sending `warp-updated` strictly as a request-scoped reply is
+safe under **protocol 6**: old clients never send `set-warp` and never receive
+`warp-updated` or `set-warp-failed`, and they ignore the additive optional
+`application-state.warp` field (`json:"warp,omitempty"`). New clients detect
+support via `"warp"` in `application-state.ipc_features` and/or non-null
+`application-state.warp` (absent on an old core) before sending `set-warp`; if a
+future design needed a broadcast `warp-updated` notification, it would require a
+protocol bump per the release policy. The Rust client-side consumption of
+request-scoped `warp-updated` on its shared connection arrives in the client
+stage (see [Rust Client](/architecture/rust-client)).
+
+`WarpState.Active` is read from a lock-free atomic snapshot (never behind
+`ProxyManager`'s connection mutex), so `get-application-state` and
+`application-state` frames still do not wait for an in-flight `connect` — only
+`enabled`/`configured`/`endpoint` may come from a `LoadWarp` DB read.
 
 ## Broadcasts
 
@@ -212,5 +258,5 @@ client requests a fresh `application-state` on the next attach.
 
 - [IPC & Wire Protocol](/reference/protocol)
 - [Rust Client](/architecture/rust-client)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Go Core Daemon](/architecture/go-core)
-- [Glossary](/reference/glossary)

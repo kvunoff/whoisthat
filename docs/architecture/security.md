@@ -33,6 +33,53 @@ All subscription credentials, server hostnames, tokens, and routing configuratio
    ```
 6. **Tamper Detection**: If any encrypted file is modified externally or corrupted, decryption fails cleanly with an integrity authentication error, preventing invalid state injection.
 
+### WARP key material and fail-closed overlay
+
+The optional Cloudflare WARP overlay follows the same at-rest model with stricter
+file-format enforcement:
+
+- **Only `db/warp.json` holds the keys.** The WARP `private_key` and optional
+  `peer_pre_shared_key` (plus addresses, endpoint, `reserved` and `allowed_ips`)
+  live solely in `~/.local/share/whoisthat/db/warp.json`, encrypted with
+  AES-256-GCM and written atomically at mode `0600`. Unlike legacy `readEncryptedJSON`,
+  `LoadWarp` accepts only a strict JSON object with a non-empty string
+  `ciphertext` — **plaintext fallback is rejected** and treated as a file error.
+- **Never in config files, state or logs**: WARP keys are never written to
+  `config.json` (`AppConfig` is unchanged), `config.json.bak`, `config.toml`,
+  `application-state`, `warp-updated`, or `doctor` reports. IPC state exposes
+  only `WarpState` metadata (`enabled`, `active`, `pending`, `configured`,
+  `endpoint` as saved `host:port`, `addresses`, `mtu`, sanitized `error`). The
+  existing IPC log records only `msg` and `id`, never the `set-warp` request body
+  (`wireguard_config`), and WARP validation error messages name the offending
+  field and reason without printing private or public key values. A malformed
+  wrapper or invalid record produces `warp.error` without degrading the DB;
+  failed decryption of a non-empty `ciphertext` marks the DB read-only.
+- **Terminal injection defense**: `Endpoint` hosts with whitespace or control
+  characters (ESC, C0/C1 codes) are rejected during profile validation so a
+  malicious imported config cannot inject terminal escape sequences through
+  `endpoint` or `error` strings. (`WarpState` string fields are also plain
+  `host:port`/IP/sanitized text, not raw INI bodies.)
+- **Fail-closed chaining**: when WARP is enabled (or its stored file fails to
+  load), a load error, endpoint DNS resolution error, `ApplyWarp` rejection or
+  `xray run -test` preflight failure aborts `connect` / fails reload. The core
+  never silently falls back to VPN-without-WARP or `direct`. When an enabled
+  session runs, `warp-out` dials Cloudflare exclusively via `dialerProxy` through
+  the VPN carrier: if the WARP endpoint is unreachable, the lazy WireGuard
+  handshake never completes and inner traffic fails, but no packet is emitted to
+  the WARP endpoint on the physical interface and no direct route bypasses the
+  VPN. Consequently the kill-switch needs no new allowlist entry for the WARP
+  endpoint IP (and its `include` split incompatibility is unchanged).
+- **Trust-model scope**: this protects at-rest confidentiality and network
+  fail-closure, not against same-UID compromise (see below). A process running as
+  your Unix user can already talk to `core.sock` (e.g. send `set-warp` `clear`) or
+  read `db.key` and decrypt `warp.json`. Also note that legacy TUN kernel DNS
+  hijack intentionally still reaches configured `dns-servers` via the physical
+  gateway outside WARP in stage 1.
+
+Unit and JSON configuration tests cover these invariants; privileged
+container/network-namespace/VM verification of runtime kill-switch and no-leak
+behavior with WARP is part of the hardening stage.
+
 ---
 
 ## Rootless network management (capabilities)
@@ -126,10 +173,11 @@ are.
 
 ### What is protected
 
-- **State at rest.** Profiles, subscription tokens and routing data are stored
-  AES-256-GCM encrypted in `~/.local/share/whoisthat/db/`. The key lives outside
-  that directory in `~/.config/whoisthat/db.key` (`0600`), so copying the data
-  directory does not copy the key.
+- **State at rest.** Profiles, subscription tokens, routing data and the WARP
+  WireGuard profile (`warp.json`) are stored AES-256-GCM encrypted in
+  `~/.local/share/whoisthat/db/`. The key lives outside that directory in
+  `~/.config/whoisthat/db.key` (`0600`), so copying the data directory does not
+  copy the key.
 - **Local files.** Runtime and log directories are validated before use: the
   directory must be real, owned by the process uid, mode `0700`, and not a
   symlink. A predictable `/tmp/whoisthat-<uid>` created by another user is
@@ -254,4 +302,11 @@ untrusted. A TCP flood does not consume UDS slots.
 
 For reporting a suspected vulnerability, see
 [Reporting a bug](/developers/#reporting-a-bug) and avoid attaching keys, raw
-profile URIs or subscription tokens.
+profile URIs, WARP WireGuard configs or subscription tokens.
+
+## See also
+
+- [Data & Encryption](/architecture/data-and-encryption)
+- [Cloudflare WARP Overlay](/networking/warp)
+- [Kill-Switch](/usage/kill-switch)
+- [Kernel Networking](/architecture/networking)

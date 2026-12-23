@@ -108,12 +108,50 @@ fetches the pinned Xray runtime and geo assets on first launch. To run
 offline, set `WHOISTHAT_E2E_XRAY_DIR` to a verified runtime directory and
 `WHOISTHAT_E2E_GEO_DIR` to a directory containing the geo files.
 
-### Finalmask validation
+### Xray binary validation (`make test-xray`)
 
-`make test-xray` runs every fragment/noise combination through the pinned Xray
-binary with `xray run -test`. It skips when no Xray binary is available; set
-`WHOISTHAT_XRAY_BIN` to force one. Run it before a release that changes the
-anti-DPI mapping.
+`make test-xray` runs two checks against a real Xray binary (`WHOISTHAT_XRAY_BIN`
+when set, otherwise a managed/system binary found by the target):
+
+- **Finalmask and TUN MTU checks** (`TestFinalmaskConfigsWithXray`,
+  `TestTunInboundMTUWithXray`): every fragment/noise combination and TUN MTU
+  through `xray run -test`. These skip when no binary is available.
+- **WARP chain check** (`TestWarpConfigWithXray` in `./lib/xrayjson`): builds the
+  WARP chain (`wireguard` outbound with `noKernelTun: true`, MTU `1280`, literal
+  endpoint and no `domainStrategy` in settings, `sockopt.dialerProxy` to the
+  carrier, rules rewritten to `warp-out` and terminal catch-all with
+  `network: "tcp,udp"`) and runs `xray run -test` on it. The test checks the
+  binary's reported version against `PinnedVersion` (`v26.11.9`):
+  - plain `go test` **skips** (`t.Skip`) when the binary is absent or its version
+    differs from `PinnedVersion` — so a local Xray of another version never
+    fails or contaminates results;
+  - `make test-xray` exports `WHOISTHAT_XRAY_REQUIRE_PIN=1`, which turns a
+    missing binary or version mismatch into a hard failure (`t.Fatal`).
+
+PR CI (`ci.yml`) and the weekly security workflow (`security.yml`) download the
+exact pinned Xray release (`PinnedVersion`, like the existing version-pinned
+download in `security.yml`) so `TestWarpConfigWithXray` runs against `v26.11.9`
+on every pull request as well as weekly. Run `make test-xray` with
+`WHOISTHAT_XRAY_BIN` pointing at an exact `v26.11.9` binary before a release that
+changes anti-DPI or the WARP chain.
+
+`make test-fuzz` runs four fuzz targets (`FUZZTIME` each):
+`FuzzParseUri` (`./lib/parser`), `FuzzParseLink` (`./lib/happ`), `FuzzParse`
+(`./lib/xrayjson`) and `FuzzParseWarpConfig` (`./lib/warp`, fuzzing untrusted
+WARP WireGuard INI input against parser/validator panics and invariants). On a
+fuzzing failure, PR CI (`ci.yml`) uploads the new failing corpus under
+`core/core/lib/warp/testdata/fuzz/**` alongside the other parser corpora.
+
+### Verification limits of WARP tests
+
+Unit and `xray run -test` checks prove config syntax, schema (including
+`noKernelTun: true` and absence of `domainStrategy`), rule rewriting and IPC
+contracts. `xray run -test` does **not** prove that a live Xray process creates
+no `wg*` kernel interface or leaves sysctl/routes untouched at runtime, and it
+never contacts a real WARP server. Those guarantees — plus armed kill-switch,
+split, IPv6, legacy-vs-Happ DNS and PMTU checks — require the privileged netns
+(`make integration`) and container/VM scenarios and live WARP E2E traffic, which
+are tracked for the hardening stage rather than claimed as already verified.
 
 ---
 
@@ -139,6 +177,12 @@ area instead of a single "CI failed" check.
 | `Build / musl` | the static musl build, asserting no `INTERP` segment |
 | `E2E / ipc` | builds both binaries and reads a sandboxed core through the CLI |
 | `E2E / netns` | the privileged TUN/firewall suite in a network namespace |
+
+`ci.yml` also downloads the exact pinned Xray (`PinnedVersion`) for the job that
+runs `make test-xray` (finalmask, MTU and WARP chain checks under
+`WHOISTHAT_XRAY_REQUIRE_PIN=1`), and its `Go / fuzz` failure upload includes
+`core/core/lib/warp/testdata/fuzz/**`. `security.yml` runs the same pinned-Xray
+WARP/finalmask check weekly alongside its longer fuzzing run.
 
 ::: info Coverage floors
 Both floors live in `.github/workflows/ci.yml`. `make coverage` enforces the same

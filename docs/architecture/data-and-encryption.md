@@ -19,6 +19,7 @@ copy the key.
 ├── db/
 │   ├── config.json                 # DB-level config
 │   ├── routing.json                # global manual routing rules
+│   ├── warp.json                   # optional encrypted WARP record (enabled + profile)
 │   └── groups/<group_id>/
 │       ├── group_config.json
 │       ├── <profile_id>.json
@@ -66,7 +67,66 @@ rewrite.
 
 Legacy unencrypted files are detected and migrated on startup. The migration
 keeps the old key handling compatible and never overwrites a file that cannot be
-read.
+read. `warp.json` is never created in plaintext and needs no migration: it is
+written through `writeEncryptedJSON` on first save.
+
+### WARP profile file
+
+`db/warp.json` (`db/warp.go`: `LoadWarp`, `SaveWarp`, `UpdateWarp`, `DeleteWarp`)
+stores one `structs.WarpRecord` (`{"enabled": bool, "profile": { ...WarpProfile }}`)
+holding both the saved WARP intent and the full profile (`private_key`,
+`addresses`, `peer_public_key`, optional `peer_pre_shared_key`, `endpoint`,
+optional `reserved` bytes encoded as base64 in JSON, `allowed_ips`, `mtu`,
+`keep_alive`). Intent and profile live in one file so `set-warp` updates them in
+one atomic write and never diverges from `config.json` (`AppConfig` is unchanged;
+no WARP key or key material ever enters `config.json` or `config.json.bak`).
+
+Differences from general DB file handling:
+
+- **Strict encrypted wrapper (no plaintext fallback).** `LoadWarp` parses the
+  file strictly as a JSON object with a non-empty string `ciphertext`. It does
+  **not** use the lenient `isFileEncrypted` + plaintext fallback path of legacy
+  `readEncryptedJSON`: plaintext JSON, a truncated/non-object JSON value, a
+  missing/empty `ciphertext`, or `"ciphertext": 123` (wrong type) is always an
+  error.
+- **Validation before every write.** `SaveWarp` and `UpdateWarp` run
+  `ValidateWarpProfile` before encryption and `writeEncryptedJSON` (temp file,
+  `fsync`, rename, directory `fsync`, mode `0600`), so an invalid profile never
+  overwrites a valid `warp.json`. `UpdateWarp` runs its read-modify-write
+  callback under a single `db.mu` (`loadWarpLocked`/`saveWarpLocked` without
+  re-locking), and `write=false` is a no-op that neither creates nor modifies
+  the file (used by `enabled: false` when no profile is saved). All public DB
+  methods acquire `db.mu`.
+- **Absent vs broken.** `LoadWarp` returns `found=false, err=nil` **only** for
+  `os.ErrNotExist` (no `warp.error`, WARP simply unconfigured). An existing file
+  that fails parsing, decryption, or validation returns `err != nil`.
+
+Three failure classes on `LoadWarp` map to distinct DB and IPC outcomes:
+
+| `LoadWarp` failure | `markDegraded`? | `db_status` | `warp.error` |
+| :--- | :---: | :--- | :--- |
+| Malformed/plaintext/empty `ciphertext` wrapper | No | `ok` (unchanged) | Set (sanitized, no secrets) |
+| Valid non-empty string `ciphertext` fails base64 decode or AES-256-GCM decryption | **Yes** | `read-only` | Set |
+| Decrypts, but decrypted JSON is an invalid `WarpRecord` or fails `ValidateWarpProfile` | No | `ok` (unchanged) | Set |
+
+`GetApplicationState` computes `Warp` **before** reading `DBStatus`, so a decrypt
+failure's `markDegraded` is visible in the same `application-state` frame
+(`db_status.state == "read-only"` together with `warp.error`). Any `LoadWarp`
+error blocks `Connect` fail-closed (even when the caller would have wanted
+`enabled: false`) and produces `WarpState` placeholder `enabled=false`,
+`configured=false`, `pending=false` with `error` set and `active` read from the
+live runtime snapshot.
+
+In a degraded/read-only DB the general rule is "existing files are left
+untouched": normal WARP writes (`SaveWarp`, `UpdateWarp`) are refused.
+**Deliberate exception**: `DeleteWarp` (invoked by `set-warp` `clear: true`, which
+is handled **before** `LoadWarp`) is allowed in a degraded DB and removes **only**
+`warp.json` (unlink + directory `fsync`), never touching any other DB file. This
+gives a recovery path from a corrupt WARP file. `DeleteWarp` itself does **not**
+call `LoadWarp`/`markDegraded` and does **not** clear an already-set degraded
+flag: after a ciphertext decrypt failure, `db_status` remains `read-only` until
+the core restarts (`Initialize` with a clean/absent `warp.json`) or a snapshot
+restore replaces the database.
 
 ## Bulk group updates
 
@@ -86,6 +146,16 @@ startup recovery removes leftovers and restores a group left in the fallback
 supports it (with a copy fallback); because every database write replaces a file
 by rename, later updates never mutate the snapshot. Restore still copies the
 snapshot back, so the restored database does not share inodes with the backup.
+
+Because `warp.json` updates also replace by rename, updating `warp.json` after a
+daily snapshot leaves the hardlinked old inode in that snapshot untouched. A
+`warp.json` first **created** after today's snapshot is not linked into today's
+snapshot either (`snapshotDaily(false)` returns early when today's snapshot
+already exists); it is captured by the next snapshot that is actually created
+(the next day's startup snapshot). Restore uses `copyTree` (never hardlinks), so
+the restored live database does not share inodes with the snapshot and restoring
+returns the exact snapshot-time `warp.json` state (including its absence if
+`warp.json` did not exist in that snapshot).
 
 A JSON subscription is decoded one configuration at a time into staging. A
 per-group writer lock serialises group mutations for the duration of the import
@@ -115,9 +185,14 @@ back to copying each file. A snapshot is skipped when the current key cannot
 open the files or when the startup encryption migration was not clean, because
 that copy could be useless or contain plaintext.
 
-Snapshots are created after the migration. A legacy plaintext JSON snapshot is
-replaced with an encrypted one; older plaintext snapshots are removed after the
-new encrypted snapshot succeeds. `routing/geo/*.dat` assets stay open by design
+Snapshots are created after the migration (`snapshotAfterStartup`). A legacy
+plaintext JSON snapshot is replaced with an encrypted one via `snapshotDaily(true)`
+(`force`), which swaps the snapshot directory with `RENAME_EXCHANGE` (falling back
+to remove+rename) so a failed replacement leaves the previous snapshot in place;
+in that replacement case a newly created `warp.json` *would* enter today's
+rebuilt snapshot. Normal startups pass `force=false` and never replace an
+existing non-plaintext snapshot for today. Older plaintext snapshots are removed
+after the new encrypted snapshot succeeds. `routing/geo/*.dat` assets stay open by design
 and are not treated as plaintext metadata.
 
 `RestoreSnapshot` stages a copy in `db.restore-<pid>-<nano>`, runs `syncfs` on
@@ -187,6 +262,7 @@ The user-facing procedure is in
 | Database and key | `core/core/db/{db,init}.go` |
 | Snapshots and restore | `core/core/db/snapshot.go` |
 | Groups, profiles, routing | `core/core/db/{groups,profiles,routing,group_sync}.go` |
+| WARP record storage | `core/core/db/warp.go` |
 | Group staging and bulk add | `core/core/db/{staging,bulk}.go` |
 | AES-256-GCM | `core/core/lib/crypto/` |
 | Atomic writes and modes | `core/core/utils/fs.go` |
@@ -198,3 +274,4 @@ The user-facing procedure is in
 - [Go Core Daemon](/architecture/go-core)
 - [Maintenance, Upgrading & Recovery](/guide/maintenance)
 - [Configuration](/reference/configuration)
+- [Cloudflare WARP Overlay](/networking/warp)
