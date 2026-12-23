@@ -73,14 +73,15 @@ test-e2e:
 test-core-e2e:
 	python3 scripts/standalone-core-e2e.py
 
-# Validate finalmask fragment/noise combinations with the pinned Xray binary.
-# Skips when no binary is installed; set WHOISTHAT_XRAY_BIN to force one.
+# Validate finalmask, TUN MTU and WARP configs with the pinned Xray binary.
+# WARP check requires PinnedVersion via WHOISTHAT_XRAY_BIN (or managed runtime)
+# and fails on a missing/mismatched binary (WHOISTHAT_XRAY_REQUIRE_PIN=1).
 test-xray:
 	@cd core/core && \
 	XRAY_BIN="$${WHOISTHAT_XRAY_BIN:-}"; \
 	if [ -z "$$XRAY_BIN" ]; then XRAY_BIN="$$(ls -d "$$HOME"/.local/share/whoisthat/runtimes/xray/v*/xray 2>/dev/null | sort -V | tail -1)"; fi; \
 	if [ -z "$$XRAY_BIN" ]; then XRAY_BIN="$$(command -v xray || true)"; fi; \
-	WHOISTHAT_XRAY_BIN="$$XRAY_BIN" go test ./lib/xrayjson -run 'TestFinalmaskConfigsWithXray|TestTunInboundMTUWithXray' -count=1 -v
+	WHOISTHAT_XRAY_BIN="$$XRAY_BIN" WHOISTHAT_XRAY_REQUIRE_PIN=1 go test ./lib/xrayjson -run 'TestFinalmaskConfigsWithXray|TestTunInboundMTUWithXray|TestWarpConfigWithXray' -count=1 -v
 
 # Coverage report with the same line floors as CI.
 # Requires: rustup component add llvm-tools-preview && cargo install cargo-llvm-cov
@@ -93,6 +94,7 @@ test-fuzz:
 	cd core/core && go test -run '^$$' -fuzz=FuzzParseUri -fuzztime=$(FUZZTIME) ./lib/parser
 	cd core/core && go test -run '^$$' -fuzz=FuzzParseLink -fuzztime=$(FUZZTIME) ./lib/happ
 	cd core/core && go test -run '^$$' -fuzz=FuzzParse -fuzztime=$(FUZZTIME) ./lib/xrayjson
+	cd core/core && go test -run '^$$' -fuzz=FuzzParseWarpConfig -fuzztime=$(FUZZTIME) ./lib/warp
 
 # Privileged TUN/firewall scenarios in a throwaway network namespace.
 # Requires root (or CAP_NET_ADMIN) and is intentionally not part of `make test`.

@@ -146,6 +146,34 @@ jobs:
           path: core/core/cover.out
           retention-days: 7
 
+  go-xray-pinned:
+    name: Go / pinned Xray (finalmask, TUN MTU, WARP)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: core/core/go.mod
+          cache-dependency-path: core/core/go.sum
+      - name: Download pinned Xray
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^const PinnedVersion = "\(.*\)"$/\1/p' core/core/lib/xraymgr/version.go)
+          [ -n "$pin" ] || { echo "cannot read PinnedVersion" >&2; exit 1; }
+          dir="$RUNNER_TEMP/xray"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/xray.zip" \
+            "https://github.com/XTLS/Xray-core/releases/download/${pin}/Xray-linux-64.zip"
+          python3 -m zipfile -e "$dir/xray.zip" "$dir"
+          chmod +x "$dir/xray"
+          "$dir/xray" version | head -n1
+          echo "WHOISTHAT_XRAY_BIN=$dir/xray" >> "$GITHUB_ENV"
+      - name: Run pinned Xray config tests
+        run: make test-xray
+
   go-vuln:
     name: Go / vuln
     runs-on: ubuntu-24.04
@@ -187,6 +215,7 @@ jobs:
             core/core/lib/parser/testdata/fuzz/**
             core/core/lib/happ/testdata/fuzz/**
             core/core/lib/xrayjson/testdata/fuzz/**
+            core/core/lib/warp/testdata/fuzz/**
 
   hygiene:
     name: Repo / hygiene

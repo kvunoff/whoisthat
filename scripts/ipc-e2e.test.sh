@@ -303,6 +303,61 @@ if not isinstance(traffic, dict) or not traffic.get("session_id"):
 if not all(s.get("session_id") for s in samples):
     sys.exit("ipc-e2e: traffic-sample frames have no session_id")
 print("ipc-e2e: traffic snapshots ok")
+
+# Feature-gated set-warp smoke on raw IPC (no live WARP connection).
+buf = bytearray(buf)
+def read_frame(timeout_s=3.0):
+    end = time.time() + timeout_s
+    while True:
+        if len(buf) >= 4:
+            ln = struct.unpack(">I", buf[:4])[0]
+            if len(buf) >= 4 + ln:
+                frame = json.loads(bytes(buf[4:4 + ln]))
+                del buf[:4 + ln]
+                return frame
+        sock.settimeout(max(0.1, end - time.time()))
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise RuntimeError("ipc-e2e: socket closed")
+        buf.extend(chunk)
+
+msg = json.dumps({"msg": "get-application-state", "data": {}, "id": "warp-st"}).encode()
+sock.sendall(struct.pack(">I", len(msg)) + msg)
+features = []
+for _ in range(20):
+    f = read_frame()
+    if f.get("msg") == "application-state":
+        features = f["data"].get("ipc_features", [])
+        break
+if "warp" in features:
+    import base64
+    priv_key = base64.b64encode(bytes(range(1, 33))).decode()
+    pub_key = base64.b64encode(bytes(range(33, 65))).decode()
+    wg = (f"[Interface]\nPrivateKey = {priv_key}\n"
+          "Address = 172.16.0.2/32\nAddress = 2606:4700:110:8::2/128\nMTU = 1280\n\n"
+          f"[Peer]\nPublicKey = {pub_key}\n"
+          "AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 198.51.100.1:2408\n")
+    for payload, want in [
+        ({"wireguard_config": wg}, "warp-updated"),
+        ({"enabled": True}, "warp-updated"),
+        ({"clear": True, "enabled": False}, "warn"),
+        ({"clear": True}, "warp-updated"),
+    ]:
+        m = json.dumps({"msg": "set-warp", "data": payload, "id": "warp-t"}).encode()
+        sock.sendall(struct.pack(">I", len(m)) + m)
+        got = None
+        for _ in range(30):
+            f = read_frame()
+            if f.get("id") == "warp-t" and f.get("msg") in ("warp-updated", "warn"):
+                got = f
+                break
+        if got is None or got["msg"] != want:
+            sys.exit(f"ipc-e2e: unexpected set-warp reply for {payload}: {got}")
+        if got["msg"] == "warn" and got["data"].get("key") != "set-warp-failed":
+            sys.exit(f"ipc-e2e: unexpected warn key: {got}")
+        if want == "warp-updated" and priv_key in json.dumps(got):
+            sys.exit("ipc-e2e: private key leaked in warp-updated")
+    print("ipc-e2e: set-warp feature-gated smoke ok")
 PY
     fi
 
