@@ -156,6 +156,12 @@ async fn get(g: &GlobalArgs, key: &str) -> Result<(), CliError> {
 
     let mut session = Session::open(g).await?;
     let state = session.state().await?;
+    if key == "warp"
+        && let Some(w) = state.warp.as_ref()
+        && !w.error.is_empty()
+    {
+        return Err(super::warp::warp_cli_error(w));
+    }
     let value = core_value(&state, &cfg, &key, legacy_local(g, &cfg))
         .ok_or_else(|| CliError::Usage(format!("no value for '{key}'")))?;
     let source = if key == "autoconnect-profile"
@@ -190,9 +196,19 @@ async fn toggle(g: &GlobalArgs, key: &str) -> Result<(), CliError> {
     } else {
         let mut session = Session::open(g).await?;
         let state = session.state().await?;
-        core_value(&state, &session.cfg, &key, legacy_local(g, &session.cfg))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        if key == "warp" {
+            let Some(w) = state.warp.as_ref() else {
+                return Err(super::warp::warp_unsupported());
+            };
+            if !w.error.is_empty() {
+                return Err(super::warp::warp_cli_error(w));
+            }
+            w.enabled
+        } else {
+            core_value(&state, &session.cfg, &key, legacy_local(g, &session.cfg))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        }
     };
     let assignment = format!("{key}={}", !current);
     set_values(g, &[assignment], false).await
@@ -204,16 +220,32 @@ async fn set_values(g: &GlobalArgs, assignments: &[String], force: bool) -> Resu
             "expected KEY=VALUE (see `whoisthat settings list`)".into(),
         ));
     }
-    if force && assignments.len() != 1 {
+    // Accept both `key=value` and `key value` (e.g. `settings set warp on`).
+    let mut expanded = Vec::with_capacity(assignments.len());
+    let mut iter = assignments.iter();
+    while let Some(first) = iter.next() {
+        if !first.contains('=')
+            && canonical_key(first).is_ok()
+            && let Some(second) = iter.next()
+        {
+            expanded.push(format!("{first}={second}"));
+        } else {
+            expanded.push(first.clone());
+        }
+    }
+    if force && expanded.len() != 1 {
         return Err(CliError::Usage(
             "--force only applies to a single `kill-switch=false` assignment".into(),
         ));
     }
 
     let mut parsed: Vec<(String, String)> = Vec::new();
-    for pair in assignments {
+    for pair in &expanded {
         let Some((key, value)) = pair.split_once('=') else {
-            return Err(CliError::Usage(format!("expected KEY=VALUE, got '{pair}'")));
+            canonical_key(pair)?;
+            return Err(CliError::Usage(format!(
+                "'{pair}' requires a value (KEY=VALUE or KEY VALUE)"
+            )));
         };
         let key = canonical_key(key)?;
         if READONLY_KEYS.contains(&key.as_str()) {
@@ -531,6 +563,19 @@ async fn apply_core(
                 .await?;
             out.line(format!("{key}={value}"));
         }
+        "warp" => {
+            let want = parse_bool(value)?;
+            if session.state().await?.warp.is_none() {
+                return Err(super::warp::warp_unsupported());
+            }
+            session
+                .set_warp(SetWarpData {
+                    enabled: Some(want),
+                    ..Default::default()
+                })
+                .await?;
+            out.line(format!("{key}={want}"));
+        }
         key if key.starts_with("anti-dpi.") => {
             let state = session.state().await?;
             let Some(mut cfg) = state.anti_dpi.clone() else {
@@ -625,7 +670,8 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
         | "check-updates"
         | "core.use-tcp"
         | "anti-dpi.fragment.enabled"
-        | "anti-dpi.noise.enabled" => {
+        | "anti-dpi.noise.enabled"
+        | "warp" => {
             parse_bool(value)?;
         }
         "split-tunnel" => {
@@ -772,6 +818,7 @@ fn is_bool_key(key: &str) -> bool {
             | "core.use-tcp"
             | "anti-dpi.fragment.enabled"
             | "anti-dpi.noise.enabled"
+            | "warp"
     )
 }
 
@@ -871,6 +918,13 @@ fn core_value(
             .as_ref()
             .map(|n| json!(n.dns_servers.join(",")))
             .unwrap_or_else(|| json!("unsupported")),
+        "warp" => match state.warp.as_ref() {
+            None => json!("unsupported"),
+            Some(w) if !w.error.is_empty() => {
+                json!(format!("error: {}", super::warp::clean_text(&w.error)))
+            }
+            Some(w) => json!(w.enabled),
+        },
         _ => {
             let _ = cfg;
             return None;
@@ -1022,6 +1076,7 @@ mod tests {
             "core.use-tcp",
             "core.socket",
             "kill-switch-armed",
+            "warp",
         ];
         expected.sort_unstable();
         assert_eq!(actual, expected);
@@ -1041,6 +1096,57 @@ mod tests {
         assert!(validate("anti-dpi.noise.delay", "10-16").is_ok());
         assert!(is_bool_key("anti-dpi.fragment.enabled"));
         assert!(is_bool_key("anti-dpi.noise.enabled"));
+    }
+
+    #[test]
+    fn warp_setting_values_and_list_priority() {
+        assert!(validate("warp", "on").is_ok());
+        assert!(validate("warp", "off").is_ok());
+        assert!(validate("warp", "true").is_ok());
+        assert!(validate("warp", "false").is_ok());
+        assert!(validate("warp", "nope").is_err());
+        assert!(is_bool_key("warp"));
+        assert!(is_core_key("warp"));
+
+        let cfg = config::AppConfig::default();
+        let g = GlobalArgs::default();
+        let mut state: ApplicationState = serde_json::from_value(json!({
+            "groups": [],
+            "connection-status": {"connection": "disconnected", "connected_at": 0}
+        }))
+        .unwrap();
+        assert_eq!(
+            core_value(&state, &cfg, "warp", false),
+            Some(json!("unsupported"))
+        );
+        let unsupported_entry = list_entries(&g, &cfg, Some(&state))
+            .into_iter()
+            .find(|(k, _, _)| k == "warp")
+            .map(|(_, v, _)| v);
+        assert_eq!(unsupported_entry, Some(json!("unsupported")));
+
+        state.warp = Some(WarpState {
+            enabled: false,
+            active: false,
+            pending: false,
+            configured: false,
+            endpoint: String::new(),
+            addresses: Vec::new(),
+            mtu: 0,
+            error: String::new(),
+        });
+        assert_eq!(core_value(&state, &cfg, "warp", false), Some(json!(false)));
+
+        state.warp.as_mut().unwrap().error = "decrypt\nfailed".into();
+        assert_eq!(
+            core_value(&state, &cfg, "warp", false),
+            Some(json!("error: decryptfailed"))
+        );
+        let entry = list_entries(&g, &cfg, Some(&state))
+            .into_iter()
+            .find(|(k, _, _)| k == "warp")
+            .unwrap();
+        assert_eq!(entry.1, json!("error: decryptfailed"));
     }
 
     #[test]

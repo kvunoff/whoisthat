@@ -332,6 +332,22 @@ impl Session {
         Ok(())
     }
 
+    /// Apply a WARP profile change. Waits only for request-scoped `warp-updated`
+    /// (or fatal `set-warp-failed`), ignoring the trailing state broadcast.
+    pub async fn set_warp(&mut self, data: SetWarpData) -> Result<WarpState, CliError> {
+        let reply: WarpUpdated = self
+            .request(
+                "set-warp",
+                &data,
+                Reply::Id {
+                    expect: &["warp-updated"],
+                    fatal_warns: &["set-warp-failed"],
+                },
+            )
+            .await?;
+        Ok(reply.state)
+    }
+
     /// Restore `config.json` from the core's last known good backup and return
     /// the resulting application state. The reply is a full-state broadcast
     /// carrying the request id; `config-repair-failed` aborts immediately.
@@ -1131,6 +1147,92 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["fetching"; 6]
         );
+    }
+
+    fn sample_warp_state(enabled: bool) -> serde_json::Value {
+        json!({
+            "enabled": enabled,
+            "configured": true,
+            "endpoint": "engage.cloudflareclient.com:2408"
+        })
+    }
+
+    #[tokio::test]
+    async fn set_warp_ignores_interleaved_state_and_collects_non_fatal_warns() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.set_warp(SetWarpData {
+            enabled: Some(true),
+            ..Default::default()
+        });
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            assert_eq!(request.msg, "set-warp");
+            assert_eq!(request.data, json!({"enabled": true}));
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(id, "application-state", &state_json(json!([])))
+                .await
+                .unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "warn",
+                    &json!({"key": "note", "content": "applies on next connect"}),
+                )
+                .await
+                .unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "warp-updated",
+                    &json!({"state": sample_warp_state(true)}),
+                )
+                .await
+                .unwrap();
+            server_write
+                .send_with_id(id, "application-state", &state_json(json!([])))
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(operation, responder);
+        let state = result.unwrap();
+        assert!(state.enabled);
+        assert!(state.configured);
+        let warnings = session.take_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "note");
+    }
+
+    #[tokio::test]
+    async fn set_warp_fatal_warn_aborts_before_timeout_after_state_broadcast() {
+        let (mut session, mut server_read, mut server_write) = pair_with_server();
+        let operation = session.set_warp(SetWarpData {
+            wireguard_config: "bad".into(),
+            ..Default::default()
+        });
+        let responder = async {
+            let request = server_read.recv().await.unwrap();
+            let id = request.id.as_deref().unwrap();
+            server_write
+                .send_with_id(id, "application-state", &state_json(json!([])))
+                .await
+                .unwrap();
+            server_write
+                .send_with_id(
+                    id,
+                    "warn",
+                    &json!({"key": "set-warp-failed", "content": "bad warp"}),
+                )
+                .await
+                .unwrap();
+        };
+        let result = tokio::time::timeout(Duration::from_millis(500), async {
+            let (result, ()) = tokio::join!(operation, responder);
+            result
+        })
+        .await
+        .expect("set-warp-failed must abort before the session timeout");
+        assert!(matches!(result, Err(CliError::Core(m)) if m == "bad warp"));
     }
 
     #[test]
