@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise a real, capless daemon over raw IPC with a local SOCKS upstream."""
+import base64
 import json
 import os
 import stat
@@ -183,6 +184,56 @@ def run(directory, upstream):
 
             target = add_profile("Boot")
             manual = add_profile("Manual")
+
+            # Feature-gated set-warp smoke: IPC + DB + broadcast only, never a
+            # live WARP tunnel (lazy handshake would need a real endpoint).
+            if "warp" in state["ipc_features"]:
+                assert state["warp"]["configured"] is False and state["warp"]["enabled"] is False
+                priv_b64 = base64.b64encode(bytes(range(1, 33))).decode()
+                pub_b64 = base64.b64encode(bytes(range(33, 65))).decode()
+                wg_conf = (
+                    f"[Interface]\nPrivateKey = {priv_b64}\n"
+                    "Address = 172.16.0.2/32\nAddress = 2606:4700:110:8::2/128\n"
+                    "MTU = 1280\n\n"
+                    f"[Peer]\nPublicKey = {pub_b64}\n"
+                    "AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 198.51.100.1:2408\n"
+                )
+                warp_json = Path(env["XDG_DATA_HOME"]) / "whoisthat/db/warp.json"
+
+                def set_warp(payload, req_id):
+                    send(wire, "set-warp", payload, req_id)
+                    return reply(wire, "warp-updated", req_id)["state"]
+
+                def set_warp_fail(payload, req_id):
+                    send(wire, "set-warp", payload, req_id)
+                    return reply(wire, "warn", req_id, ("set-warp-failed",))
+
+                assert set_warp({"enabled": False}, "warp-noop")["configured"] is False
+                assert not warp_json.exists()
+                assert set_warp_fail({"enabled": True}, "warp-enable-missing")["key"] == "set-warp-failed"
+                imported = set_warp({"wireguard_config": wg_conf}, "warp-import")
+                assert imported["configured"] is True and imported["enabled"] is False
+                assert imported["endpoint"] == "198.51.100.1:2408"
+                assert priv_b64 not in json.dumps(imported)
+                raw_warp_file = warp_json.read_bytes()
+                assert b"ciphertext" in raw_warp_file and priv_b64.encode() not in raw_warp_file
+
+                # Second client sees only the broadcast application-state, never warp-updated.
+                legacy_state = None
+                while legacy_state is None:
+                    frame = receive(legacy)
+                    assert frame["msg"] != "warp-updated", frame
+                    if frame["msg"] == "application-state" and frame["data"].get("warp", {}).get("configured"):
+                        legacy_state = frame["data"]["warp"]
+                assert legacy_state["endpoint"] == "198.51.100.1:2408"
+
+                assert set_warp({"enabled": True}, "warp-on")["enabled"] is True
+                assert set_warp_fail({"wireguard_config": wg_conf.replace("MTU = 1280", "MTU = 1400")}, "warp-bad-mtu")["key"] == "set-warp-failed"
+                assert set_warp_fail({"clear": True, "enabled": False}, "warp-bad-clear")["key"] == "set-warp-failed"
+                assert snapshot(wire, "warp-after-bad")["warp"]["enabled"] is True
+                assert set_warp({"clear": True}, "warp-clear")["configured"] is False
+                assert not warp_json.exists()
+                assert set_warp({"clear": True}, "warp-clear-2")["configured"] is False
 
             summary = snapshot(wire, "summary", "summary")
             assert summary["profiles_omitted"] is True

@@ -62,6 +62,18 @@ jobs:
           cache-dependency-path: core/core/go.sum
       - name: Fuzz
         run: make test-fuzz FUZZTIME=5m
+      - name: Upload fuzz corpus on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-fuzz-corpus
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            core/core/lib/parser/testdata/fuzz/**
+            core/core/lib/happ/testdata/fuzz/**
+            core/core/lib/xrayjson/testdata/fuzz/**
+            core/core/lib/warp/testdata/fuzz/**
 
   xray-finalmask:
     name: Xray / finalmask (weekly)
@@ -88,7 +100,7 @@ jobs:
           chmod +x "$dir/xray"
           "$dir/xray" version | head -n1
           echo "WHOISTHAT_XRAY_BIN=$dir/xray" >> "$GITHUB_ENV"
-      # Forced binary: a missing download fails above instead of the
-      # silent local skip in `make test-xray`.
-      - name: Finalmask combinations against pinned Xray
+      # Forced binary: download failure or version mismatch fails make test-xray
+      # (WHOISTHAT_XRAY_REQUIRE_PIN=1) instead of skipping.
+      - name: Finalmask, TUN MTU and WARP configs against pinned Xray
         run: make test-xray
