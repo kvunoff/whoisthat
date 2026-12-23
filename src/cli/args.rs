@@ -70,6 +70,8 @@ pub enum Command {
     Test(TestArgs),
     /// Settings (core-authoritative and local)
     Settings(SettingsArgs),
+    /// Cloudflare WARP profile (VPN → WARP overlay)
+    Warp(WarpArgs),
     /// Hardware ID exposed to subscription providers
     Hwid(HwidArgs),
     /// Core and TUI logs
@@ -555,6 +557,7 @@ pub enum SettingsCmd {
         key: String,
     },
     Set {
+        /// Assignments as KEY=VALUE pairs (or KEY VALUE pairs)
         assignments: Vec<String>,
         /// Remove the kill-switch rules even when their state cannot be verified
         #[arg(long)]
@@ -563,6 +566,29 @@ pub enum SettingsCmd {
     Toggle {
         key: String,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct WarpArgs {
+    #[command(subcommand)]
+    pub cmd: WarpCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WarpCmd {
+    /// Import a WireGuard WARP config file (`-` reads stdin)
+    Import(WarpImportArgs),
+    /// Remove the saved WARP profile and disable WARP
+    Clear,
+    /// Show saved and active WARP state (does not start the core)
+    Status,
+}
+
+#[derive(Debug, Args)]
+pub struct WarpImportArgs {
+    /// Path to WireGuard config file, or `-` for stdin
+    #[arg(allow_hyphen_values = true)]
+    pub file: String,
 }
 
 #[derive(Debug, Args)]

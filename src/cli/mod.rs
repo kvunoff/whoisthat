@@ -126,6 +126,7 @@ async fn dispatch(cmd: Command, g: &GlobalArgs) -> Result<(), CliError> {
         Command::Route(a) => commands::routing::dispatch(g, a.cmd).await,
         Command::Test(a) => commands::tests::dispatch(g, a.cmd).await,
         Command::Settings(a) => commands::settings::dispatch(g, a).await,
+        Command::Warp(a) => commands::warp::dispatch(g, a).await,
         Command::Hwid(a) => commands::hwid::dispatch(g, a.cmd).await,
         Command::Logs(a) => commands::logs::run(g, a).await,
         Command::Systemd(a) => commands::autostart::dispatch_legacy(g, a.cmd).await,
@@ -155,6 +156,11 @@ fn is_read_only(cmd: &Command) -> bool {
             | Command::Version
             | Command::Completions(_)
             | Command::Man
+    ) || matches!(
+        cmd,
+        Command::Warp(WarpArgs {
+            cmd: WarpCmd::Status
+        })
     )
 }
 
@@ -336,6 +342,66 @@ mod tests {
             })) => assert_eq!(args.test_timeout, Some(5)),
             _ => panic!("unexpected command"),
         }
+    }
+
+    #[test]
+    fn warp_commands_parse_and_classify_read_only() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("whoisthat").chain(args.iter().copied()))
+                .expect("warp args")
+                .cmd
+                .unwrap()
+        };
+
+        let status = parse(&["warp", "status", "--json"]);
+        assert!(matches!(
+            &status,
+            Command::Warp(WarpArgs {
+                cmd: WarpCmd::Status
+            })
+        ));
+        assert!(is_read_only(&status));
+
+        let import = parse(&["warp", "import", "-"]);
+        match &import {
+            Command::Warp(WarpArgs {
+                cmd: WarpCmd::Import(a),
+            }) => assert_eq!(a.file, "-"),
+            other => panic!("expected warp import -, got {other:?}"),
+        }
+        assert!(!is_read_only(&import));
+
+        let import_file = parse(&["warp", "import", "warp.conf"]);
+        match &import_file {
+            Command::Warp(WarpArgs {
+                cmd: WarpCmd::Import(a),
+            }) => assert_eq!(a.file, "warp.conf"),
+            other => panic!("expected warp import file, got {other:?}"),
+        }
+
+        let clear = parse(&["warp", "clear"]);
+        assert!(matches!(
+            &clear,
+            Command::Warp(WarpArgs {
+                cmd: WarpCmd::Clear
+            })
+        ));
+        assert!(!is_read_only(&clear));
+
+        for settings_args in [
+            &["settings", "set", "warp", "on"][..],
+            &["settings", "toggle", "warp"][..],
+            &["settings", "get", "warp"][..],
+        ] {
+            assert!(
+                Cli::try_parse_from(
+                    std::iter::once("whoisthat").chain(settings_args.iter().copied())
+                )
+                .is_ok()
+            );
+        }
+        assert!(Cli::try_parse_from(["whoisthat", "warp", "enable"]).is_err());
+        assert!(Cli::try_parse_from(["whoisthat", "warp", "disable"]).is_err());
     }
 
     #[test]
