@@ -451,6 +451,45 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
     }
 }
 
+/// Short caution footnote for high-impact settings, shown in the existing
+/// 1-line footer slot (replacing keybinding help while the row is selected).
+/// Keeping them out of `value_for` and fixed-height rows leaves mouse geometry
+/// and list layout untouched.
+fn setting_note(id: SettingsId) -> Option<&'static str> {
+    match id {
+        SettingsId::Warp => {
+            Some("Enable only if you know why: VPN->WARP adds latency, bad for calls/games")
+        }
+        SettingsId::TunMtu => {
+            Some("Change only if you know why: wrong MTU stalls downloads (next connect)")
+        }
+        SettingsId::KillSwitch => Some("Blocks non-VPN traffic and stays armed after disconnect"),
+        SettingsId::SplitTunnel => Some("include conflicts with kill-switch; exclude bypasses VPN"),
+        SettingsId::DnsServers => Some("Custom DNS must stay reachable with kill-switch armed"),
+        SettingsId::FragmentEnabled => {
+            Some("Anti-DPI only if needed: fragment masks may add latency or break servers")
+        }
+        SettingsId::NoiseEnabled => Some("Anti-DPI only if needed: noise adds traffic overhead"),
+        _ => None,
+    }
+}
+
+fn render_footer(f: &mut Frame, area: Rect, default_help: &str, current: Option<SettingsId>) {
+    if let Some(note) = current.and_then(setting_note) {
+        f.render_widget(
+            Paragraph::new(format!(" Note: {note}")).style(s_warn()),
+            area,
+        );
+    } else {
+        f.render_widget(
+            Paragraph::new(default_help)
+                .style(s_faint())
+                .alignment(Alignment::Center),
+            area,
+        );
+    }
+}
+
 fn row_line(
     prefix: &str,
     label: &str,
@@ -654,12 +693,7 @@ pub fn render_settings(
     } else {
         " j/k navigate  │  Tab panels  │  Enter change  │  / search"
     };
-    f.render_widget(
-        Paragraph::new(help_text)
-            .style(s_faint())
-            .alignment(Alignment::Center),
-        item_split[1],
-    );
+    render_footer(f, item_split[1], help_text, Some(current));
 }
 
 fn render_compact(
@@ -713,11 +747,11 @@ fn render_compact(
         &mut state.item_scroll,
         focused,
     );
-    f.render_widget(
-        Paragraph::new(" j/k navigate  │  Enter change  │  / search")
-            .style(s_faint())
-            .alignment(Alignment::Center),
+    render_footer(
+        f,
         split[1],
+        " j/k navigate  │  Enter change  │  / search",
+        Some(current),
     );
 }
 
@@ -764,11 +798,11 @@ fn render_search(
         &mut state.item_scroll,
         focused,
     );
-    f.render_widget(
-        Paragraph::new(" Enter: jump  │  Esc: clear")
-            .style(s_faint())
-            .alignment(Alignment::Center),
+    render_footer(
+        f,
         split[1],
+        " Enter: jump  │  Esc: clear",
+        matches.get(state.search_cursor).copied(),
     );
 }
 
@@ -787,6 +821,112 @@ mod tests {
             false,
             TestConfig::default(),
         )
+    }
+
+    fn buffer_row_text(buf: &ratatui::buffer::Buffer, y: u16) -> String {
+        let mut s = String::new();
+        for x in 0..buf.area.width {
+            s.push_str(buf[(x, y)].symbol());
+        }
+        s
+    }
+
+    #[test]
+    fn setting_notes_cover_risky_settings_without_control_chars() {
+        for id in [
+            SettingsId::Warp,
+            SettingsId::TunMtu,
+            SettingsId::KillSwitch,
+            SettingsId::SplitTunnel,
+            SettingsId::DnsServers,
+            SettingsId::FragmentEnabled,
+            SettingsId::NoiseEnabled,
+        ] {
+            let note = setting_note(id).expect("risky setting has a caution note");
+            assert!(!note.is_empty());
+            assert!(!note.chars().any(char::is_control), "{note:?}");
+        }
+        assert!(
+            setting_note(SettingsId::Warp)
+                .unwrap()
+                .contains("Enable only if you know why")
+        );
+        assert!(setting_note(SettingsId::Theme).is_none());
+        assert!(setting_note(SettingsId::ShowIp).is_none());
+    }
+
+    #[test]
+    fn footer_shows_note_for_selected_risky_setting_and_keeps_geometry() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let app = app();
+        let values: Vec<String> = registry::all().map(|d| value_for(d.id, &app)).collect();
+        let view = SettingsView {
+            values: &values,
+            focused_tree: false,
+            focused_items: true,
+            search_query: None,
+            width_tier: WidthTier::Medium,
+        };
+
+        let mut s = SettingsState::new();
+        s.section = SectionId::Network;
+        s.group = GroupId::Warp;
+        s.item_cursor = 0;
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s, &view))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut rows_text = String::new();
+        for y in 0..buf.area.height {
+            rows_text.push_str(&buffer_row_text(buf, y));
+            rows_text.push('\n');
+        }
+        assert!(
+            rows_text.contains("Enable only if you know why"),
+            "footer missing WARP caution note:\n{rows_text}"
+        );
+
+        // Plain setting keeps keybinding help in the footer.
+        s.section = SectionId::Appearance;
+        s.group = GroupId::Display;
+        s.item_cursor = 0;
+        assert!(setting_note(s.current_id(false)).is_none());
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s, &view))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut plain_text = String::new();
+        for y in 0..buf.area.height {
+            plain_text.push_str(&buffer_row_text(buf, y));
+            plain_text.push('\n');
+        }
+        assert!(plain_text.contains("Enter change"), "{plain_text}");
+
+        // Compact view also renders notes.
+        let mut s_compact = s;
+        s_compact.compact_cursor = registry::all()
+            .position(|d| d.id == SettingsId::Warp)
+            .unwrap();
+        let small_view = SettingsView {
+            width_tier: WidthTier::Compact,
+            ..view
+        };
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s_compact, &small_view))
+            .unwrap();
+        let compact_buf = terminal.backend().buffer();
+        let mut compact_text = String::new();
+        for y in 0..compact_buf.area.height {
+            compact_text.push_str(&buffer_row_text(compact_buf, y));
+            compact_text.push('\n');
+        }
+        assert!(
+            compact_text.contains("Enable only if you know why"),
+            "{compact_text}"
+        );
     }
 
     #[test]
