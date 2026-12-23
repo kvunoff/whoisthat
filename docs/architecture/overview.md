@@ -95,6 +95,23 @@ flowchart TD
 3. Sockets are marked (`fwmark 1` for exclude, `fwmark 2` for include), triggering kernel route lookup in Table 100 or Table 200.
 4. Egress NAT postrouting masquerades the source IP to match the physical interface address.
 
+### Optional WARP overlay (VPN → WARP)
+
+When Cloudflare WARP is enabled in the core, all traffic routed to the VPN proxy
+outbound takes an extra hop inside the same Xray process (in both proxy mode and
+TUN mode):
+
+```text
+app → (whoisthattun / SOCKS5:3090) → Xray routing → warp-out (wireguard, noKernelTun: true)
+    → sockopt.dialerProxy → carrier VPN outbound → VPN server → Cloudflare WARP → internet
+```
+
+`warp-out` is appended to `outbounds` and chained via `sockopt.dialerProxy` (no
+second kernel TUN, no new routes/sysctl, and no new kill-switch exceptions). Rules
+targeting `direct`, `block`, `dns-out` or `api` keep their existing targets, and
+the external egress IP seen by websites is Cloudflare's (`warp=on`). Full chain,
+DNS and limits are owned by [Cloudflare WARP Overlay](/networking/warp).
+
 ## See also
 
 - [Rust Client](/architecture/rust-client)

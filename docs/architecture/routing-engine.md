@@ -29,10 +29,13 @@ db                                  store profile/rules encrypted
 mainproxy.ResolveRouting            merge precedence
         │
         ▼
-lib/xrayjson                        build routing, DNS, outbounds, inbounds
+lib/xrayjson                        build routing, DNS, outbounds, inbounds (stats, anti-DPI)
         │
         ▼
-xray run -test                      preflight the generated config
+xrayjson.ApplyWarp (if WARP on)     append warp-out, rewrite rules and catch-all
+        │
+        ▼
+xray run -test                      preflight the generated config (fail-closed with WARP)
         │
         ▼
 mainproxy.ReloadRouting             stop old Xray, wait ~30 ms, start new one
@@ -40,8 +43,13 @@ mainproxy.ReloadRouting             stop old Xray, wait ~30 ms, start new one
 
 The TUN device and system policy routing are not recreated for a routing-only
 change. The old Xray process is stopped, the generated config is validated, and
-a new process starts after a short gap. A failed preflight leaves the old
-session in place and surfaces a warning instead of silently reporting success.
+a new process starts after a short gap. Without WARP, a failed preflight keeps
+the old session or surfaces a warning per the non-WARP path; **with WARP
+enabled/active, preflight and config-build failures are fail-closed** (never
+"warn and continue with an unvalidated config"). In `reloadCoreLocked` an error
+raised before `p.core.Stop()` leaves the old Xray running untouched; `connect`
+stops the old Xray at its start, so a failed WARP connect leaves the session
+`disconnected`.
 
 ## Manual rules
 
@@ -89,6 +97,56 @@ Managed profiles are marked `Managed` and cannot be edited in the same way as
 share-link profiles. A refresh replaces the provider payload without touching
 manual rules. See [JSON Subscriptions](/networking/json-subscriptions).
 
+## WARP overlay integration (`ApplyWarp`)
+
+When WARP is enabled for the upcoming session, `xrayjson.ApplyWarp(config,
+profile, carrierTag)` (`core/core/lib/xrayjson/warp.go`) runs **after** normal
+assembly — after `Prepare` (managed JSON) or `injectRoutingConfig` (legacy/share
+link and Happ), manual rule mapping, stats injection and anti-DPI `finalmask`
+application — and **before** preflight and `Start`. Because provider fallback and
+balancer helpers (`proxyTagsWithoutDialerProxy`, `collectProxyTags`,
+`defaultProxyTarget`) already ran and `warp-out` carries `sockopt.dialerProxy`,
+`warp-out` is never selected as a provider fallback candidate and receives no
+anti-DPI masks (`antidpi.go` itself is unchanged).
+
+`ApplyWarp` is called from all three config-producing paths so preflight and the
+running config match:
+
+- `mainproxy.Connect` (share-link and managed paths);
+- `mainproxy.reloadCoreLocked` (routing reload, TUN enable/disable, split changes);
+- `mainproxy.buildPreflightConfig` (so `xray run -test` validates the exact WARP
+  chain that will run). `buildPreflightConfig` and the managed path in
+  `Connect`/`reloadCoreLocked` pass `prepared.ProxyTags` from `xrayjson.Prepare`
+  through instead of discarding them.
+
+The `carrierTag` is derived from the single proxy tag: `"proxy"` for a share-link
+profile, or the single `ProxyTags` entry for a managed JSON config
+(`len(proxyTags) == 1`). Multi-proxy JSON, `balancerTag` rules, balancer
+`selector` prefixes (parsed as an Xray `StringList`: comma-separated string or
+array, empty elements included — `""` or `","` match everything by prefix) or
+`fallbackTag` selecting the carrier/`warp-out`, non-empty `routing.script`,
+foreign `dialerProxy`/`proxySettings` chains to the carrier, untagged non-service
+outbounds, or a pre-existing `warp-out` tag/rule reference are all rejected.
+`ApplyWarp` is intentionally **not idempotent**: calling it a second time on an
+already-processed config fails.
+
+Exact `outboundTag` rewrite and terminal catch-all rules
+(`{"type":"field","network":"tcp,udp","outboundTag":"warp-out"}` when original
+`outbounds[0]` default is carrier and no effective catch-all exists) are owned by
+[Routing Precedence](/reference/routing-precedence). WARP also requires an
+`injectRoutingConfig` success on legacy/Happ assembly: with WARP enabled an
+`injectRoutingConfig` error is fatal rather than log-and-continue on the
+unmodified config.
+
+**Active snapshot vs saved settings**: `Connect` captures a pending WARP snapshot
+`{record, resolvedProfile (literal endpoint), bootstrapHosts}` and publishes it
+to the lock-free `activeWarp` field only after `Start` succeeds (before status
+becomes `connected`). `reloadCoreLocked` always rebuilds from that `activeWarp`
+snapshot and its saved bootstrap hosts — not from newer `set-warp` edits in
+`warp.json`. Saved WARP changes apply on the next `connect` (reported via
+`application-state.warp.pending`). WARP snapshot fields are never passed to
+tester/probe configs.
+
 ## DNS assembly
 
 The routing builder also emits the DNS block:
@@ -104,7 +162,7 @@ side is in [Kernel Networking](/architecture/networking).
 ## Failure modes
 
 - Invalid provider payload: rejected before it reaches the database.
-- Failed `xray run -test`: the old session is kept and a warning is emitted.
+- Failed `xray run -test` (without WARP): the old session is kept and a warning is emitted. With WARP enabled/active the failure is fatal: pre-core-stop reload errors keep the old Xray with `activeWarp` intact and release the new `apiPort`; `connect` errors leave `disconnected` and release ports.
 - Failed database write: in-memory state must not diverge from disk.
 - Missing split cgroup: TUN start fails with an actionable error rather than
   running without the requested split.
@@ -121,6 +179,7 @@ side is in [Kernel Networking](/architecture/networking).
 | Happ DNS and FakeDNS | `core/core/lib/happdns/` |
 | Resolution and reload | `core/core/lib/proxy/mainproxy/{routing,mainproxy}.go` |
 | Database | `core/core/db/` |
+| WARP chain builder | `core/core/lib/xrayjson/warp.go` |
 | Precedence contract | `docs/reference/routing-precedence.md` |
 
 ## See also
@@ -130,3 +189,4 @@ side is in [Kernel Networking](/architecture/networking).
 - [Happ Format Reference](/reference/happ-format)
 - [JSON Subscriptions](/networking/json-subscriptions)
 - [Kernel Networking](/architecture/networking)
+- [Cloudflare WARP Overlay](/networking/warp)

@@ -106,6 +106,47 @@ The canonical order across share-link, Happ and JSON groups is in [Routing Prece
 
 Happ profiles delivered by the same subscription are used for their geo assets only; their rules are not stacked on top of the JSON routing. Importing, activating or deleting Happ profiles and changing the routing mode is disabled for JSON groups.
 
+## Cloudflare WARP overlay limits for JSON providers
+
+Stage-1 Cloudflare WARP support requires **exactly one proxy outbound**
+(`len(proxyTags) == 1`) on a managed JSON profile — just like share-link
+profiles use their single `proxy` outbound. Because `set-warp` validates only
+the WARP WireGuard profile and has no Xray config in hand, these provider
+restrictions are checked in `xrayjson.ApplyWarp` during `connect` and
+preflight/TUN reload, **not** during WARP import or subscription refresh:
+
+- **Multiple proxy outbounds** are rejected even if the config has a default
+  catch-all or a generated `whoisthat-user-proxy` fallback. Pick or edit to a
+  single-proxy JSON config or disable WARP before connecting.
+- **Balancers that can select the carrier or `warp-out`** are rejected:
+  `balancerTag` on any rule; any `balancers[].selector` whose prefix list (Xray
+  `StringList`: comma-separated string or string array, matched by prefix) can
+  match the carrier or `warp-out` — including `""` or `","` (empty entries match
+  every tag by prefix) or prefixes like `"warp"`; and any
+  `balancers[].fallbackTag` equal to the carrier tag or `warp-out`.
+- **Scripted routing**: any non-empty `routing.script` is rejected, even when
+  `domainStrategy` is `null` and `rules` is empty (a script could return the
+  carrier tag directly).
+- **Foreign chaining to the carrier**: any other outbound with
+  `streamSettings.sockopt.dialerProxy` equal to the carrier tag or
+  `proxySettings.tag` equal to the carrier tag is rejected (`proxySettings` is
+  also removed in pinned Xray `v26.11.9`, so Xray itself would reject it; this
+  check gives a clear stage-1 error first). Otherwise such an outbound (for
+  example `dns-out` after `fixDanglingDialerProxy`) would dial the carrier
+  directly and bypass WARP. Untagged non-service outbounds are also rejected.
+- **Reserved tag conflicts**: an existing outbound already tagged `warp-out`,
+  or rules/balancers already referencing `warp-out`, are rejected.
+
+`ApplyWarp` runs **after** `xrayjson.Prepare` provider adaptation (and after
+anti-DPI and stats), so `warp-out` is never added to provider balancers,
+`collectProxyTags` or `whoisthat-user-proxy` fallback candidates. On failure
+`connect` fails closed with `warn` key `connect-failed` (cause in `content`), or
+a pre-swap TUN reload failure surfaces `enable-tun-failed` while the previous
+Xray session keeps running; there is never a fallback to plain VPN routing.
+
+Full carrier/transport allowlists and recovery steps are in
+[Cloudflare WARP Overlay](/networking/warp).
+
 ## How it works
 
 The provider payload is stored as a managed profile; the daemon adapts ports, marks, stats and DNS without changing provider routing. See [Routing Engine](/architecture/routing-engine).

@@ -76,9 +76,9 @@ whoisthat/
 │   └── core/
 │       ├── main.go     ← Daemon entry point; RaiseAmbientCaps() before everything
 │       ├── go.mod
-│       ├── commands/   ← IPC command handlers (connect, test, groups, subscription, split, network-settings, ...)
-│       ├── structs/    ← Shared data types (mirror of src/core_client/protocol.rs); network.go = optional TUN/DNS block
-│       ├── db/         ← Encrypted JSON profile DB (AES-256-GCM) + auto-migration
+│       ├── commands/   ← IPC command handlers (connect, test, groups, subscription, split, network-settings, warp, ...)
+│       ├── structs/    ← Shared data types (mirror of src/core_client/protocol.rs); network.go / warp.go = optional blocks
+│       ├── db/         ← Encrypted JSON profile DB (AES-256-GCM) + auto-migration; warp.go = encrypted warp.json
 │       ├── utils/      ← caps.go (RaiseAmbientCaps, CanTun), user.go (UIDs), resolve.go
 │       └── lib/        ← Core libraries
 │           ├── parser/      ← Native in-memory URI parser & Xray JSON config generator
@@ -92,7 +92,8 @@ whoisthat/
 │           ├── geo/         ← Auto-download + verify geoip.dat / geosite.dat from v2fly
 │           ├── happ/        ← Happ routing: link parsing, payload decoder, geo sandbox
 │           ├── happdns/     ← Happ DNS / FakeDNS compilation
-│           ├── xrayjson/    ← Xray JSON assembly: routing, DNS, JSON subscriptions
+│           ├── xrayjson/    ← Xray JSON assembly: routing, DNS, JSON subscriptions, WARP chain (warp.go)
+│           ├── warp/        ← WARP WireGuard INI parser, profile validator and fuzz target
 │           ├── version/     ← CoreVersion and protocol.txt
 │           └── proxy/       ← mainproxy (connect/stop/status, routing+DNS, tester+probes), xray wrapper, TUN manager + scripts
 └── .github/workflows/
@@ -107,5 +108,6 @@ whoisthat/
 
 ## See also
 
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Build & Run](/developers/build)
 - [Architecture Overview](/architecture/overview)

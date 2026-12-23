@@ -208,7 +208,7 @@ been fetched over HTTP while the old core was running.
 | Path | Contents | Kept |
 | :--- | :--- | :--- |
 | `~/.config/whoisthat/config.json.bak` | Last known good daemon settings | One generation (+ `.prev`) |
-| `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Encrypted database snapshot | Last three days |
+| `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Encrypted database snapshot (includes `warp.json` when it existed at snapshot time) | Last three days |
 | `~/.config/whoisthat/db.key` | AES-256-GCM master key | **Not** backed up automatically |
 
 Snapshots are point-in-time copies of the database, created when the core
@@ -238,6 +238,28 @@ database from a pre-encryption release is migrated before its snapshot; legacy
 plaintext JSON snapshots are replaced with encrypted ones and older plaintext
 days are removed after the new snapshot succeeds. `routing/geo/*.dat` assets
 remain open by design.
+
+WARP profiles saved in `db/warp.json` are part of the encrypted database and are
+included in daily snapshots and database backups/restores (back up `db.key` too,
+or the restored `warp.json` cannot be decrypted). Keep snapshot timing in mind:
+
+- Snapshots are taken at core startup, at most once per day; an existing snapshot
+  for today is normally kept on same-day restarts.
+- `warp.json` is updated by atomic rename, which breaks the hardlink to today's
+  snapshot: **updating or toggling a saved WARP profile after today's snapshot
+  does not change today's snapshot** — the snapshot keeps the version from when
+  it was taken.
+- A `warp.json` **created after today's snapshot** (first WARP import of the day)
+  is not in today's snapshot and appears in the next snapshot that is created
+  (normally the next day's startup snapshot). Rare exception: if today's
+  snapshot still contains legacy plaintext files, startup replaces today's
+  snapshot with a fresh encrypted copy of the current database.
+- Restoring a snapshot returns `warp.json` (and its saved `enabled` intent and
+  profile) **as of that snapshot's time** — rolling back a newer profile or
+  enabled toggle made after that snapshot, and leaving no `warp.json` if none
+  existed then. After a core restart following restore, you can re-import or
+  re-toggle WARP. Hardlink and staging internals are in
+  [Data & Encryption](/architecture/data-and-encryption#snapshots-and-restore).
 
 If an import is running, restore waits for it to finish. Cancel the import with
 `whoisthat sub cancel <group>` or <kbd>Ctrl+X</kbd> if the repair prompt does not
@@ -311,6 +333,30 @@ newest `db.broken-*` (including a manual `db.broken` by modification time)
 back when the live database is missing, but it never restores `db.orphan-*`
 and never deletes either kind of directory automatically — inspect and remove
 them manually after checking their contents.
+
+### Recovering a corrupted WARP profile (`warp.json`)
+
+If `db_status` is `read-only` or `application-state.warp` carries an `error`
+message and connections fail with `connect-failed` mentioning WARP, only
+`warp.json` may be damaged (a corrupted WARP file blocks `connect` even when WARP
+was toggled off). Prefer restoring a database snapshot if it predates the damage
+(`whoisthat core restore --day YYYYMMDD --yes` or the repair prompt above), which
+also resets the read-only DB state.
+
+To discard just the broken WARP profile without touching profiles or groups, use
+the core IPC command `set-warp` with `{"clear": true}` over the UDS/TCP socket
+(for example from a small IPC script; client CLI/TUI WARP buttons arrive in a
+later client update):
+
+1. Send `set-warp` `{"clear": true}`. It deletes **only**
+   `~/.local/share/whoisthat/db/warp.json`, works even on an undecryptable file
+   and in a `read-only` database, and is safe to repeat.
+2. If `db_status` became `read-only` from a decryption error, **restart the core**
+   (`whoisthat core restart`) or restore a database snapshot — `clear` removes
+   the file but does not clear the core's read-only flag by itself.
+3. Once `db_status` is `ok`, import a fresh WARP WireGuard config via `set-warp`
+   with `wireguard_config` and `enabled: true`. Full field and error details are
+   in [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson) and [IPC & Wire Protocol](/reference/protocol#set-warp-behavior).
 
 ## Lost or corrupted key
 
@@ -423,4 +469,5 @@ Back it up before wiping the config directory.
 - [Platforms & Service Management](/guide/platforms)
 - [Configuration Files Reference](/reference/configuration)
 - [Doctor Diagnostics](/reference/doctor)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Troubleshooting & FAQ](/reference/troubleshooting)

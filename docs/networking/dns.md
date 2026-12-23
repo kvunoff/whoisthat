@@ -15,9 +15,10 @@ WhoisThat intercepts DNS in TUN mode so queries cannot leave through the physica
 
 | Mode | When it is used | Resolver |
 | :--- | :--- | :--- |
-| **Legacy** | Manual routing, or a Happ profile without a DNS section | `dns-servers` from `config.json`, reached through the physical gateway |
-| **Happ DNS** | The active Happ profile has `RemoteDNS*` / `DomesticDNS*` | Xray's tagged `remote-dns` (through the proxy) and `domestic-dns` (direct) |
+| **Legacy** | Manual routing, or a Happ profile without a DNS section | `dns-servers` from `config.json`, reached through the physical gateway (with WARP enabled, **still direct** for application queries) |
+| **Happ DNS** | The active Happ profile has `RemoteDNS*` / `DomesticDNS*` | Xray's tagged `remote-dns` (through the proxy, or through `warp-out` with WARP) and `domestic-dns` (direct) |
 | **FakeDNS** | Happ DNS plus TUN, `GlobalProxy=true`, split mode `off`/`exclude` | Fake pool first, then the real Happ resolvers |
+| **Managed JSON** | JSON subscription profile with provider DNS | Port 53 to `dns-out` sink (TUN); Xray's own DNS queries follow provider rules, then the default handler |
 
 The hijack rules are installed only while TUN is active. Proxy mode has no
 kernel-level DNS interception; applications must use the SOCKS5/HTTP inbound.
@@ -56,7 +57,24 @@ With the legacy path:
 2. The DNATed query is routed through the physical gateway and masqueraded there, so it does not enter the TUN default route.
 3. Xray's `freedom` outbound uses `dns-servers` for direct destinations.
 
-`dns-servers` are also used to resolve the proxy server's own hostname: entries are queried sequentially and A/AAAA answers are merged (no parallel race or "fastest IP" selection).
+`dns-servers` are also used to resolve the proxy server's own hostname: entries are queried sequentially and A/AAAA answers are merged (no parallel race or "fastest IP" selection). (The optional WARP endpoint hostname uses a separate strict parallel resolver described in [WARP endpoint resolution](#warp-endpoint-resolution).)
+
+::: warning Legacy TUN DNS with WARP enabled
+When the legacy resolver path is active in TUN mode (manual routing, a share-link
+profile, or a Happ profile without DNS) and Cloudflare WARP is enabled, the
+kernel DNAT above is unchanged: **application DNS queries still go directly to
+`dns-servers` through the physical gateway — they do not enter Xray or WARP.**
+Early returns for `fwmark 1` (split-`exclude` apps, Xray direct sockets) are also
+unchanged. This is a deliberate stage-1 limitation; switching legacy TUN DNS to
+an Xray sink is a future stage.
+
+What *does* change in legacy configs with WARP is Xray's **internal** routing
+rule `port 53, udp → proxy`: it becomes `port 53, udp → warp-out`. So internal
+DNS queries issued by Xray (and any DNS that reaches Xray's routing engine in
+proxy mode) go VPN → WARP, while kernel-hijacked TUN application DNS bypasses
+Xray and stays direct. For application DNS through WARP in TUN mode, use a Happ
+DNS profile (`remote-dns`) or proxy mode.
+:::
 
 The legacy hijack is independent of the split-tunnel mode: when the legacy path is active it stays installed in `off`, `exclude` and `include`.
 
@@ -66,8 +84,8 @@ The legacy hijack is independent of the split-tunnel mode: when the legacy path 
 
 A Happ profile can replace Xray's DNS section entirely. WhoisThat routes queries through two tagged resolvers:
 
-- **`remote-dns`** — resolved through the proxy outbound;
-- **`domestic-dns`** — resolved directly.
+- **`remote-dns`** — resolved through the proxy outbound (`inboundTag: remote-dns → proxy`; with Cloudflare WARP enabled this rule is rewritten to `remote-dns → warp-out`, so `remote-dns` travels VPN → WARP);
+- **`domestic-dns`** — resolved directly (`domestic-dns → direct`, unchanged with WARP).
 
 The kernel side uses two **sink addresses** that are not assigned to any interface:
 
@@ -101,7 +119,58 @@ The setting is per-link only: the global `resolved.conf` is not changed. `resolv
 3. the domestic DoH/DoU hostname mapped to `DomesticDNSIP`;
 4. the resolved IPs of the VPN server itself.
 
-The last entry is required in TUN mode: when Xray reconnects, the system resolver is already captured, so the server domain must be resolvable without asking the tunnel it is about to establish.
+The last entry is required in TUN mode: when Xray reconnects, the system resolver is already captured, so the server domain must be resolvable without asking the tunnel it is about to establish. When WARP is enabled, the original WARP endpoint hostname (if not already a literal IP) and its resolved IPs are merged into `dns.hosts` non-overwriting in all config paths — Happ, managed JSON, and legacy/share-link (where `injectRoutingConfig` now merges bootstrap hosts too). Live reloads keep the active session's WARP bootstrap hosts.
+
+---
+
+## Managed JSON DNS
+
+For managed (JSON subscription) profiles the provider supplies its own `dns` and
+routing rules. In TUN mode, port 53 is captured to a Happ-like sink and Xray
+routes `tun-in` port-53 traffic to `dns-out` (`dns-out` and `tun-in` port-53
+rules are left untouched by WARP).
+
+Xray's **own** DNS queries also traverse Xray's router. With WARP enabled, their
+path depends on the provider's rules and default outbound:
+
+- **Provider rules win first**: any rule matching the DNS query's destination
+  (domain, IP, port, inbound tag) keeps its normal priority and target.
+- **Without matching provider rules** the query falls to the default handler:
+  - carrier first outbound (`outbounds[0]` is carrier) + `warp-out` catch-all
+    (or rewritten carrier catch-all) → query goes to `warp-out` (VPN → WARP);
+  - non-carrier default (for example `direct` as `outbounds[0]`, or an existing
+    `direct` catch-all) → query goes `direct` (no `warp-out` catch-all is forced).
+
+## WARP endpoint resolution
+
+The peer `Endpoint` in your WARP WireGuard config is resolved by the core
+**before** building Xray JSON, using a dedicated strict resolver
+(`ResolveDomainNoFallback`), not the sequential VPN-host resolver and not
+system DNS:
+
+- **Literal IP endpoint**: used directly with no DNS lookup.
+- **Domain endpoint**: resolved **only** via the configured `DnsServers`
+  (`dns-servers` in `config.json`). There is **no** `/etc/resolv.conf` or system
+  resolver fallback. An empty `DnsServers` list is an immediate error.
+- **Shared 5-second budget**: all server queries share one context deadline and
+  run in parallel via `ExchangeContext`, so one black-holed DNS server does not
+  serialize timeouts across the whole list.
+- **Address family and format**: IPv4 is preferred if any A record is returned;
+  otherwise an AAAA address is used and formatted with `net.JoinHostPort` as
+  `[ip]:port` (IPv6 brackets are handled correctly).
+- **Literal endpoint in Xray**: `peers[0].endpoint` in `warp-out` is set to this
+  literal `ip:port`, fixing the endpoint address family and avoiding further
+  DNS lookups for the endpoint at dial time. The original hostname is still
+  recorded in `application-state.warp.endpoint` for display and merged into
+  `dns.hosts`.
+
+If resolution fails (or no configured DNS server answers within the 5-second
+budget, even when system DNS would answer), `connect` **fails closed** with
+`connect-failed` before Xray starts. Because the kernel only ever sends packets
+to the VPN server (outer WireGuard UDP rides inside `dialerProxy`), the resolved
+WARP endpoint IP is **not** added to `profileIPs`, direct-route exceptions
+(`setupProxyIpRoutes`) or the kill-switch allowlist. Full overlay rules are in
+[Cloudflare WARP Overlay](/networking/warp).
 
 ---
 
@@ -161,6 +230,7 @@ See [Troubleshooting](/reference/troubleshooting) for leak symptoms and the HTTP
 
 ## See also
 
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Kernel Networking](/architecture/networking)
 - [TUN Mode & Capabilities](/networking/tun-mode)
 - [Split Tunneling](/usage/split-tunnel)

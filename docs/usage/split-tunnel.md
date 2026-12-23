@@ -48,6 +48,26 @@ DNS follows the same split boundary:
 
 When the split mode changes while TUN is active, the hijack is reconciled together with the cgroup and policy-routing rules.
 
+### Interaction with the WARP overlay
+
+When the optional [Cloudflare WARP overlay](/networking/warp) is enabled, split
+boundaries apply before the VPN → WARP chain:
+
+- **`exclude`** — excluded apps carry `fwmark 1` and route via Table 100 to the
+  physical gateway `direct`, so they bypass **both** the VPN and WARP. The rest
+  of the OS goes through VPN → WARP.
+- **`include`** — only launched split-slice apps enter the tunnel and traverse
+  VPN → WARP; all other traffic on the host stays on the physical connection
+  outside both tunnels. The kill-switch incompatibility shown above is
+  unchanged (WARP does not make `include` safe to combine with kill-switch).
+- **`off`** — no split rules; all tunneled proxy traffic follows the normal
+  routing rules into the VPN → WARP chain (`direct`/`block` rules still win).
+
+WARP changes apply on the next `connect`, and split-mode changes while connected
+reload Xray using the active session's WARP snapshot. DNS for legacy TUN mode
+remains subject to the direct `dns-servers` hijack noted above (see
+[DNS & FakeDNS](/networking/dns#legacy-resolver-hijack)).
+
 ---
 
 ## Launch backends
@@ -283,4 +303,5 @@ If Steam is already minimized to your system tray, close it completely (`pkill -
 - [Kill-Switch](/usage/kill-switch)
 - [Platforms & Service Management](/guide/platforms)
 - [Networking internals](/architecture/networking)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Routing](/usage/routing)

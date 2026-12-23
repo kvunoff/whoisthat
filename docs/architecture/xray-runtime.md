@@ -75,6 +75,34 @@ underlying message.
 - pipes the config to `xray run` over stdin;
 - reads stats and exposes latency-test results.
 
+When Cloudflare WARP is enabled, the generated config contains an additional
+`warp-out` outbound (`protocol: "wireguard"`, `noKernelTun: true`, MTU `1280`,
+peer `endpoint` as a literal `ip:port`, `remoteDNS` defaulting to Cloudflare DNS
+for the gVisor stack — no `domainStrategy` field in pinned Xray `v26.11.9`
+wireguard settings) chained to the carrier via
+`streamSettings.sockopt.dialerProxy: "<carrierTag>"`. `dialerProxy` resolves a
+handler by tag in Xray's outbound manager, so it must reference a concrete
+outbound tag — a balancer tag is never valid there. `ApplyWarp` emits no
+`domainStrategy` and performs no DNS resolution itself.
+
+Preflight (`validateXrayConfig`, i.e. `xray run -test` on the exact same chain
+including `warp-out` and the routing rewrite/catch-all) is **fail-closed** when
+WARP is enabled/active: a `buildPreflightConfig` or `xray run -test` failure is
+fatal and is never downgraded to "warning and skip validation". `xray run -test`
+validates JSON schema and references only — it does not prove that Xray creates
+no kernel `wg*` interface at runtime (the `noKernelTun: true` JSON assertion and
+netns/VM tests cover that).
+
+`make test-xray` runs `TestWarpConfigWithXray` (in `core/core/lib/xrayjson`)
+alongside the finalmask and TUN MTU tests with `WHOISTHAT_XRAY_REQUIRE_PIN=1`:
+`TestWarpConfigWithXray` checks that `WHOISTHAT_XRAY_BIN` is exactly
+`PinnedVersion` (`v26.11.9`) and **fails** (`t.Fatal`) when the binary is missing
+or the version differs, instead of skipping. Plain `go test` on
+`./lib/xrayjson` skips `TestWarpConfigWithXray` (`t.Skip`) when no binary is set
+or its version differs from `PinnedVersion`. PR CI (`ci.yml`) and the weekly
+security workflow (`security.yml`) download the exact pinned Xray release so the
+WARP chain is verified on `v26.11.9` in every PR as well as weekly.
+
 Temporary test instances lease ports from `lib/PortPool` (default range
 `3095`–`30120`); a port is returned as soon as the sample finishes or times out.
 
@@ -93,6 +121,7 @@ VPN is up.
 | Download, digest, adoption | `core/core/lib/xraymgr/download.go` |
 | Port leasing | `core/core/lib/PortPool/port-pool.go` |
 | Preflight and start | `core/core/lib/proxy/mainproxy/{preflight,mainproxy}.go` |
+| WARP outbound chain | `core/core/lib/xrayjson/warp.go` |
 | Stats and tester | `core/core/lib/proxy/mainproxy/{stats,tester}.go` |
 | Progress event | `lib/TCPServer`, `core_events` |
 
@@ -101,4 +130,5 @@ VPN is up.
 - [Routing Engine](/architecture/routing-engine)
 - [Go Core Daemon](/architecture/go-core)
 - [Configuration](/reference/configuration#xray-runtime)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Troubleshooting & FAQ](/reference/troubleshooting)

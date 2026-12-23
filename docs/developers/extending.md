@@ -44,6 +44,38 @@ Commands that start background work should use the `background` `WaitGroup` on
 `cmd.Cmd` (see `AddGroup`) so tests can wait and a goroutine cannot outlive the
 state it reads.
 
+### Additive features without a protocol bump
+
+When you want to add a setting or capability without bumping the protocol
+version (like Cloudflare WARP, which stays on protocol `6`):
+
+1. Add an optional pointer field with `json:"your_field,omitempty"` to
+   `ApplicationState` and an entry to `application-state.ipc_features`
+   (for example `"warp"`). Old clients ignore unknown fields via serde; new
+   clients detect support from `state.field.is_some()` and/or the feature string
+   and never send the new command to an older core.
+2. Add a feature-gated command handled with `cmd.reply(...)` for its success
+   frame (`warp-updated`) and `cmd.replyWarn(...)` for its failure warning
+   (`set-warp-failed`). Request-scoped frames only ever reach a client that
+   explicitly sent the command, so old TUIs never see an unknown `msg`.
+3. After a successful write (or a saved-state error where other clients must
+   resync), broadcast an **existing** `msg` (`application-state` carrying the
+   updated block and `tun-status`). Never introduce a new broadcast `msg` for a
+   protocol-6 feature: the TUI turns any unknown `msg` into an error event, so a
+   new broadcast notification would require a protocol version bump under the
+   release policy.
+
+Keep core state and chain logic in the core; client-specific UI grouping,
+labels and keybindings belong in the Rust client, never in `application-state`
+or core settings labels. For WARP, core exposes generic state and `set-warp`;
+the client-stage flow consumes the request-scoped `warp-updated` on its shared
+connection. Note that the TUI and CLI both read responses on their one open
+socket: a TUI that sends `set-warp` receives `warp-updated` on its shared read
+loop and must route it in `src/core_client/dispatch.rs` (in the client stage),
+whereas CLI `Session` can wait for a frame matching its request `id` and ignore
+the broadcast `application-state`. See [IPC & Event Flow](/architecture/ipc-flow#set-warp-reply-vs-broadcast-flow) and
+the exact contract in [IPC & Wire Protocol](/reference/protocol#set-warp-behavior).
+
 ## Add a CLI command
 
 1. Add the clap variant in `src/cli/args.rs`.

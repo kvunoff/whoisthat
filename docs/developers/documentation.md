@@ -66,7 +66,7 @@ docs/
 ├── usage/          navigation, profiles, routing, split-tunnel, kill-switch,
 │                   traffic, logs, settings, recipes
 ├── networking/     tun-mode, dns, routing-rules, happ-routing,
-│                   json-subscriptions, protocols
+│                   json-subscriptions, protocols, warp
 ├── integrations/   desktop-widgets, gnome-extension, deeplinks, hwid
 ├── reference/      cli, configuration, memory, status-json, protocol, happ-format,
 │                   routing-precedence, doctor, troubleshooting, glossary
@@ -93,6 +93,7 @@ remove copies elsewhere.
 | Subscription import limits, refresh, progress, and cancellation | `usage/profiles.md` |
 | Happ URI and JSON format | `reference/happ-format.md` |
 | Routing first-match order | `reference/routing-precedence.md` |
+| WARP overlay networking behavior, carrier/transport and profile rules | `networking/warp.md` |
 | Doctor categories and JSON report | `reference/doctor.md` |
 | Keybindings and mouse actions | `usage/navigation.md` |
 | Settings screen behavior | `usage/settings.md` |
@@ -361,6 +362,7 @@ Keep a living table of areas, canonical pages, and owners in this guide:
 | anti-DPI | `networking/protocols.md`, `usage/settings.md`, `reference/configuration.md` | core |
 | traffic accounting | `usage/traffic.md`, `reference/protocol.md`, `architecture/go-core.md` | core |
 | memory footprint | `reference/memory.md` | core |
+| WARP overlay | `networking/warp.md`, `networking/dns.md` | networking |
 
 Update the table in the same change that adds, removes, or moves a page. When
 there is more than one maintainer, add `CODEOWNERS` for these areas. Until then,

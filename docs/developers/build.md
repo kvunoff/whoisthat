@@ -79,13 +79,24 @@ make lint-shell   # shellcheck over every tracked shell script
 make integration  # privileged netns suite
 make test-e2e     # real core in a temp XDG sandbox, read back through the CLI
 make test-core-e2e # raw IPC and real Xray without the Rust client
-make test-xray    # finalmask combinations against the pinned Xray binary
+make test-xray    # finalmask, TUN MTU and WARP chain against exact pinned Xray
+make test-fuzz    # fuzz targets (incl. FuzzParseWarpConfig in ./lib/warp)
 make test-ppa     # build a PPA source package and inspect the .deb contents
 make coverage     # Rust lcov + Go coverprofile with the same line floors as CI
 make docs         # VitePress build
 make docs-check   # docs names/links/versions vs the code
 make install      # install binaries, set capabilities, authorize the user
 ```
+
+`make test-xray` sets `WHOISTHAT_XRAY_REQUIRE_PIN=1` and includes
+`TestWarpConfigWithXray` (WARP `wireguard` + `noKernelTun: true` + `dialerProxy`
+chain) next to the finalmask/MTU tests. It requires `WHOISTHAT_XRAY_BIN` (or the
+discovered Xray binary) to be the **exact** `PinnedVersion` (`v26.11.9`): a
+missing binary or any other version fails the run (`t.Fatal`) instead of
+skipping. A plain `go test ./lib/xrayjson` skips `TestWarpConfigWithXray`
+(`t.Skip`) unless an exact-pin binary is supplied. `make test-fuzz` additionally
+runs `FuzzParseWarpConfig` in `./lib/warp`. Details and CI pinning are in
+[Testing](/developers/testing).
 
 The TUI needs **Rust 1.88 or newer** (`Cargo.toml` declares `rust-version`).
 Source builds (`make build`, `install.sh --from-source`) use `--locked`, so

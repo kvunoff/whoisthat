@@ -49,6 +49,18 @@ Bandwidth Monitor (RX: Green, TX: Red)
 
 The core owns the session totals and the session epoch. Reconnecting, switching profiles, reloading routing or toggling TUN starts a new epoch and resets the chart, totals and peaks.
 
+When the optional [Cloudflare WARP overlay](/networking/warp) is active, the Xray
+config contains two chained proxy-path outbounds: `warp-out` (the WireGuard
+outbound carrying your traffic to Cloudflare) and the carrier VPN outbound
+reached only through `warp-out`'s `sockopt.dialerProxy`. To avoid counting every
+byte twice (once as inner WireGuard traffic and again inside VPN encapsulation),
+the core classifies `warp-out` as `proxy` and a carrier used purely as that
+`dialerProxy` transport — not targeted by any routing rule or balancer and
+covered for defaults by a catch-all — as `other` (excluded from `proxy_up`/
+`proxy_down`). Provider JSON configs that use `dialerProxy` **without** WARP keep
+their previous classification, `direct` is unchanged, and profile latency tests
+(`test-profile`/`test-group`) measure the VPN profile directly without WARP.
+
 ### Interface & TUN Footer
 
 - **TUN State**: `TUN: active (<name>)` or `TUN: disabled`.
@@ -66,4 +78,5 @@ DNS queries handled internally by Xray, blocked (`blackhole`) destinations and t
 - [IPC & Wire Protocol](/reference/protocol)
 - [Split Tunneling](/usage/split-tunnel)
 - [Routing Rules](/networking/routing-rules)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Status JSON](/reference/status-json)

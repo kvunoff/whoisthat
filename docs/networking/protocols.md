@@ -15,12 +15,21 @@ and traffic-monitoring path.
 
 | Protocol | URI scheme | Common transports and features |
 | :--- | :--- | :--- |
-| **VLESS** | `vless://` | Reality, Vision, xHTTP (SplitHTTP), gRPC, WebSocket, HTTPUpgrade, QUIC, mKCP, TCP/TLS |
-| **VMess** | `vmess://` | TCP, WebSocket, gRPC, HTTPUpgrade, QUIC, mKCP, TLS, AEAD |
-| **Trojan** | `trojan://` | TLS, Reality, WebSocket, gRPC, HTTPUpgrade, QUIC, mKCP |
+| **VLESS** | `vless://` | Reality, Vision, xHTTP (SplitHTTP), gRPC, WebSocket, HTTPUpgrade, mKCP, TCP/TLS |
+| **VMess** | `vmess://` | TCP, WebSocket, gRPC, HTTPUpgrade, mKCP, TLS, AEAD |
+| **Trojan** | `trojan://` | TLS, Reality, WebSocket, gRPC, HTTPUpgrade, mKCP |
 | **Shadowsocks** | `ss://` | AEAD (AES-256-GCM, ChaCha20-Poly1305), Shadowsocks 2022 |
 | **SOCKS** | `socks://`, `socks5://`, `socks4://` | SOCKS5 with optional username/password; SOCKS4 is a legacy alias |
 | **Hysteria2** | `hysteria2://`, `hy2://` | Native QUIC, TLS, Salamander obfuscation, UDP port hopping |
+
+Transport availability follows the pinned Xray-core `v26.11.9` (verified with
+`xray run -test`): legacy `network: "http"`/`"h2"` (HTTP transport), `"h3"` and
+generic `"quic"` stream transports have been removed from that Xray release and
+fail config validation, while `"kcp"` (mKCP), `"raw"`, `"tcp"`, `"ws"`,
+`"websocket"`, `"grpc"`, `"httpupgrade"`, `"xhttp"` and `"splithttp"` still
+validate. Generic `network: "quic"` transport is unrelated to Hysteria2:
+Hysteria2 outbound uses `protocol: "hysteria"` with its own native QUIC stack
+and remains supported.
 
 ## Choosing a protocol
 
@@ -125,9 +134,18 @@ is described in [Settings Reference](/usage/settings).
 
 ## Not supported
 
-WireGuard and OpenVPN are not proxy protocols in this engine and are not
-imported from share links. Use a dedicated client for them. Plain HTTP proxies
-are also not a supported import format.
+- **WireGuard share-link import**: `wireguard://` URIs are not parsed as VPN
+  profiles and are not imported. OpenVPN is likewise unsupported, and plain HTTP
+  proxies are not a supported share-link import format. For OpenVPN or a
+  standalone WireGuard VPN tunnel, use a dedicated client.
+- **WireGuard inside the WARP overlay** (supported): WireGuard is used
+  internally as Xray's `wireguard` outbound for the optional
+  [Cloudflare WARP overlay](/networking/warp) — a separate WireGuard config
+  imported over IPC `set-warp` (client CLI/TUI import commands arrive in a
+  follow-up client change), not as a `wireguard://` profile.
+- **MASQUE and WARP-over-MASQUE**: pinned Xray `v26.11.9` includes MASQUE
+  (`masque` outbound/inbound and transport), but WARP over MASQUE and `masque`
+  profile import are not supported in this WARP stage.
 
 ## Validation
 
@@ -141,4 +159,5 @@ accepted.
 - [Routing](/usage/routing)
 - [Happ Routing Profiles](/networking/happ-routing)
 - [JSON Subscriptions](/networking/json-subscriptions)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Troubleshooting & FAQ](/reference/troubleshooting)
