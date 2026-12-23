@@ -47,6 +47,7 @@ fn unsupported_optional(app: &mut App, def: &SettingDef) -> bool {
     }
     let missing = match def.group {
         GroupId::AntiDpiMasks => app.anti_dpi.is_none(),
+        GroupId::Warp => app.warp.is_none(),
         _ => app.network_settings.is_none(),
     };
     if !missing {
@@ -54,6 +55,8 @@ fn unsupported_optional(app: &mut App, def: &SettingDef) -> bool {
     }
     if def.group == GroupId::AntiDpiMasks {
         anti_dpi_unsupported(app);
+    } else if def.group == GroupId::Warp {
+        app.msg("Running core does not support WARP; update whoisthat-core");
     } else {
         app.msg("Running core does not support network settings; restart it with the new binary");
     }
@@ -202,6 +205,7 @@ async fn apply_toggle(
                 app.msg(format!("Error: {e}"));
             }
         }
+        SettingsId::Warp => toggle_warp(app, client).await,
         SettingsId::AutoTestOnRefresh => {
             app.test_config.auto_test_on_subscribe = !app.test_config.auto_test_on_subscribe;
             cfg.auto_test_on_subscribe = app.test_config.auto_test_on_subscribe;
@@ -241,6 +245,18 @@ async fn apply_toggle(
             }
         }
         _ => unreachable!("non-toggle id in apply_toggle"),
+    }
+}
+
+/// Non-optimistic WARP toggle: the row changes on `WarpUpdated` (or a rejected
+/// `set-warp-failed` warning) rather than assuming the core accepted it.
+async fn toggle_warp(app: &mut App, client: &CoreClient) {
+    let Some(w) = app.warp.as_ref() else {
+        unsupported_optional(app, registry::by_id(SettingsId::Warp));
+        return;
+    };
+    if let Err(e) = client.set_warp(Some(!w.enabled), None, false).await {
+        app.msg(format!("Error: {e}"));
     }
 }
 
@@ -472,5 +488,118 @@ async fn apply_action(app: &mut App, def: &SettingDef, client: &CoreClient) {
                 .await;
         }
         _ => unreachable!("non-action id in apply_action"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_client::connection::{CoreConnection, CoreReadHalf};
+    use crate::core_client::protocol::{NetworkSettings, TestConfig, WarpState};
+    use std::time::Duration;
+    use tokio::net::UnixStream;
+
+    fn make_app() -> App {
+        App::new(
+            false,
+            false,
+            "warn".into(),
+            "http-get".into(),
+            "whoisthattun".into(),
+            false,
+            TestConfig::default(),
+        )
+    }
+
+    fn warp(enabled: bool) -> WarpState {
+        WarpState {
+            enabled,
+            active: false,
+            pending: false,
+            configured: true,
+            endpoint: String::new(),
+            addresses: Vec::new(),
+            mtu: 0,
+            error: String::new(),
+        }
+    }
+
+    fn fake_client() -> (CoreClient, CoreReadHalf, CoreReadHalf) {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_read, write) = CoreConnection::from_unix(client_stream).into_split();
+        let (peer_read, _) = CoreConnection::from_unix(server_stream).into_split();
+        (CoreClient::new(write), client_read, peer_read)
+    }
+
+    #[test]
+    fn warp_unsupported_only_when_warp_missing() {
+        let def = registry::by_id(SettingsId::Warp);
+        let mut app = make_app();
+        // Old core that already supports network settings but not WARP.
+        app.network_settings = Some(NetworkSettings::default());
+        assert!(unsupported_optional(&mut app, def));
+        let msg = app.last_msg.as_ref().map(|(m, _)| m.as_str()).unwrap_or("");
+        assert!(msg.contains("WARP"), "{msg}");
+        assert_eq!(
+            crate::ui::settings::value_for(SettingsId::Warp, &app),
+            "unsupported (core)"
+        );
+
+        app.warp = Some(warp(false));
+        app.last_msg = None;
+        assert!(!unsupported_optional(&mut app, def));
+        assert!(app.last_msg.is_none());
+    }
+
+    #[tokio::test]
+    async fn warp_toggle_on_old_core_sends_nothing() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let mut app = make_app();
+        app.network_settings = Some(NetworkSettings::default());
+
+        toggle_warp(&mut app, &client).await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), peer_read.recv())
+                .await
+                .is_err(),
+            "set-warp must not be sent to a core without WARP support"
+        );
+        assert!(app.warp.is_none());
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("does not support WARP"))
+        );
+    }
+
+    #[tokio::test]
+    async fn warp_toggle_sends_inverse_enabled_without_optimistic_mutation() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let mut app = make_app();
+        app.warp = Some(warp(false));
+
+        toggle_warp(&mut app, &client).await;
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for set-warp")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-warp");
+        assert_eq!(msg.data["enabled"], true);
+        assert!(msg.data.get("wireguard_config").is_none());
+        assert!(msg.data.get("private_key").is_none());
+        // Not optimistic: waits for `warp-updated` / `application-state`.
+        assert!(!app.warp.as_ref().unwrap().enabled);
+
+        app.apply_warp_state(warp(true));
+        assert!(app.warp.as_ref().unwrap().enabled);
+        toggle_warp(&mut app, &client).await;
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for set-warp off")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-warp");
+        assert_eq!(msg.data["enabled"], false);
+        assert!(app.warp.as_ref().unwrap().enabled);
     }
 }

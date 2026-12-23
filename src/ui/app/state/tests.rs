@@ -633,3 +633,45 @@ fn test_sync_routing_group_to_connected_skips_global_page() {
     assert_eq!(app.routing_group_index, 1);
     assert_eq!(app.routing_page_group_id(), 1);
 }
+
+#[test]
+fn apply_state_updates_and_cleans_warp() {
+    let mut app = make_app_with_profile();
+    assert!(app.warp.is_none());
+
+    app.apply_warp_state(WarpState {
+        enabled: true,
+        active: false,
+        pending: true,
+        configured: true,
+        endpoint: "engage.example.test:2408\x1b[2J".into(),
+        addresses: vec!["172.16.0.2/32\n".into()],
+        mtu: 1280,
+        error: "warn\x07".into(),
+    });
+    let w = app.warp.as_ref().unwrap();
+    assert_eq!(w.endpoint, "engage.example.test:2408[2J");
+    assert_eq!(w.addresses, vec!["172.16.0.2/32"]);
+    assert_eq!(w.error, "warn");
+
+    let state: ApplicationState = serde_json::from_value(serde_json::json!({
+        "groups": [],
+        "connection-status": {"connection": "disconnected"},
+        "warp": {"enabled": false, "configured": false}
+    }))
+    .unwrap();
+    app.apply_state(state);
+    assert_eq!(
+        app.warp.as_ref().map(|w| (w.enabled, w.configured)),
+        Some((false, false))
+    );
+
+    // Reattaching to an old core without WARP support clears stale state.
+    let state: ApplicationState = serde_json::from_value(serde_json::json!({
+        "groups": [],
+        "connection-status": {"connection": "disconnected"}
+    }))
+    .unwrap();
+    app.apply_state(state);
+    assert!(app.warp.is_none());
+}

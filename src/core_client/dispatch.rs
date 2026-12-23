@@ -53,6 +53,7 @@ pub enum CoreEvent {
     TestConfigUpdated(TestConfig),
     AntiDPIUpdated(AntiDPIConfig),
     NetworkSettingsUpdated(NetworkSettings),
+    WarpUpdated(WarpState),
     XrayProgress(XrayProgressNotification),
     ProfilesReordered {
         group_id: i32,
@@ -330,6 +331,11 @@ pub(crate) fn dispatch(msg: TcpMessage) -> CoreEvent {
                 NetworkSettingsUpdated,
                 |d| { CoreEvent::NetworkSettingsUpdated(d.config) }
             )
+        }
+        "warp-updated" => {
+            try_dispatch!(msg, "warp-updated", WarpUpdated, |d| {
+                CoreEvent::WarpUpdated(d.state)
+            })
         }
         "xray-progress" => {
             try_dispatch!(msg, "xray-progress", XrayProgressNotification, |d| {
@@ -767,6 +773,20 @@ mod tests {
             assert_eq!(p.total, 30);
         } else {
             panic!("expected TestProgress");
+        }
+    }
+
+    #[test]
+    fn test_dispatch_warp_updated() {
+        let event = dispatch(make_msg(
+            "warp-updated",
+            json!({"state": {"enabled": true, "configured": true, "pending": true}}),
+        ));
+        match event {
+            CoreEvent::WarpUpdated(w) => {
+                assert!(w.enabled && w.pending && !w.active && w.configured);
+            }
+            other => panic!("expected WarpUpdated, got {other:?}"),
         }
     }
 
