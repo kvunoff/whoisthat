@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"sort"
@@ -74,6 +75,123 @@ func ResolveDomain(domain string, dnsServers []string) (*ResolvedIPs, error) {
 	return result, nil
 }
 
+// strictResolveTimeout bounds a ResolveDomainNoFallback call. Tests override it.
+var strictResolveTimeout = 5 * time.Second
+
+// ResolveDomainNoFallback resolves domain using only dnsServers within the
+// strict budget, never falling back to the system resolver.
+func ResolveDomainNoFallback(ctx context.Context, domain string, dnsServers []string) (*ResolvedIPs, error) {
+	if ip := net.ParseIP(domain); ip != nil {
+		result := &ResolvedIPs{}
+		if ip.To4() != nil {
+			result.IPv4 = []string{domain}
+		} else {
+			result.IPv6 = []string{domain}
+		}
+		return result, nil
+	}
+	if len(dnsServers) == 0 {
+		return nil, fmt.Errorf("no configured DNS servers for strict resolution")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, strictResolveTimeout)
+	defer cancel()
+
+	type queryResult struct {
+		recordType uint16
+		ips        []string
+	}
+	queriesPerServer := 2 // A and AAAA
+	total := len(dnsServers) * queriesPerServer
+	results := make(chan queryResult, total) // buffered so no goroutine blocks after early return
+
+	for _, server := range dnsServers {
+		addr := dnsServerAddr(server)
+		for _, rt := range []uint16{dns.TypeA, dns.TypeAAAA} {
+			go func(addr string, recordType uint16) {
+				ips, err := queryDNSServerContext(ctx, domain, addr, recordType)
+				if err != nil {
+					logger.Debugf("strict DNS query to %s failed: %v", addr, err)
+					results <- queryResult{recordType: recordType}
+					return
+				}
+				results <- queryResult{recordType: recordType, ips: ips}
+			}(addr, rt)
+		}
+	}
+
+	ipSet4 := make(map[string]bool)
+	ipSet6 := make(map[string]bool)
+	received := 0
+collect:
+	for received < total {
+		select {
+		case r := <-results:
+			received++
+			for _, ip := range r.ips {
+				if r.recordType == dns.TypeA {
+					ipSet4[ip] = true
+				} else {
+					ipSet6[ip] = true
+				}
+			}
+		case <-ctx.Done():
+			break collect
+		}
+	}
+
+	result := &ResolvedIPs{}
+	for ip := range ipSet4 {
+		result.IPv4 = append(result.IPv4, ip)
+	}
+	for ip := range ipSet6 {
+		result.IPv6 = append(result.IPv6, ip)
+	}
+	sort.Strings(result.IPv4)
+	sort.Strings(result.IPv6)
+
+	if len(result.IPv4) == 0 && len(result.IPv6) == 0 {
+		return nil, fmt.Errorf("no IPs resolved via configured DNS servers")
+	}
+	return result, nil
+}
+
+func queryDNSServerContext(ctx context.Context, domain, addr string, recordType uint16) ([]string, error) {
+	msg := new(dns.Msg)
+	msg.SetQuestion(dns.Fqdn(domain), recordType)
+	msg.RecursionDesired = true
+	msg.SetEdns0(4096, false) // Disable DNS cookies
+
+	udpClient := &dns.Client{Net: "udp"}
+	resp, _, err := udpClient.ExchangeContext(ctx, msg, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.Truncated {
+		tcpClient := &dns.Client{Net: "tcp"}
+		resp, _, err = tcpClient.ExchangeContext(ctx, msg, addr)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var ips []string
+	for _, answer := range resp.Answer {
+		switch recordType {
+		case dns.TypeA:
+			if a, ok := answer.(*dns.A); ok {
+				ips = append(ips, a.A.String())
+			}
+		case dns.TypeAAAA:
+			if a, ok := answer.(*dns.AAAA); ok {
+				ips = append(ips, a.AAAA.String())
+			}
+		}
+	}
+	return ips, nil
+}
+
 func ResolveDomainIpv4(domain string, dnsServers []string) ([]string, error) {
 	r, err := ResolveDomain(domain, dnsServers)
 	if err != nil {
@@ -87,7 +205,11 @@ func ResolveDomainIpv4(domain string, dnsServers []string) ([]string, error) {
 
 // dnsServerAddr joins a configured resolver IP with the DNS port. IPv6
 // literals must be bracketed, which plain string concatenation does not do.
+// Explicit host:port entries are passed through unchanged.
 func dnsServerAddr(server string) string {
+	if _, _, err := net.SplitHostPort(server); err == nil {
+		return server
+	}
 	return net.JoinHostPort(server, "53")
 }
 
