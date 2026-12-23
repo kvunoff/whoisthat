@@ -165,6 +165,8 @@ type ApplicationState struct {
 	TestConfig      TestConfig      `json:"test_config,omitzero"`
 	AntiDPI         AntiDPIConfig   `json:"anti_dpi"`
 	NetworkSettings NetworkSettings `json:"network_settings,omitzero"`
+	// Warp is present on cores supporting set-warp and absent on older cores.
+	Warp *WarpState `json:"warp,omitempty"`
 	// ConfigStatus and DBStatus drive the "restore settings" button: a corrupt
 	// config or an unreadable database is reported here instead of failing
 	// silently.

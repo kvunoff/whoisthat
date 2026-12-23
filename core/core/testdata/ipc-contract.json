@@ -21,7 +21,8 @@
       "config-state",
       "db-snapshots",
       "state-profile-summary",
-      "group-profiles"
+      "group-profiles",
+      "warp"
     ],
     "proxy_ports": {
       "socks_port": 3090,
@@ -173,6 +174,17 @@
         "2620:fe::fe"
       ]
     },
+    "warp": {
+      "enabled": true,
+      "active": true,
+      "configured": true,
+      "endpoint": "engage.cloudflareclient.com:2408",
+      "addresses": [
+        "172.16.0.2/32",
+        "2606:4700:110:8000::2/128"
+      ],
+      "mtu": 1280
+    },
     "config_status": {
       "state": "ok",
       "error": "none"
@@ -208,7 +220,8 @@
       "config-state",
       "db-snapshots",
       "state-profile-summary",
-      "group-profiles"
+      "group-profiles",
+      "warp"
     ],
     "proxy_ports": {
       "socks_port": 3090,
@@ -343,6 +356,17 @@
         "9.9.9.9",
         "2620:fe::fe"
       ]
+    },
+    "warp": {
+      "enabled": true,
+      "active": true,
+      "configured": true,
+      "endpoint": "engage.cloudflareclient.com:2408",
+      "addresses": [
+        "172.16.0.2/32",
+        "2606:4700:110:8000::2/128"
+      ],
+      "mtu": 1280
     },
     "config_status": {
       "state": "ok",
@@ -579,6 +603,12 @@
       "auto_test_on_subscribe": true
     }
   },
+  "set_warp_import_request": {
+    "wireguard_config": "[Interface]\nPrivateKey = ...\n"
+  },
+  "set_warp_request": {
+    "enabled": false
+  },
   "status_changed": {
     "connection": "connected",
     "profile": {
@@ -713,5 +743,29 @@
   "update_subscription_request": {
     "group_id": 3,
     "progress": true
+  },
+  "warp_state": {
+    "enabled": true,
+    "active": true,
+    "configured": true,
+    "endpoint": "engage.cloudflareclient.com:2408",
+    "addresses": [
+      "172.16.0.2/32",
+      "2606:4700:110:8000::2/128"
+    ],
+    "mtu": 1280
+  },
+  "warp_updated": {
+    "state": {
+      "enabled": true,
+      "active": true,
+      "configured": true,
+      "endpoint": "engage.cloudflareclient.com:2408",
+      "addresses": [
+        "172.16.0.2/32",
+        "2606:4700:110:8000::2/128"
+      ],
+      "mtu": 1280
+    }
   }
 }

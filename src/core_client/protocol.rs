@@ -276,6 +276,9 @@ pub struct ApplicationState {
         skip_serializing_if = "Option::is_none"
     )]
     pub network_settings: Option<NetworkSettings>,
+    /// WARP overlay state. `None` means the running core predates `set-warp`.
+    #[serde(rename = "warp", default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<WarpState>,
     /// How config.json was read; drives the one-click settings restore.
     #[serde(rename = "config_status", default)]
     pub config_status: ConfigStatus,
@@ -563,6 +566,42 @@ pub struct SetNetworkSettingsData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkSettingsUpdated {
     pub config: NetworkSettings,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WarpState {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pending: bool,
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub mtu: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SetWarpData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wireguard_config: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WarpUpdated {
+    pub state: WarpState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -853,6 +892,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
+}
+
 fn is_zero_i64(value: &i64) -> bool {
     *value == 0
 }
@@ -952,6 +995,48 @@ mod tests {
     }
 
     #[test]
+    fn warp_state_decodes_minimal_and_omits_zero_fields() {
+        let state: WarpState = serde_json::from_str(r#"{"enabled":false,"configured":false}"#)
+            .expect("decode minimal WarpState");
+        assert!(!state.enabled && !state.active && !state.pending && !state.configured);
+        let encoded = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({"enabled": false, "configured": false})
+        );
+        assert!(is_zero_i32(&0));
+        assert!(!is_zero_i32(&1280));
+    }
+
+    #[test]
+    fn set_warp_data_serializes_some_false_and_skips_absent() {
+        let off = SetWarpData {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&off).unwrap(),
+            serde_json::json!({"enabled": false})
+        );
+        let absent: SetWarpData = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            serde_json::to_value(&absent).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn application_state_without_warp_still_decodes() {
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../core/core/testdata/ipc-contract.json"))
+                .unwrap();
+        let mut state = fixtures["application_state"].clone();
+        state.as_object_mut().unwrap().remove("warp");
+        let decoded: ApplicationState = serde_json::from_value(state).unwrap();
+        assert!(decoded.warp.is_none());
+    }
+
+    #[test]
     fn group_defaults_keep_auto_update_enabled() {
         let group: Group = serde_json::from_str(r#"{"id":1,"name":"Old"}"#).expect("decode group");
         assert!(!group.sub_auto_update_disabled);
@@ -1021,6 +1106,10 @@ mod tests {
         assert_ipc_roundtrip::<AntiDPIUpdated>(&fixtures, "anti_dpi_updated");
         assert_ipc_roundtrip::<SetNetworkSettingsData>(&fixtures, "set_network_settings_request");
         assert_ipc_roundtrip::<NetworkSettingsUpdated>(&fixtures, "network_settings_updated");
+        assert_ipc_roundtrip::<WarpState>(&fixtures, "warp_state");
+        assert_ipc_roundtrip::<SetWarpData>(&fixtures, "set_warp_request");
+        assert_ipc_roundtrip::<SetWarpData>(&fixtures, "set_warp_import_request");
+        assert_ipc_roundtrip::<WarpUpdated>(&fixtures, "warp_updated");
         assert_ipc_roundtrip::<SetAutoconnectData>(&fixtures, "set_autoconnect_request");
         assert_ipc_roundtrip::<TestConfigUpdated>(&fixtures, "test_config_updated");
         assert_ipc_roundtrip::<TrafficSample>(&fixtures, "traffic_sample");

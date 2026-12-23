@@ -244,6 +244,24 @@ func ipcContractFixtures() map[string]any {
 		SizeBytes:  4096,
 		ModifiedAt: 1712345678,
 	}}}
+	groupProfiles := GroupProfiles{
+		GroupID:  3,
+		Offset:   0,
+		Limit:    200,
+		Total:    1,
+		Profiles: []Profile{profile},
+	}
+
+	warpState := WarpState{
+		Enabled:    true,
+		Active:     true,
+		Configured: true,
+		Endpoint:   "engage.cloudflareclient.com:2408",
+		Addresses:  []string{"172.16.0.2/32", "2606:4700:110:8000::2/128"},
+		MTU:        1280,
+	}
+	applicationState.Warp = &warpState
+	applicationState.IPCFeatures = append(applicationState.IPCFeatures, "warp")
 	summaryState := applicationState
 	summaryState.ProfilesOmitted = true
 	summaryState.Groups = []GroupWithProfiles{{
@@ -252,13 +270,6 @@ func ipcContractFixtures() map[string]any {
 		ProfileCount:    1,
 		RoutingProfiles: []RoutingProfileInfo{routingProfile},
 	}}
-	groupProfiles := GroupProfiles{
-		GroupID:  3,
-		Offset:   0,
-		Limit:    200,
-		Total:    1,
-		Profiles: []Profile{profile},
-	}
 
 	return map[string]any{
 		"operation_result":             OperationResult{Operation: "enable-tun", ConnectionStatus: proxyStatus, Error: &Warning{Key: "enable-tun-failed", Content: "test failure"}},
@@ -281,6 +292,10 @@ func ipcContractFixtures() map[string]any {
 		"anti_dpi_updated":             AntiDPIUpdated{Config: applicationState.AntiDPI},
 		"set_network_settings_request": SetNetworkSettingsData{Config: networkSettings},
 		"network_settings_updated":     NetworkSettingsUpdated{Config: networkSettings},
+		"warp_state":                   warpState,
+		"set_warp_request":             SetWarpData{Enabled: ipcContractPtr(false)},
+		"set_warp_import_request":      SetWarpData{WireGuardConfig: "[Interface]\nPrivateKey = ...\n"},
+		"warp_updated":                 WarpUpdated{State: warpState},
 		"set_autoconnect_request":      SetAutoconnectData{Enabled: true, GroupId: 3, ProfileId: 7, Mode: "tun"},
 		"test_config_updated":          TestConfigUpdated{Config: testConfig},
 		"traffic_sample":               trafficSample,
