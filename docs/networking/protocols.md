@@ -141,8 +141,8 @@ is described in [Settings Reference](/usage/settings).
 - **WireGuard inside the WARP overlay** (supported): WireGuard is used
   internally as Xray's `wireguard` outbound for the optional
   [Cloudflare WARP overlay](/networking/warp) — a separate WireGuard config
-  imported over IPC `set-warp` (client CLI/TUI import commands arrive in a
-  follow-up client change), not as a `wireguard://` profile.
+  imported with `whoisthat warp import <file>` (which sends IPC `set-warp`), not
+  as a `wireguard://` profile.
 - **MASQUE and WARP-over-MASQUE**: pinned Xray `v26.11.9` includes MASQUE
   (`masque` outbound/inbound and transport), but WARP over MASQUE and `masque`
   profile import are not supported in this WARP stage.

@@ -45,6 +45,7 @@ the [CLI Reference](/reference/cli).
 | Network | Leak protection | Kill Switch, Split tunnel |
 | Network | DNS | DNS servers |
 | Network | Anti-DPI masks | Fragment and Noise rows |
+| Network | WARP | WARP |
 
 Autostart cycles through the backends detected on the host; the available
 backends and their behavior are described in
@@ -60,6 +61,40 @@ The **Anti-DPI masks** group adds global Xray fragmentation and UDP noise. It
 takes effect on the next connect; an active connection keeps its current masks.
 Provider masks always win. The mask fields and their precedence are owned by
 [Supported Protocols & Transports](/networking/protocols).
+
+### WARP
+
+The **WARP** group in **Network** holds one toggle, **WARP** (CLI key `warp`),
+for the optional [Cloudflare WARP overlay](/networking/warp) (`VPN → WARP`).
+Profile import is **not** done in the TUI: import a WireGuard profile from the
+CLI with `whoisthat warp import <file>` first, then enable it here or with
+`whoisthat settings set warp on`.
+
+The row shows these values, in priority order:
+
+| Row value | Meaning |
+| :--- | :--- |
+| `unsupported (core)` | The running core predates WARP (`application-state.warp` is absent), even if it already supports TUN/DNS network settings. The toggle cannot be activated and never sends `set-warp` to that core. Restart the core with a newer binary. |
+| `error: <message>` | The saved `warp.json` could not be read, decrypted or validated. Shown ahead of `on`/`off` or `not configured`. Recover with `whoisthat warp clear` (see [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson)). |
+| `not configured` | Supported core, but no WARP profile is saved. Run `whoisthat warp import <file>` in a terminal. |
+| `○ off` / `● on` | Saved enable intent (`off` or `on`). You can toggle `on` only after importing a profile. |
+
+When connected and the saved setting or profile differs from the active session,
+the row appends `(saved, applies on next connect)`. Changes apply on your **next
+`connect`**: an active connection keeps its `connect`-time WARP snapshot, and
+live reloads (TUN toggle, routing reload, split-tunnel changes) keep using that
+snapshot. After you reconnect, `active` updates and the pending note clears.
+
+Toggling with <kbd>Enter</kbd> or <kbd>Space</kbd> sends `set-warp` without
+optimistically changing the row: the value updates when the core's reply or
+`application-state` arrives, and the TUI confirms with `WARP updated (applies on
+next connect)`. If the core rejects the change with `set-warp-failed` (for example
+enabling before importing a profile, or in a read-only database), the row stays
+at the core's real value and a `Warning: ...` toast shows the reason.
+
+Like the rest of WARP, `● on` (and session `active`) is not a handshake health
+check: WireGuard handshakes happen lazily on first traffic, so `active` alone does
+not prove traffic is reaching Cloudflare.
 
 `RUST_LOG` or `WHOISTHAT_LOG_LEVEL` overrides the TUI logging rows for one
 session without writing to `config.toml`.
@@ -77,7 +112,8 @@ session without writing to `config.toml`.
 cycles a choice, opens the text editor, or runs the **Reset HWID** action.
 Editable rows are marked with `✎`. Changes are saved immediately to
 `~/.config/whoisthat/config.toml` (TUI options) and synchronized over IPC to
-`~/.config/whoisthat/config.json` (core options). The daemon is authoritative
+`~/.config/whoisthat/config.json` (core options; WARP state instead lives in
+encrypted `db/warp.json`). The daemon is authoritative
 for core values: the screen follows its replies rather than applying changes
 optimistically.
 

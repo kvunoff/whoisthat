@@ -31,7 +31,7 @@ whoisthat/
 │   │   ├── client.rs   ← Session (request-id correlation, spawn policy, timeouts)
 │   │   ├── resolve.rs  ← group/profile/routing-profile selectors
 │   │   ├── output.rs   ← JSON/human output, masking, tables
-│   │   └── commands/   ← status, connection, core, profiles, subs, routing, tests, settings, logs, hwid, autostart, links, doctor
+│   │   └── commands/   ← status, connection, core, profiles, subs, routing, tests, settings, warp, logs, hwid, autostart, links, doctor
 │   ├── runner/         ← per-user fork server: frame protocol, socket server, PTY helpers
 │   ├── bin/whoisthat-runner.rs ← runner entry point (separate binary)
 │   ├── doctor/         ← System & capability diagnostics (`whoisthat doctor`)

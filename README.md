@@ -48,6 +48,7 @@ WhoisThat runs a local SOCKS5/HTTP proxy or a system-wide TUN interface from a t
 - **Anti-DPI.** Editable TLS-hello fragmentation and UDP noise on top of Xray `finalmask`, with provider mask passthrough.
 - **Subscriptions and routing.** Happ routing profiles, JSON subscriptions, provider auto-update and a single first-match routing engine.
 - **DNS and leak protection.** DNS hijack, FakeDNS, an independent kill-switch and IPv6 leak prevention.
+- **Cloudflare WARP overlay.** Chain an imported Cloudflare WARP WireGuard profile after the VPN (`VPN → WARP`), toggleable via CLI or TUI.
 - **Encrypted state.** Profiles, subscriptions and custom rules are stored locally with AES-256-GCM.
 - **Terminal workflow.** Braille traffic charts, `wit://` imports and NDJSON status for Waybar/Polybar.
 

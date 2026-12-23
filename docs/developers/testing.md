@@ -28,7 +28,7 @@ cargo test
 * **Traffic History** (`src/ui/traffic.rs`): 60-second time-based buffer, session-epoch reset, totals read from core snapshots, dynamic max-Y scale calculations.
 * **Deep Links** (`src/deeplink/`): Scheme parser validation for `wit://sub`, `wit://import`, `wit://toggle`, and raw proxy URIs, plus desktop entry/icon generation.
 * **Terminal Launch** (`src/terminal.rs`): Terminal detection order, per-emulator flags, explicit `terminal`/`$TERMINAL` prefixes, and system-default fallbacks.
-* **CLI** (`src/cli/`): clap definition consistency, legacy alias normalization, selector resolution, settings validation, log parsing, secret masking, and fake-core request-id correlation.
+* **CLI** (`src/cli/`): clap definition consistency, legacy alias normalization, selector resolution, settings validation, log parsing, secret masking, fake-core request-id correlation, and WARP commands/settings prechecks (`unsupported` before sending `set-warp` on old cores, `warp status` never spawning a core, `warp import -` stdin/size checks, `settings get/toggle warp` error priority). WARP TUI unit tests cover `WarpUpdated`/`apply_warp_state` label sanitization, non-optimistic toggles and `unsupported (core)` when `network_settings` exists without `warp`.
 
 ### Go Core Test Suite
 

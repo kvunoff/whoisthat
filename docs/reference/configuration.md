@@ -215,6 +215,7 @@ IPC; local keys are written to `config.toml`.
 | `hwid-enabled`, `user-agent` | core (`config.json`) | subscription headers |
 | `test.concurrency`, `test.timeout`, `test.samples`, `test.endpoint`, `test.auto-on-subscribe` | core (`config.json` → `test-config`) | sanitized by the daemon; the CLI re-reads state afterwards |
 | `anti-dpi.fragment.enabled`, `anti-dpi.fragment.packets`, `anti-dpi.fragment.length`, `anti-dpi.fragment.interval`, `anti-dpi.noise.enabled`, `anti-dpi.noise.type`, `anti-dpi.noise.packet`, `anti-dpi.noise.delay` | core (`config.json` → `anti-dpi`) | applies on the next connect; `noise.packet` depends on `noise.type`; sanitized by the daemon |
+| `warp` | core (`application-state.warp` / `set-warp`, saved in encrypted `db/warp.json` — **not** in `config.json` or `config.toml`) | `CoreOptional` boolean (`true`/`false`, `on`/`off`); applies on the next connect. `set`/`toggle` fail with an `unsupported` error on a core without WARP while `get` prints `"unsupported"` (exit `0`); `get`/`toggle` fail when `warp.error` is non-empty. Profile import/deletion/status: `whoisthat warp` ([CLI Reference](/reference/cli#cloudflare-warp)). |
 | `theme`, `show-ip`, `log-enabled`, `log-level`, `terminal`, `test-method` | TUI (`config.toml`) | |
 | `core.host`, `core.port`, `core.use-tcp`, `core.socket` | TUI (`config.toml`) | affects the next CLI/TUI connection |
 
@@ -299,11 +300,23 @@ Properties of `warp.json`:
   `0600`, written atomically (temp file + `fsync` + rename + directory `fsync`).
   No special migration runs: the file is created encrypted on first save and is
   absent while no profile is configured.
-- **Management in this stage**: via the IPC `set-warp` command and read through
-  `application-state.warp` (schemas in [IPC & Wire Protocol](/reference/protocol)).
-  There is **no** `warp` key in `whoisthat settings` and no `whoisthat warp`
-  CLI command yet — client CLI/TUI controls arrive in the follow-up client
-  update. Recovery below likewise uses `set-warp` or a database snapshot restore.
+- **Client and IPC management**: clients read state from `application-state.warp`
+  and write through IPC `set-warp` (wire schemas in
+  [IPC & Wire Protocol](/reference/protocol)). The CLI and TUI expose it as:
+  - `whoisthat settings get/set/toggle/list warp` and the TUI **Network → WARP →
+    WARP** toggle: this `warp` key is a `CoreOptional` core setting backed by
+    `warp.json`, **not** a key in `config.json` or `config.toml`. On an old core
+    without `application-state.warp` the client prechecks support before sending
+    `set-warp` and reports `unsupported` (CLI) or `unsupported (core)` (TUI).
+  - `whoisthat warp import <file>` (or `whoisthat warp import -` for stdin):
+    validates non-empty, ≤ 16 KiB input before connecting, then imports it with
+    `enabled` omitted (keeps saved intent; a first import defaults to disabled).
+  - `whoisthat warp clear`: disables WARP and deletes `warp.json` (idempotent).
+  - `whoisthat warp status [--json]`: read-only status (`Session::open`, never
+    spawns a core); shows `error` with priority and never prints keys.
+
+  Command syntax, flags, exit codes and `--json` output are owned by
+  [CLI Subcommands & Flags](/reference/cli#cloudflare-warp).
 - **Next-connect semantics**: `set-warp` writes only saved state; an active
   session keeps its `connect`-time snapshot and reloads reuse it. New settings
   apply on the next `connect` (`application-state.warp.pending` signals that
@@ -349,19 +362,20 @@ only `warp.json` via `clear`.
 
 ### Recovering a corrupted `warp.json`
 
-1. **Delete the damaged WARP file over IPC**: send `set-warp` with
-   `{"clear": true}` (or have your IPC client issue it). `clear` runs before
-   `LoadWarp`, is idempotent, removes only `warp.json`, and works on corrupted
-   or undecryptable files and in a read-only/degraded DB. Do not combine `clear`
-   with `enabled` or `wireguard_config` (rejected with `set-warp-failed`).
+1. **Delete the damaged WARP file**: run `whoisthat warp clear` (or send `set-warp`
+   `{"clear": true}` from a custom IPC client). `clear` runs before `LoadWarp`, is
+   idempotent, removes only `warp.json`, and works on corrupted or undecryptable
+   files and in a read-only/degraded DB. Over raw IPC, do not combine `clear` with
+   `enabled` or `wireguard_config` (rejected with `set-warp-failed`).
 2. **Clear the read-only flag if decryption failed**: deleting the file does not
-   reset the DB degraded flag. Restart the core (for example `whoisthat core
-   restart`) or restore a database snapshot so `db_status` returns to `ok`.
-   Then verify `db_status` before importing.
-3. **Import a valid WireGuard profile again** via `set-warp`
-   (`wireguard_config` plus `enabled: true` as desired). Alternatively, if you
-   prefer a known-good backup over deleting, restore the database snapshot first
-   (see [Maintenance](/guide/maintenance#manual-database-restore)).
+   reset the DB degraded flag. Restart the core (`whoisthat core restart`) or
+   restore a database snapshot so `db_status` returns to `ok`. Then verify
+   `db_status` before importing.
+3. **Import a valid WireGuard profile again**: run `whoisthat warp import <file>`
+   and enable it with `whoisthat settings set warp on` (or over IPC `set-warp` with
+   `wireguard_config` plus `enabled: true`). Alternatively, if you prefer a
+   known-good backup over deleting, restore the database snapshot first (see
+   [Maintenance](/guide/maintenance#manual-database-restore)).
 
 ### Daily snapshots and WARP state
 

@@ -250,7 +250,11 @@ Reply and broadcast matrix:
 broadcast. A client that does not send `set-warp` never receives `warp-updated`,
 so older TUI/CLI peers never see an unknown `msg` (which an older TUI would treat
 as an error event). No new `warp-*` broadcast notification or `warn` key is
-introduced for connections.
+introduced for connections. The reference Rust client consumes this contract
+without any wire changes: the TUI handles request-scoped `warp-updated` on its
+shared connection and also applies the follow-up broadcast `application-state`,
+while CLI `Session::set_warp` matches `warp-updated`/`set-warp-failed` by request
+`id` and skips broadcast `application-state` frames.
 
 Error `warn` keys used by WARP paths:
 
