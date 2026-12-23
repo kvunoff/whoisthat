@@ -17,6 +17,7 @@ import (
 	tunmode "whoisthat-core/lib/proxy/tun"
 	"whoisthat-core/lib/proxy/xray"
 	"whoisthat-core/lib/traffic"
+	"whoisthat-core/lib/xrayjson"
 	"whoisthat-core/structs"
 	"whoisthat-core/utils"
 )
@@ -90,6 +91,10 @@ type ProxyManager struct {
 	// kill-switch allowlist).
 	preStartMu sync.RWMutex
 	onPreStart PreStartFunc
+
+	// activeWarp is the lock-free session WARP snapshot (warpSnapshotBox).
+	// Read by GetWarpState without p.mu so application-state never blocks on Connect.
+	activeWarp atomic.Value
 
 	// directTargets: destinations of direct-outbound rules, accepted by the
 	// armed kill-switch. Refreshed on connect and on every routing reload.
@@ -167,6 +172,7 @@ func (p *ProxyManager) Init() {
 	p.StatusChanged = make(chan structs.ProxyStatus, 8)
 	p.StatsChanged = make(chan structs.TrafficSample, 1)
 	p.trafficSnapshot.Store(structs.TrafficSample{})
+	p.activeWarp.Store(warpSnapshotBox{})
 	p.testConfig = structs.TestConfig{
 		Concurrency:    16,
 		TimeoutSeconds: 5,
@@ -303,6 +309,7 @@ func (p *ProxyManager) watchExit(done chan struct{}, gen uint64, exited <-chan e
 				p.mu.Unlock()
 				return
 			}
+			p.clearActiveWarp()
 			p.setStatusLocked(structs.ProxyStatus{
 				Connection: "disconnected",
 				Reason:     reason,
@@ -338,7 +345,7 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	p.tunActive.Store(tunEnabled)
 	p.tunName = tunName
 
-	if p.core.IsRunning() {
+	if p.core != nil && p.core.IsRunning() {
 		p.core.Stop()
 	}
 
@@ -347,20 +354,50 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	// and all of them raced on the swapped field reading the latest Exited.
 	p.retireExitWatcher()
 
-	if p.status.Connection == "connected" {
-		p.setStatusLocked(structs.ProxyStatus{
-			Connection: "disconnected",
-		})
+	wasConnected := p.status.Connection == "connected"
+	p.setStatusLocked(structs.ProxyStatus{Connection: "disconnected"})
+	if wasConnected && p.StatusChanged != nil {
 		select {
 		case p.StatusChanged <- p.status:
 		default:
 		}
 	}
+	p.clearActiveWarp()
+
+	// Retire the previous sampler and release its StatsService port up front,
+	// even when p.core was not running (e.g. after a failed reload).
+	p.stopMeter()
+	if p.statsApiPort != 0 {
+		if p.portPool != nil {
+			p.portPool.ReleasePort(p.statsApiPort)
+		}
+		p.statsApiPort = 0
+	}
 
 	app_config := appconfig.GetConfig()
 
-	// Default 0 → ss-based fallback. Set to a portPool port on the xray path.
-	apiPort := 0
+	// Load and strictly resolve WARP before assembling the config: a corrupt
+	// warp.json or an unresolvable WARP endpoint fails closed (no Xray start).
+	warpEnabled := false
+	var origWarpRec structs.WarpRecord
+	var warpResolvedProf structs.WarpProfile
+	var warpHosts map[string][]string
+	if p.DB != nil {
+		rec, found, err := p.DB.LoadWarp()
+		if err != nil {
+			return fmt.Errorf("warp load failed: %w", err)
+		}
+		if found && rec.Enabled {
+			prof, hosts, err := resolveWarpProfileEndpoint(rec.Profile, app_config.DnsServers)
+			if err != nil {
+				return fmt.Errorf("warp endpoint: %w", err)
+			}
+			warpEnabled = true
+			origWarpRec = rec
+			warpResolvedProf = prof
+			warpHosts = hosts
+		}
+	}
 
 	tunArg := ""
 	if tunEnabled {
@@ -371,27 +408,36 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	// (pool exhausted) we fall back to ss-based stats — apiPort stays 0,
 	// which disables injection of the api inbound/outbound and routes the
 	// collector to the legacy ss -tie path. The port is released in Stop().
-	allocated, apiErr := p.portPool.GetPort()
-	if apiErr != nil {
-		logger.Warnf("stats: port pool exhausted, falling back to ss -tie: %v", apiErr)
-	} else {
-		apiPort = allocated
+	apiPort := 0
+	if p.portPool != nil {
+		allocated, apiErr := p.portPool.GetPort()
+		if apiErr != nil {
+			logger.Warnf("stats: port pool exhausted, falling back to ss -tie: %v", apiErr)
+		} else {
+			apiPort = allocated
+		}
 	}
+	releaseAPIOnError := true
+	defer func() {
+		if releaseAPIOnError && apiPort != 0 && p.portPool != nil {
+			p.portPool.ReleasePort(apiPort)
+		}
+	}()
 
 	var xray_config []byte
 	var profileIPs []string
 	var selection structs.RoutingSelection
+	var mergedHosts map[string][]string
+	carrierTag := "proxy"
 
 	if profile.Managed && p.DB != nil {
 		// JSON subscription: the provider config is the routing baseline and
 		// manual rules are prepended by xrayjson.Prepare.
 		ips, hosts, err := p.managedSource(profile)
 		if err != nil {
-			if p.portPool != nil && apiPort != 0 {
-				p.portPool.ReleasePort(apiPort)
-			}
 			return err
 		}
+		mergedHosts = mergeBootstrapHosts(hosts, warpHosts)
 		profileIPs = ips
 		manual, _, _ := p.DB.LoadEffectiveManualRouting(profile.GroupId)
 		geoDir, _ := p.DB.ResolveGroupGeoDir(profile.GroupId)
@@ -400,16 +446,18 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 			Config:         manual,
 			Source:         "manual",
 			GeoDir:         geoDir,
-			BootstrapHosts: hosts,
+			BootstrapHosts: mergedHosts,
 		}
-		p.bootstrapHosts = hosts
+		p.bootstrapHosts = mergedHosts
 
-		cfg, _, err := p.prepareManagedConfig(profile, app_config.SocksPort, app_config.HttpPort, tunArg, apiPort, geoDir, manual, hosts)
+		cfg, proxyTags, err := p.prepareManagedConfig(profile, app_config.SocksPort, app_config.HttpPort, tunArg, apiPort, geoDir, manual, mergedHosts)
 		if err != nil {
-			if p.portPool != nil && apiPort != 0 {
-				p.portPool.ReleasePort(apiPort)
-			}
 			return err
+		}
+		if len(proxyTags) == 1 {
+			carrierTag = proxyTags[0]
+		} else {
+			carrierTag = ""
 		}
 		xray_config = cfg
 		logger.Infof("routing: provider JSON (%d outbounds, %d manual rules, source=manual)",
@@ -418,9 +466,6 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 		var err error
 		xray_config, err = lib.ParseUriWithTun(profile.Uri, app_config.SocksPort, app_config.HttpPort, tunArg, app_config.TunMTU)
 		if err != nil {
-			if p.portPool != nil && apiPort != 0 {
-				p.portPool.ReleasePort(apiPort)
-			}
 			return err
 		}
 
@@ -444,16 +489,28 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 			} else {
 				selection = sel
 			}
-			selection.BootstrapHosts = bootstrapHosts(profile.Address, profileIPs)
+			selection.BootstrapHosts = mergeBootstrapHosts(bootstrapHosts(profile.Address, profileIPs), warpHosts)
+			mergedHosts = selection.BootstrapHosts
 
 			prevOutboundsCount := countOutbounds(xray_config)
 			xray_config, err = injectRoutingConfig(xray_config, selection, tunEnabled)
 			if err != nil {
+				if warpEnabled {
+					return fmt.Errorf("failed to inject routing config: %w", err)
+				}
 				logger.Warnf("failed to inject routing config: %v", err)
 			}
 			afterOutboundsCount := countOutbounds(xray_config)
 			logger.Infof("routing: outbounds %d → %d (source=%s)", prevOutboundsCount, afterOutboundsCount, selection.Source)
 		}
+	}
+
+	if warpEnabled {
+		applied, warpErr := xrayjson.ApplyWarp(xray_config, warpResolvedProf, carrierTag)
+		if warpErr != nil {
+			return fmt.Errorf("warp config: %w", warpErr)
+		}
+		xray_config = applied
 	}
 
 	p.profileIPs = profileIPs
@@ -462,37 +519,42 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	// profile/routing/DNS config surfaces as an actionable connect error instead
 	// of a silent immediate disconnect. The TUN inbound is omitted from the test
 	// config (see buildPreflightConfig).
+	var warpPreflightProf *structs.WarpProfile
+	var pendingSnap *activeWarpSnapshot
+	if warpEnabled {
+		prof := warpResolvedProf
+		warpPreflightProf = &prof
+		pendingSnap = &activeWarpSnapshot{
+			record:          origWarpRec,
+			resolvedProfile: warpResolvedProf,
+			bootstrapHosts:  mergedHosts,
+		}
+	}
 	var rawConfig json.RawMessage
 	if profile.Managed && p.DB != nil {
 		rawConfig, _ = p.DB.LoadProfileXrayConfig(profile.GroupId, profile.Id)
 	}
-	if preflightCfg, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, tunEnabled, rawConfig); buildErr != nil {
+	if preflightCfg, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, tunEnabled, rawConfig, warpPreflightProf); buildErr != nil {
+		if warpEnabled {
+			return fmt.Errorf("preflight build failed: %w", buildErr)
+		}
 		logger.Warnf("preflight: could not build test config, skipping validation: %v", buildErr)
 	} else if testErr := validateXrayConfig(preflightCfg, selection.GeoDir); testErr != nil {
-		// The stats port was reserved above but never handed to a running core.
-		if p.portPool != nil && apiPort != 0 {
-			p.portPool.ReleasePort(apiPort)
-		}
 		return testErr
 	}
 
 	// Install the enabled kill-switch allowlist with the exact IPs Xray is
 	// about to use, before it starts. The block is never removed around the
 	// connect, so there is no unprotected window. The handler also reads the
-	// direct-rule exceptions, so publish them first.
+	// direct-rule exceptions, so publish them first. Only VPN server IPs are
+	// allowlisted: WARP's endpoint is reached through the carrier, never direct.
 	p.directTargets.set(directTargetsFromRules(selection.Config.Rules))
 	if err := p.runPreStartHandler(profileIPs); err != nil {
-		if p.portPool != nil && apiPort != 0 {
-			p.portPool.ReleasePort(apiPort)
-		}
 		return err
 	}
 
 	p.core = newCore()
 	if err := p.core.Start(xray_config, selection.GeoDir); err != nil {
-		if apiPort != 0 && p.portPool != nil {
-			p.portPool.ReleasePort(apiPort)
-		}
 		return err
 	}
 
@@ -501,14 +563,12 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	logger.Infof("connected to %s (%s://%s)",
 		profile.Name, profile.Protocol, profile.Address)
 
-	// Retire the previous sampler (closing its gRPC client) before releasing
-	// the StatsService port it was using.
-	p.stopMeter()
-	if p.statsApiPort != 0 && p.portPool != nil {
-		p.portPool.ReleasePort(p.statsApiPort)
-	}
 	p.statsApiPort = apiPort
+	releaseAPIOnError = false
 	p.startMeter(p.newTrafficSource(apiPort, xray_config, tunEnabled))
+	if pendingSnap != nil {
+		p.setActiveWarp(pendingSnap)
+	}
 
 	p.setStatusLocked(structs.ProxyStatus{
 		Connection:  "connected",
@@ -571,7 +631,10 @@ func (p *ProxyManager) stopLocked() {
 		}
 		p.statsApiPort = 0
 	}
-	p.core.Stop()
+	p.clearActiveWarp()
+	if p.core != nil {
+		p.core.Stop()
+	}
 	p.setStatusLocked(structs.ProxyStatus{
 		Connection: "disconnected",
 	})

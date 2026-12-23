@@ -33,13 +33,14 @@ const (
 // The TUN inbound is deliberately omitted: the test validates routing/DNS
 // syntax without opening /dev/net/tun or contending with a live core. Every
 // other injection (stats, routing) mirrors what the real config will contain.
-func buildPreflightConfig(
+var buildPreflightConfig = func(
 	profile structs.Profile,
 	socksPort, httpPort, apiPort int,
 	selection structs.RoutingSelection,
 	withRouting bool,
 	tunActive bool,
 	rawConfig json.RawMessage,
+	warpProf *structs.WarpProfile,
 ) ([]byte, error) {
 	var cfg []byte
 	var err error
@@ -64,6 +65,16 @@ func buildPreflightConfig(
 		if err != nil {
 			return nil, fmt.Errorf("failed to inject stats config: %w", err)
 		}
+		if warpProf != nil {
+			carrierTag := ""
+			if len(prepared.ProxyTags) == 1 {
+				carrierTag = prepared.ProxyTags[0]
+			}
+			cfg, err = xrayjson.ApplyWarp(cfg, *warpProf, carrierTag)
+			if err != nil {
+				return nil, fmt.Errorf("warp preflight config: %w", err)
+			}
+		}
 		return cfg, nil
 	}
 
@@ -82,6 +93,12 @@ func buildPreflightConfig(
 		cfg, err = injectRoutingConfig(cfg, selection, tunActive)
 		if err != nil {
 			return nil, fmt.Errorf("failed to inject routing config: %w", err)
+		}
+	}
+	if warpProf != nil {
+		cfg, err = xrayjson.ApplyWarp(cfg, *warpProf, "proxy")
+		if err != nil {
+			return nil, fmt.Errorf("warp preflight config: %w", err)
 		}
 	}
 
@@ -105,7 +122,7 @@ func xrayTestBinary() string {
 // user-facing error when the config is rejected. Missing binary is not an
 // error: validation is best-effort and must not block a connect on systems
 // that have not downloaded the runtime yet.
-func validateXrayConfig(cfg []byte, assetDir string) error {
+var validateXrayConfig = func(cfg []byte, assetDir string) error {
 	bin := xrayTestBinary()
 	if bin == "" {
 		logger.Warn("preflight: xray binary not available, skipping config validation")
