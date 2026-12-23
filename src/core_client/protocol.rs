@@ -568,7 +568,6 @@ pub struct NetworkSettingsUpdated {
     pub config: NetworkSettings,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WarpState {
     pub enabled: bool,
@@ -587,7 +586,6 @@ pub struct WarpState {
     pub error: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct SetWarpData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -598,7 +596,6 @@ pub struct SetWarpData {
     pub clear: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WarpUpdated {
     pub state: WarpState,

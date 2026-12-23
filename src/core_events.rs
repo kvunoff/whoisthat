@@ -169,6 +169,8 @@ pub(crate) async fn handle_core_event(
                 s.profile.as_ref().map(|p| (p.id, p.group_id))
             );
             app.connection_status = *s;
+            // Refresh `warp.active`/`warp.pending` after connect/disconnect.
+            let _ = client.get_application_state().await;
             if was != app.is_connected() {
                 app.clear_msg();
                 if app.show_ip {
@@ -211,6 +213,8 @@ pub(crate) async fn handle_core_event(
 
         CoreEvent::TunStatusChanged(e) => {
             app.tun_enabled = e;
+            // TUN enable/disable or reload can change WARP's active state.
+            let _ = client.get_application_state().await;
             app.msg(if e { "Warning: TUN mode active" } else { "Ok" });
             if app.show_ip {
                 refresh_public_ip(ip_tx.clone(), Duration::from_secs(1));
@@ -229,6 +233,8 @@ pub(crate) async fn handle_core_event(
             }
         }
 
+        // `set-warp-failed` also arrives here: the core replies with a
+        // request-scoped `warn` frame, which dispatch maps to `Warning`.
         CoreEvent::Warning { content, .. } => {
             log::warn!("core warning: {content}");
             app.msg(format!("Warning: {}", content));
@@ -385,6 +391,10 @@ pub(crate) async fn handle_core_event(
             app.network_settings = Some(c);
             app.msg("Network settings updated (applies on next connect)");
         }
+        CoreEvent::WarpUpdated(w) => {
+            app.apply_warp_state(w);
+            app.msg("WARP updated (applies on next connect)");
+        }
         CoreEvent::XrayProgress(p) => {
             let ver = if p.version.is_empty() {
                 "core"
@@ -420,4 +430,282 @@ pub(crate) async fn handle_core_event(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_client::CoreClient;
+    use crate::core_client::connection::{CoreConnection, CoreReadHalf};
+    use crate::core_client::protocol::{ApplicationState, ProxyStatus, TestConfig, WarpState};
+    use crate::settings::registry::SettingsId;
+    use crate::ui::settings::value_for;
+    use serde_json::json;
+    use std::time::Duration;
+    use tokio::net::UnixStream;
+
+    fn make_app() -> App {
+        App::new(
+            false,
+            false,
+            "warn".into(),
+            "http-get".into(),
+            "whoisthattun".into(),
+            false,
+            TestConfig::default(),
+        )
+    }
+
+    fn fake_client() -> (CoreClient, CoreReadHalf, CoreReadHalf) {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_read, write) = CoreConnection::from_unix(client_stream).into_split();
+        let (peer_read, _) = CoreConnection::from_unix(server_stream).into_split();
+        (CoreClient::new(write), client_read, peer_read)
+    }
+
+    // Mirror `app` fields that `handle_core_event` mirrors back into `cfg` so
+    // tests never write the real config.toml.
+    fn safe_cfg(app: &App) -> config::AppConfig {
+        config::AppConfig {
+            tun_name: app.tun_name.clone(),
+            kill_switch_enabled: app.kill_switch_enabled,
+            test_concurrency: app.test_config.concurrency,
+            test_timeout_seconds: app.test_config.timeout_seconds,
+            test_samples: app.test_config.samples_per_test,
+            test_endpoint: app.test_config.test_endpoint.clone(),
+            auto_test_on_subscribe: app.test_config.auto_test_on_subscribe,
+            autoconnect_migrated: true,
+            ..Default::default()
+        }
+    }
+
+    async fn send(
+        app: &mut App,
+        client: &CoreClient,
+        ev: CoreEvent,
+        cfg: &mut config::AppConfig,
+        ip_tx: &mpsc::UnboundedSender<AppEvent>,
+    ) {
+        let mut first = false;
+        let mut autoconnect = false;
+        handle_core_event(app, client, ev, &mut first, &mut autoconnect, cfg, ip_tx).await;
+    }
+
+    fn state_with(conn: &str, warp: serde_json::Value) -> ApplicationState {
+        serde_json::from_value(json!({
+            "groups": [],
+            "connection-status": {"connection": conn},
+            "warp": warp,
+        }))
+        .unwrap()
+    }
+
+    fn warp(enabled: bool, active: bool, pending: bool, configured: bool) -> WarpState {
+        WarpState {
+            enabled,
+            active,
+            pending,
+            configured,
+            endpoint: String::new(),
+            addresses: Vec::new(),
+            mtu: 0,
+            error: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn warp_lifecycle_from_connected_without_warp_to_disconnect() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let mut cfg = safe_cfg(&app);
+
+        // 1. Connected without WARP.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::ApplicationState(Box::new(state_with(
+                "connected",
+                json!({"enabled": false, "configured": false}),
+            ))),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        let w = app.warp.as_ref().unwrap();
+        assert!(!w.enabled && !w.active);
+        assert_eq!(value_for(SettingsId::Warp, &app), "not configured");
+
+        // 2. `set-warp enabled=true` acknowledged: saved, applies on next connect.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::WarpUpdated(warp(true, false, true, true)),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        let w = app.warp.as_ref().unwrap();
+        assert!(w.enabled && w.pending && !w.active);
+        assert!(value_for(SettingsId::Warp, &app).contains("saved, applies on next connect"));
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m == "WARP updated (applies on next connect)")
+        );
+
+        // 3. Reconnect with WARP applied: pending clears, active set.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::ApplicationState(Box::new(state_with(
+                "connected",
+                serde_json::to_value(warp(true, true, false, true)).unwrap(),
+            ))),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        let w = app.warp.as_ref().unwrap();
+        assert!(w.enabled && w.active && !w.pending);
+        let shown = value_for(SettingsId::Warp, &app);
+        assert_eq!(shown, "● on");
+
+        // 4. Disconnect: active clears.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::ApplicationState(Box::new(state_with(
+                "disconnected",
+                serde_json::to_value(warp(true, false, false, true)).unwrap(),
+            ))),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        let w = app.warp.as_ref().unwrap();
+        assert!(w.enabled && !w.active && !w.pending);
+        assert_eq!(value_for(SettingsId::Warp, &app), "● on");
+
+        // A second client or old core without `warp` clears local state.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::ApplicationState(Box::new(state_with("disconnected", json!(null)))),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        assert!(app.warp.is_none());
+
+        // No `get-application-state` storms from ApplicationState/WarpUpdated arms.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn warp_error_placeholder_and_set_warp_failed_warning() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let mut cfg = safe_cfg(&app);
+
+        send(
+            &mut app,
+            &client,
+            CoreEvent::ApplicationState(Box::new(state_with(
+                "disconnected",
+                json!({
+                    "enabled": false,
+                    "configured": false,
+                    "endpoint": "host\x1b]0;x\x07.example",
+                    "addresses": ["10.0.0.1\r\n"],
+                    "error": "decrypt failed\n\x1b[2J"
+                }),
+            ))),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        let w = app.warp.as_ref().unwrap();
+        assert!(!w.error.chars().any(char::is_control));
+        assert!(!w.endpoint.chars().any(char::is_control));
+        assert!(!w.addresses.iter().any(|a| a.chars().any(char::is_control)));
+        let value = value_for(SettingsId::Warp, &app);
+        assert!(value.starts_with("error:"), "{value}");
+        assert!(value.contains("decrypt failed"), "{value}");
+        assert!(!value.chars().any(char::is_control));
+
+        // Core rejection of `set-warp` arrives as a request-scoped `warn`.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::Warning {
+                key: "set-warp-failed".into(),
+                content: "WARP is not configured; run whoisthat warp import <file>".into(),
+            },
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.starts_with("Warning: WARP is not configured"))
+        );
+    }
+
+    #[tokio::test]
+    async fn status_and_tun_changes_request_application_state() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let mut cfg = safe_cfg(&app);
+
+        for conn in ["connected", "disconnected"] {
+            // Profile stays None so `StatusChanged` does not persist config.toml.
+            app.connection_status = ProxyStatus {
+                connection: conn.into(),
+                profile: None,
+                connected_at: 0,
+                reason: String::new(),
+            };
+            send(
+                &mut app,
+                &client,
+                CoreEvent::StatusChanged(Box::new(ProxyStatus {
+                    connection: conn.into(),
+                    profile: None,
+                    connected_at: 0,
+                    reason: String::new(),
+                })),
+                &mut cfg,
+                &ip_tx,
+            )
+            .await;
+            let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+                .await
+                .expect("StatusChanged must trigger get-application-state")
+                .expect("peer closed");
+            assert_eq!(msg.msg, "get-application-state");
+        }
+
+        send(
+            &mut app,
+            &client,
+            CoreEvent::TunStatusChanged(true),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("TunStatusChanged must trigger get-application-state")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "get-application-state");
+        assert!(app.tun_enabled);
+    }
 }

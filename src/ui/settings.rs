@@ -431,6 +431,23 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
             .as_ref()
             .map(|n| n.dns_servers.join(", "))
             .unwrap_or_else(unsupported),
+        SettingsId::Warp => match app.warp.as_ref() {
+            None => unsupported(),
+            Some(w) if !w.error.is_empty() => {
+                format!("error: {}", crate::ui::app::clean_label(&w.error))
+            }
+            Some(w) => {
+                let mut text = if w.configured {
+                    on_off(w.enabled)
+                } else {
+                    "not configured".to_string()
+                };
+                if w.pending {
+                    text.push_str(" (saved, applies on next connect)");
+                }
+                text
+            }
+        },
     }
 }
 
@@ -873,5 +890,100 @@ mod tests {
         let narrow = settings_layout(Rect::new(0, 0, 79, 30), WidthTier::Compact);
         assert!(narrow.compact);
         assert_eq!(narrow.items, Rect::new(0, 0, 79, 30));
+    }
+
+    fn warp_state() -> crate::core_client::protocol::WarpState {
+        crate::core_client::protocol::WarpState {
+            enabled: false,
+            active: false,
+            pending: false,
+            configured: false,
+            endpoint: String::new(),
+            addresses: Vec::new(),
+            mtu: 0,
+            error: String::new(),
+        }
+    }
+
+    #[test]
+    fn warp_value_reflects_core_state() {
+        let mut app = app();
+        assert_eq!(value_for(SettingsId::Warp, &app), "unsupported (core)");
+
+        app.warp = Some(warp_state());
+        assert_eq!(value_for(SettingsId::Warp, &app), "not configured");
+
+        let w = app.warp.as_mut().unwrap();
+        w.configured = true;
+        assert_eq!(value_for(SettingsId::Warp, &app), "○ off");
+
+        app.warp.as_mut().unwrap().enabled = true;
+        assert_eq!(value_for(SettingsId::Warp, &app), "● on");
+
+        app.warp.as_mut().unwrap().pending = true;
+        let pending = value_for(SettingsId::Warp, &app);
+        assert!(pending.starts_with("● on"), "{pending}");
+        assert!(
+            pending.contains("saved, applies on next connect"),
+            "{pending}"
+        );
+
+        // Active WARP cleared while connected: not configured yet still pending.
+        let w = app.warp.as_mut().unwrap();
+        w.enabled = false;
+        w.configured = false;
+        let pending_clear = value_for(SettingsId::Warp, &app);
+        assert!(
+            pending_clear.starts_with("not configured"),
+            "{pending_clear}"
+        );
+        assert!(
+            pending_clear.contains("saved, applies on next connect"),
+            "{pending_clear}"
+        );
+    }
+
+    #[test]
+    fn warp_error_takes_priority_and_strips_control_chars() {
+        let mut app = app();
+        app.warp = Some(crate::core_client::protocol::WarpState {
+            enabled: false,
+            configured: false,
+            error: "decrypt failed\n\x1b[2J".into(),
+            ..warp_state()
+        });
+        let value = value_for(SettingsId::Warp, &app);
+        assert!(value.starts_with("error:"), "{value}");
+        assert!(value.contains("decrypt failed"), "{value}");
+        assert!(value.contains("[2J"), "{value}");
+        assert!(value != "○ off" && value != "not configured");
+        assert!(!value.chars().any(char::is_control), "{value:?}");
+
+        app.warp.as_mut().unwrap().enabled = true;
+        app.warp.as_mut().unwrap().configured = true;
+        let on_error = value_for(SettingsId::Warp, &app);
+        assert!(on_error.starts_with("error:"), "{on_error}");
+        assert!(!on_error.starts_with('●'));
+    }
+
+    #[test]
+    fn warp_row_is_in_network_group_tree_and_search() {
+        let items: Vec<_> = registry::items(SectionId::Network, GroupId::Warp).collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, SettingsId::Warp);
+        assert_eq!(items[0].label, "WARP");
+        assert!(
+            registry::groups(SectionId::Network)
+                .iter()
+                .any(|g| g.id == GroupId::Warp && g.title == "WARP")
+        );
+
+        let mut s = SettingsState::new();
+        assert!(s.search_matches("warp").contains(&SettingsId::Warp));
+        s.apply_search_result(SettingsId::Warp);
+        assert_eq!(s.section, SectionId::Network);
+        assert_eq!(s.group, GroupId::Warp);
+        assert_eq!(s.current_id(false), SettingsId::Warp);
+        assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::Warp)));
     }
 }

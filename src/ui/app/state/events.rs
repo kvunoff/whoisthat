@@ -80,7 +80,20 @@ impl App {
         }
         self.anti_dpi = state.anti_dpi;
         self.network_settings = state.network_settings;
+        match state.warp {
+            Some(w) => self.apply_warp_state(w),
+            // An old core without WARP support must clear any stale state
+            // from a previously attached daemon.
+            None => self.warp = None,
+        }
         self.clamp_cursor();
+    }
+
+    pub fn apply_warp_state(&mut self, mut w: WarpState) {
+        w.endpoint = clean_label(&w.endpoint);
+        w.error = clean_label(&w.error);
+        w.addresses = w.addresses.iter().map(|a| clean_label(a)).collect();
+        self.warp = Some(w);
     }
 
     pub fn invalidate_uri_cache(&self) {

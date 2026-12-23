@@ -209,6 +209,26 @@ impl CoreClient {
             .await
     }
 
+    pub async fn set_warp(
+        &self,
+        enabled: Option<bool>,
+        wireguard_config: Option<String>,
+        clear: bool,
+    ) -> std::io::Result<()> {
+        self.writer
+            .lock()
+            .await
+            .send(
+                "set-warp",
+                &SetWarpData {
+                    enabled,
+                    wireguard_config: wireguard_config.unwrap_or_default(),
+                    clear,
+                },
+            )
+            .await
+    }
+
     pub async fn enable_tun(&self) -> std::io::Result<()> {
         self.writer
             .lock()

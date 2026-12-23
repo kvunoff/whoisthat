@@ -39,6 +39,7 @@ pub enum SettingsId {
     NoiseDelay,
     TunMtu,
     DnsServers,
+    Warp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +68,7 @@ pub enum GroupId {
     LeakProtection,
     Dns,
     AntiDpiMasks,
+    Warp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -487,6 +489,17 @@ pub static REGISTRY: &[SettingDef] = &[
         options: &[],
         hook: Hook::None,
     },
+    SettingDef {
+        id: SettingsId::Warp,
+        section: SectionId::Network,
+        group: GroupId::Warp,
+        label: "WARP",
+        kind: Kind::Toggle,
+        source: Source::CoreOptional,
+        cli_key: "warp",
+        options: &[],
+        hook: Hook::None,
+    },
 ];
 
 pub static SECTIONS: &[SectionDef] = &[
@@ -573,6 +586,10 @@ static GROUPS: &[GroupDef] = &[
         id: GroupId::AntiDpiMasks,
         title: "Anti-DPI masks",
     },
+    GroupDef {
+        id: GroupId::Warp,
+        title: "WARP",
+    },
 ];
 
 pub fn all() -> impl Iterator<Item = &'static SettingDef> {
@@ -610,6 +627,7 @@ pub fn groups(section: SectionId) -> Vec<&'static GroupDef> {
             GroupId::LeakProtection,
             GroupId::Dns,
             GroupId::AntiDpiMasks,
+            GroupId::Warp,
         ],
     };
     ids.iter()
@@ -696,8 +714,8 @@ mod tests {
 
     #[test]
     fn registry_has_all_rows() {
-        assert_eq!(REGISTRY.len(), 31);
-        assert_eq!(ids().len(), 31);
+        assert_eq!(REGISTRY.len(), 32);
+        assert_eq!(ids().len(), 32);
     }
 
     fn ids() -> Vec<SettingsId> {
