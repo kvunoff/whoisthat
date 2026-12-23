@@ -1,6 +1,7 @@
 package mainproxy
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1177,6 +1178,97 @@ func TestWarpInjectRoutingAndRearmKillSwitch(t *testing.T) {
 		}
 		if fc.stops() != 0 || !p.GetWarpState().Active {
 			t.Fatalf("old core stopped or Active cleared on pre-Stop reload failure: stops=%d warp=%+v", fc.stops(), p.GetWarpState())
+		}
+	})
+}
+
+func TestWarpOfficialIngressRotationPerConnect(t *testing.T) {
+	oldStrict := resolveDomainStrict
+	t.Cleanup(func() { resolveDomainStrict = oldStrict })
+	resolveDomainStrict = func(_ context.Context, domain string, _ []string) (*utils.ResolvedIPs, error) {
+		if domain != officialWarpHost {
+			return &utils.ResolvedIPs{IPv4: []string{"203.0.113.7"}}, nil
+		}
+		return &utils.ResolvedIPs{IPv4: []string{"162.159.192.1"}}, nil
+	}
+
+	t.Run("official domain rotates distinct ingress IPs and keeps port and bootstrap hosts", func(t *testing.T) {
+		p := &ProxyManager{} // resolveWarpForConnect only touches warpConnectSeq
+		prof := warpTestProfile(t, "engage.cloudflareclient.com:2408")
+		var seen []string
+		for i := 0; i < 4; i++ {
+			got, hosts, err := p.resolveWarpForConnect(prof, []string{"1.1.1.1"})
+			if err != nil {
+				t.Fatalf("connect %d resolve: %v", i, err)
+			}
+			seen = append(seen, got.Endpoint)
+			if !strings.HasSuffix(got.Endpoint, ":2408") {
+				t.Fatalf("port changed: %s", got.Endpoint)
+			}
+			if len(hosts[officialWarpHost]) == 0 {
+				t.Fatalf("missing bootstrap hosts: %v", hosts)
+			}
+		}
+		want := []string{"162.159.192.1:2408", "188.114.97.1:2408", "188.114.96.1:2408", "188.114.99.1:2408"}
+		if !reflect.DeepEqual(seen, want) {
+			t.Fatalf("rotated endpoints = %v, want %v", seen, want)
+		}
+		// Port from profile is preserved on later rotations too.
+		prof4500 := warpTestProfile(t, "engage.cloudflareclient.com:4500")
+		got, _, err := p.resolveWarpForConnect(prof4500, []string{"1.1.1.1"})
+		if err != nil || !strings.HasSuffix(got.Endpoint, ":4500") {
+			t.Fatalf("rotation lost custom port: got=%s err=%v", got.Endpoint, err)
+		}
+	})
+
+	t.Run("rotation does not trigger Pending and reload pins snapshot endpoint", func(t *testing.T) {
+		d := newWarpTestDB(t)
+		rec := structs.WarpRecord{Enabled: true, Profile: warpTestProfile(t, officialWarpHost+":2408")}
+		if err := d.SaveWarp(rec); err != nil {
+			t.Fatal(err)
+		}
+		p := newWarpPM(t, d, nil)
+		p.warpConnectSeq = 1
+		prof, hosts, err := p.resolveWarpForConnect(rec.Profile, []string{"1.1.1.1"})
+		if err != nil || prof.Endpoint != "188.114.97.1:2408" {
+			t.Fatalf("resolved for session = %+v err=%v", prof, err)
+		}
+		p.setStatusLocked(structs.ProxyStatus{Connection: "connected"})
+		p.setActiveWarp(&activeWarpSnapshot{record: rec, resolvedProfile: prof, bootstrapHosts: hosts})
+		st := p.GetWarpState()
+		if !st.Active || st.Pending || st.Endpoint != officialWarpHost+":2408" {
+			t.Fatalf("rotation marked Pending or changed display endpoint: %+v", st)
+		}
+	})
+
+	t.Run("literal IP and custom domain never rotate to Cloudflare IPs", func(t *testing.T) {
+		p := &ProxyManager{}
+		for _, ep := range []string{"162.159.192.1:2408", "[2001:db8::9]:2408"} {
+			prof := warpTestProfile(t, ep)
+			for i := 0; i < 6; i++ {
+				got, _, err := p.resolveWarpForConnect(prof, nil)
+				if err != nil || got.Endpoint != ep {
+					t.Fatalf("literal %s rotated or errored: got=%s err=%v", ep, got.Endpoint, err)
+				}
+			}
+		}
+		profCustom := warpTestProfile(t, "warp.custom.example:2408")
+		for i := 0; i < 6; i++ {
+			got, _, err := p.resolveWarpForConnect(profCustom, []string{"1.1.1.1"})
+			if err != nil || got.Endpoint != "203.0.113.7:2408" {
+				t.Fatalf("custom domain rotated: got=%s err=%v", got.Endpoint, err)
+			}
+		}
+	})
+
+	t.Run("strict DNS failure on official domain stays fail-closed", func(t *testing.T) {
+		resolveDomainStrict = func(_ context.Context, _ string, _ []string) (*utils.ResolvedIPs, error) {
+			return nil, errors.New("strict DNS unreachable")
+		}
+		p := &ProxyManager{}
+		prof := warpTestProfile(t, officialWarpHost+":2408")
+		if _, _, err := p.resolveWarpForConnect(prof, []string{"192.0.2.1"}); err == nil {
+			t.Fatal("expected fail-closed error on strict DNS failure, not silent pool fallback")
 		}
 	})
 }

@@ -28,6 +28,16 @@ type warpSnapshotBox struct {
 
 var warpResolveTimeout = 5 * time.Second
 
+var resolveDomainStrict = utils.ResolveDomainNoFallback
+
+// officialWarpIngressFallbacks are official Cloudflare WARP ingress IPs used
+// only for engage.cloudflareclient.com endpoints when per-session routes to the
+// single DNS A record blackhole WireGuard handshakes on some provider paths.
+// The peer PublicKey still authenticates the server regardless of ingress IP.
+const officialWarpHost = "engage.cloudflareclient.com"
+
+var officialWarpIngressFallbacks = []string{"188.114.97.1", "188.114.96.1", "188.114.99.1"}
+
 func (p *ProxyManager) getActiveWarp() *activeWarpSnapshot {
 	v := p.activeWarp.Load()
 	if v == nil {
@@ -142,7 +152,7 @@ func resolveWarpProfileEndpoint(profile structs.WarpProfile, dnsServers []string
 	ctx, cancel := context.WithTimeout(context.Background(), warpResolveTimeout)
 	defer cancel()
 
-	res, err := utils.ResolveDomainNoFallback(ctx, host, dnsServers)
+	res, err := resolveDomainStrict(ctx, host, dnsServers)
 	if err != nil {
 		return structs.WarpProfile{}, nil, fmt.Errorf("warp endpoint resolve failed: %w", err)
 	}
@@ -159,6 +169,48 @@ func pickWarpIP(res *utils.ResolvedIPs) string {
 		return res.IPv4[0]
 	}
 	return res.IPv6[0]
+}
+
+// resolveWarpForConnect resolves the profile endpoint for a new Connect under
+// p.mu. Literal IPs and non-official domains never rotate. For the official
+// engage.cloudflareclient.com domain the strict DNS IPs come first, followed by
+// official Cloudflare ingress fallbacks (deduplicated), and consecutive connects
+// rotate round-robin through them so a user stuck on a blackholed path only has
+// to reconnect — without editing the imported file. The chosen literal endpoint
+// is pinned in the session snapshot, so reloads keep using it.
+func (p *ProxyManager) resolveWarpForConnect(profile structs.WarpProfile, dnsServers []string) (structs.WarpProfile, map[string][]string, error) {
+	host, portStr, err := net.SplitHostPort(profile.Endpoint)
+	if err != nil {
+		return structs.WarpProfile{}, nil, fmt.Errorf("invalid warp endpoint: %w", err)
+	}
+	isOfficialDomain := net.ParseIP(host) == nil &&
+		strings.TrimSuffix(strings.ToLower(host), ".") == officialWarpHost
+	if !isOfficialDomain {
+		return resolveWarpProfileEndpoint(profile, dnsServers)
+	}
+
+	// Still run the strict resolver for official domains: DNS failure stays
+	// fail-closed, and bootstrap hosts carry the original domain's answers.
+	ctx, cancel := context.WithTimeout(context.Background(), warpResolveTimeout)
+	defer cancel()
+	res, err := resolveDomainStrict(ctx, host, dnsServers)
+	if err != nil {
+		return structs.WarpProfile{}, nil, fmt.Errorf("warp endpoint resolve failed: %w", err)
+	}
+	if res == nil || (len(res.IPv4) == 0 && len(res.IPv6) == 0) {
+		return structs.WarpProfile{}, nil, fmt.Errorf("warp endpoint resolve failed: no addresses found for %s", host)
+	}
+
+	ordered := append([]string{}, res.IPv4...)
+	ordered = append(ordered, res.IPv6...)
+	ordered = dedupIPs(ordered)
+	ordered = dedupIPs(append(ordered, officialWarpIngressFallbacks...))
+
+	chosen := ordered[int(p.warpConnectSeq%uint64(len(ordered)))]
+	p.warpConnectSeq++
+
+	profile.Endpoint = net.JoinHostPort(chosen, portStr)
+	return profile, warpBootstrapForHost(host, res), nil
 }
 
 func warpBootstrapForHost(host string, res *utils.ResolvedIPs) map[string][]string {

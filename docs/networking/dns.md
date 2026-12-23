@@ -143,6 +143,33 @@ path depends on the provider's rules and default outbound:
 
 ## WARP endpoint resolution
 
+### Official WARP domain ingress rotation at connect
+
+For the official `engage.cloudflareclient.com` endpoint host, each new `connect`
+strictly resolves the domain through `dns-servers` first (unchanged fail-closed
+rules above) and builds an ordered candidate IP list: resolved IPv4 addresses
+followed by resolved IPv6 addresses, then the deduplicated official Cloudflare
+WARP ingress fallback IPs `188.114.97.1`, `188.114.96.1` and `188.114.99.1`.
+Consecutive `connect` calls pick from this list round-robin (`connect #1` uses
+the first strict-DNS IP, `connect #2` the next candidate, and so on).
+
+Why: the peer `PublicKey` in your WireGuard profile cryptographically
+authenticates the WARP server regardless of which official Cloudflare ingress IP
+receives the packets, while some provider networks have partially blackholed
+transit paths to a single anycast IP (`162.159.192.1`) where WireGuard
+handshakes get dropped per UDP flow. Because the handshake is lazy, such a
+failure shows up as `connected` with stalled traffic. Rotating on each fresh
+`connect` means a user who lands on a blackholed path only needs to **reconnect
+once or twice** (`whoisthat disconnect` then `connect`, or reconnect in TUI) —
+never editing `.conf` by hand.
+
+Once chosen, the literal IP endpoint is **pinned in the active session snapshot**:
+routing/TUN reloads and `enable-tun` keep using that exact endpoint and do not
+rotate mid-session. `pending` is unaffected by rotation because it compares the
+original saved `WarpRecord`, not the resolved literal endpoint. Literal IP
+`Endpoint` values and non-Cloudflare hostnames are never rotated or redirected to
+Cloudflare IPs.
+
 The peer `Endpoint` in your WARP WireGuard config is resolved by the core
 **before** building Xray JSON, using a dedicated strict resolver
 (`ResolveDomainNoFallback`), not the sequential VPN-host resolver and not
