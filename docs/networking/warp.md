@@ -54,6 +54,143 @@ In pinned Xray v26.11.9 wireguard settings have no `domainStrategy` field; targe
 domains inside `warp-out` are resolved by the WireGuard userspace (gVisor) stack
 through `remoteDNS` (defaults to Cloudflare DNS).
 
+WARP is an optional privacy layer with real costs — read
+[Trade-offs and downsides](#trade-offs-and-downsides) before using it for calls,
+games or large transfers.
+
+## Trade-offs and downsides
+
+Turn WARP on only if you specifically need it. Its purpose is privacy chaining:
+hiding destination sites from your VPN provider and hiding your VPN exit IP from
+sites. It is **not** a free speed or stability upgrade.
+
+### Latency, CPU and double encapsulation
+
+- Traffic travels `client → VPN server → Cloudflare edge (chosen from the VPN exit) → site`.
+  Adding a VPN→WARP hop typically adds extra RTT depending on geography and can
+  lengthen paths to services close to you, though paths to services near the VPN
+  exit can shorten.
+- Inside Xray the `wireguard` outbound uses the built-in **gVisor userspace TCP/IP
+  stack** (`Using built-in TCP/IP stack` in the log), not a kernel WireGuard
+  interface. Every packet crosses an extra userspace network stack plus two layers
+  of encryption. Expect higher CPU usage (and on laptops, more fan/battery load)
+  during heavy transfers.
+
+### Calls, games and UDP-over-TCP versus streaming
+
+All carriers allowed in this stage (VLESS, VMess, Trojan, Shadowsocks, SOCKS) run
+over TCP-based transports (`tcp`/`raw`/`ws`/`grpc`/`xhttp`, etc.), while the outer
+transport of WireGuard is UDP. Real-time UDP (and the outer WireGuard datagrams
+themselves) therefore travel **encapsulated inside TCP connections**.
+
+Under WAN packet loss or congestion the outer TCP retransmits lost segments and
+delivers inner packets late in bursts (**head-of-line blocking**, plus extra
+jitter). Consequences by scenario:
+
+- **Voice/video calls (WebRTC: Telegram, Discord, WhatsApp, Zoom)** and
+  **real-time games** are the most sensitive: they care about jitter and RTT more
+  than bandwidth. Expect added delay, jitter bursts and possible dropouts under
+  loss, worse than on a plain single TCP VPN and much worse than native UDP.
+- **P2P / WebRTC ICE**: inside WARP your traffic exits through Cloudflare CGNAT.
+  ICE hole punching is harder and apps rely more on TURN relays (extra delay) or
+  can fail if no usable TURN path exists. Real WebRTC call setups have not been
+  benchmarked in this stage.
+- **Buffered video streaming (HLS/DASH, YouTube/Netflix/kinopoisk-style HTTPS)** is
+  often more tolerant than calls because of playback buffering: smooth playback
+  after the buffer fills is plausible on a decent line. However the **peak
+  throughput ceiling drops** from double encapsulation, userspace stack work and
+  the smaller WireGuard MTU (`1280` vs TUN MTU `1400` / standard `1500`) packetizing
+  more small packets. Heavy 4K/HDR high-bitrate streams or large downloads can
+  run noticeably slower than direct VPN (budget roughly 10–20%+ overhead and test
+  on your own link).
+- **The TUI latency test does not measure WARP.** `test-profile` / `test-group`
+  and the background tester/probes connect to the VPN profile directly, so a low
+  ping in TUI does not reflect chain RTT. Measure the chain yourself, for example
+  `curl -w '%{time_total}\n' -o /dev/null -s https://example.com` through the tunnel.
+
+For calls and games, turn WARP **off** (`whoisthat settings set warp off`, then
+reconnect) so traffic uses plain VPN. Do not confuse this with split-tunnel
+`exclude`: excluded apps bypass **both** WARP and the VPN (`direct` from your
+physical connection). Also remember WARP changes apply on the **next `connect`**,
+not live.
+
+### Shared Cloudflare CGNAT IP, country (`loc`) and provider rules
+
+- **Egress IP and reputation:** sites see a shared Cloudflare datacenter IP
+  (`AS13335`), not your VPN provider's exit IP and not a dedicated/residential IP.
+  Many users share it, so sites with anti-abuse protection (Google/Cloudflare
+  challenges, banks, login pages) can show more CAPTCHAs or blocks.
+- **Streaming catalogs and region:** `cdn-cgi/trace` `loc` and the region a service
+  assigns you come from Cloudflare WARP's view, which can differ from the VPN
+  server's country (observed in testing: a `Vienna` VPN exit reported both `NL`
+  and `AT` WARP `loc` across sessions). Streaming services may serve a different
+  regional catalog than your VPN country or treat the well-known Cloudflare IP as
+  a proxy/unblocker.
+- **Provider rules stay active:** `direct` and `block` rules from routing/provider
+  config are untouched. If a provider blocks `udp/443` (QUIC), QUIC stays blocked;
+  browsers fall back to TCP, but apps that insist on UDP/443 can fail.
+
+### DNS and traffic counters
+
+- **DNS depends on mode** (details in [DNS behavior by mode](#dns-behavior-by-mode)):
+  Happ `remote-dns` and proxy-mode Xray DNS go through the chain to `warp-out`, so
+  their latency and reachability depend on WARP working. In **legacy TUN** mode
+  (manual routing or Happ without DNS), application DNS queries are DNATed to the
+  configured `dns-servers` via the **physical gateway, outside Xray/WARP** — your
+  local gateway/ISP path sees resolver traffic to `1.1.1.1`/`8.8.8.8` even while
+  web traffic uses VPN → WARP.
+- **App traffic totals vs ISP meter:** `warp-out` user bytes are counted as `proxy`
+  and the carrier transport is not double-counted. Your ISP tariff meter, however,
+  counts **all** outer carrier bytes (carrier TLS/TCP/WebSocket framing plus inner
+  WireGuard overhead), so billed/network traffic is higher than the WhoisThat
+  proxy chart — roughly 10–15% on average TCP traffic, more for chatty small-packet
+  flows.
+
+### Lazy handshake and endpoint reachability (`connected` but no traffic)
+
+Because the handshake is lazy, `connected` and `active: true` only prove the Xray
+chain was built and started — **never that the WARP handshake succeeded**. When
+the path from your VPN provider to a particular WARP endpoint IP blackholes the
+handshake, the session sits at `connected` with no internet and (where DNS goes
+through WARP) failing DNS lookups, with **no automatic fallback to VPN-only or
+direct** (fail-closed by design). Reconnecting does not help until the underlying
+endpoint path responds or `Endpoint` changes.
+
+Observed in host testing on one real VLESS+WebSocket+TLS carrier profile (single
+proxy outbound, no balancers):
+
+- Plain UDP relay through the VPN carrier to `1.1.1.1:53` worked 6/6 and bursts
+  worked, and outer WireGuard datagrams through `dialerProxy` reached a local test
+  server intact (10/10). So carrier and `dialerProxy` plumbing were sound.
+- Yet WARP endpoint `162.159.192.1:2408` (the only A record returned for
+  `engage.cloudflareclient.com`) answered only about half of fresh WireGuard UDP
+  sessions through that provider: failed sessions never received a handshake
+  response even after multiple 5-second retries over 13 seconds, and each failure
+  affected a whole session at once. In those failed sessions `curl` timed out
+  resolving names and `warp=on` never appeared.
+- Official alternate Cloudflare WARP endpoint IPs in `188.114.96.0/22` worked far
+  more reliably on that provider path: `188.114.96.1`, `188.114.97.1` and
+  `188.114.99.1` each succeeded 8/8 standalone trials (~0.95 s handshake). Setting
+  `Endpoint = 188.114.97.1:2408` in the imported file then gave **3/3 proxy-mode and
+  3/3 TUN-mode real `whoisthat` cycles with `warp=on`** (including system DNS in TUN
+  and no `wg*` interface).
+
+Practical workaround if your WARP stays `connected` without traffic:
+
+1. Open the WireGuard `.conf` file before importing and change the `Endpoint`
+   line's host to another official Cloudflare WARP endpoint IP (for example
+   `Endpoint = 188.114.97.1:2408`, or `188.114.96.1:2408` / `188.114.99.1:2408`),
+   keeping port `2408`. A literal IP endpoint is accepted by the parser and also
+   skips endpoint DNS resolution at `connect` time.
+2. Re-import with `whoisthat warp import <file>` and reconnect (`set-warp` changes
+   apply on next `connect`; a reconnect uses the new endpoint snapshot).
+3. If alternate endpoints also fail, your VPN provider's UDP relay/path to WARP is
+   the bottleneck — test another VPN profile/protocol with working UDP relay.
+
+`188.114.97.1` is an example observed working on one provider's network, not a
+guarantee for every provider or country — treat it as a diagnostic option, and do
+not assume every IP in those ranges stays reachable forever.
+
 ## Requirements and carrier support
 
 To use the overlay you need:
@@ -294,11 +431,14 @@ when the outbound is constructed. Consequently `enabled: true`, `active: true`
 and `connection: "connected"` do **not** prove that the WARP handshake completed
 or that traffic reaches Cloudflare.
 
-Stage 1 has no WARP handshake health check. If the WARP endpoint is unreachable,
-`connect` can still succeed and report `connected` and `active: true`, while
-traffic through WARP fails — without leaking direct or falling back to VPN
-without WARP. Latency tests (`test-profile`, `test-group`, the internal tester
-and probes) do **not** use WARP; they measure the VPN profile directly.
+There is no WARP handshake health check. If the WARP endpoint is unreachable from
+your VPN provider, `connect` can still succeed and report `connected` and
+`active: true`, while traffic through WARP fails — without leaking direct or
+falling back to VPN without WARP. For real-world endpoint-path examples and the
+`Endpoint` IP workaround see
+[Lazy handshake and endpoint reachability](#lazy-handshake-and-endpoint-reachability-connected-but-no-traffic).
+Latency tests (`test-profile`, `test-group`, the internal tester and probes) do
+**not** use WARP; they measure the VPN profile directly.
 
 ## Traffic accounting
 
@@ -504,17 +644,37 @@ Verified by automated checks (core and client unit/contract tests):
   `wg*` interface and unchanged IPv4/IPv6 route tables and `rp_filter`
   (confirming `noKernelTun: true` does not create a second TUN or touch sysctl).
 
+- Real host testing (unprivileged proxy/TUN via user systemd dev core, no Xray
+  wrapper) with a live `vless` over WebSocket+TLS carrier profile (single proxy
+  outbound, managed JSON, no balancers):
+  - Proxy mode via local SOCKS: with `Endpoint = 188.114.97.1:2408`,
+    `connect --wait` + `warp status` reported `active: true` and
+    `cdn-cgi/trace` returned `warp=on` from Cloudflare.
+  - TUN mode on the host: TUN + WARP off worked (`warp=off` VPN egress). With WARP
+    on and the default `162.159.192.1` endpoint, `curl` DNS timed out while
+    `curl --resolve` (bypassing DNS) and `curl -4` worked at times and failed at
+    others; debug logs showed `from DNS ... [xray.system... -> warp-out]` and
+    `app/dns` upstream `1.1.1.1`/`1.0.0.1` timing out after 4 s, correlated with
+    missing `Received handshake response` in WireGuard logs (per-session outer
+    handshake failure on that endpoint path, not DNS framing).
+  - With `Endpoint = 188.114.97.1:2408`, 3 consecutive proxy-mode and 3 consecutive
+    TUN-mode `whoisthat` cycles all returned `warp=on` (`rc=0`), with `active: true`,
+    `pending: false`, working system DNS in TUN and no `wg*` interfaces. Host WAN
+    connectivity was verified restored after each automatic disconnect.
+
 **Not yet verified** (planned for the hardening stage):
 
-- Live VPN-server carriers other than the local SOCKS5 UDP-relay carrier
-  (VLESS/VMess/Trojan/Shadowsocks against real servers — currently validated via
-  `xray run -test` on the pinned binary only), UDP datagrams under load,
-  double-tunnel throughput, and MTU/PMTU behavior with large transfers.
-- Privileged `whoisthattun` TUN-mode and armed kill-switch scenarios with WARP
-  (routes/tables 100/200, split include/exclude, FakeDNS, unreachable-endpoint
-  no-direct-leak checks) in a privileged netns/VM, plus a live interactive TUI
-  session. The TUI unit/event tests and IPC tests pass, and lazy-handshake
-  no-direct-fallback is designed in, but privileged kernel confirmation is pending.
+- Other live VPN carrier protocols/transports against real servers (VMess, Trojan,
+  Shadowsocks, SOCKS5 UDP on remote servers, VLESS Reality/TCP/gRPC — currently
+  checked via `xray run -test` on the pinned binary unless listed above), inner UDP
+  flows like STUN/RTP for real calls, UDP under load, double-tunnel throughput and
+  MTU/PMTU behavior with large transfers.
+- Armed kill-switch with WARP, split `include`/`exclude` combinations, FakeDNS and
+  explicit unreachable-endpoint leak checks (routes/tables 100/200 in a
+  privileged netns/VM — host TUN traffic worked, but table-level leak tests were
+  not run), plus a live interactive TUI session. The TUI unit/event tests
+  (including caution footnotes and row rendering) and IPC tests pass, and
+  lazy-handshake fail-closed behavior is verified in code.
 
 ## Source map
 

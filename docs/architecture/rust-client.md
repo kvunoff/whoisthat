@@ -215,7 +215,13 @@ the existing `CoreEvent::Warning` toast (`Warning: <content>`).
 
 When `pending` is true it appends `(saved, applies on next connect)`. There is no
 TUI import wizard in this stage: users import profiles with
-`whoisthat warp import <file>`.
+`whoisthat warp import <file>`. Caution footnotes for high-impact settings
+(WARP, TUN MTU, Kill Switch, Split Tunnel, DNS servers and anti-DPI enable
+toggles) live in `setting_note` in `src/ui/settings.rs` and are rendered by
+`render_footer` with `s_warn()` into the existing `Length(1)` footer bar when the
+selected item has a note (wide/compact views pass `current_id`, search passes the
+selected match); without a note the default keybinding help renders there, so
+`item_rows` and mouse/list geometry never shift.
 
 **CLI path.** `Session::set_warp` in `src/cli/client.rs` sends `set-warp` and waits
 request-scoped for `warp-updated` via `Reply::Id { expect: ["warp-updated"],

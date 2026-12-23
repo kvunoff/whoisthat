@@ -85,6 +85,15 @@ the row appends `(saved, applies on next connect)`. Changes apply on your **next
 live reloads (TUN toggle, routing reload, split-tunnel changes) keep using that
 snapshot. After you reconnect, `active` updates and the pending note clears.
 
+Think before enabling WARP: the overlay adds latency and overhead and is a poor
+fit for calls and games, shared Cloudflare CGNAT IPs can trigger CAPTCHAs and
+change content country, and a `connected` session does not guarantee the WARP
+handshake succeeded (fail-closed: traffic stalls instead of falling back). The
+selected WARP row shows a caution footnote in the bottom settings bar. Full costs,
+endpoint reachability findings and practical caveats live in
+[Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). TUI
+profile latency tests measure the VPN profile only, not the WARP chain.
+
 Toggling with <kbd>Enter</kbd> or <kbd>Space</kbd> sends `set-warp` without
 optimistically changing the row: the value updates when the core's reply or
 `application-state` arrives, and the TUI confirms with `WARP updated (applies on
@@ -103,6 +112,28 @@ session without writing to `config.toml`.
 `Kill Switch: on` and `Split Tunnel: include` cannot be active together. Use
 `exclude` or `off` with the kill-switch.
 :::
+
+### Inline caution footnotes
+
+High-impact or risky settings have a short caution footnote. When such a row is
+selected (in the wide two-panel view, the compact single-list view, or search
+results), the settings panel shows the footnote in yellow/warning style in its
+existing **one-line bottom footer bar** instead of the keybinding reminder. It
+reuses the same fixed-height footer line, so list height and mouse click row
+positions do not move. Selecting a row without a note restores the keybinding
+help (`j/k navigate  │  Tab panels  │  Enter change  │  / search`).
+
+The caution footnotes are:
+
+| Setting | Footnote shown | Meaning |
+| :--- | :--- | :--- |
+| **WARP** (`Network → WARP`) | `Enable only if you know why: VPN->WARP adds latency, bad for calls/games` | WARP chains VPN → WARP for privacy only; hurts real-time traffic and only applies on next connect. See [Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). |
+| **TUN MTU** (`Network → Interface`) | `Change only if you know why: wrong MTU stalls downloads (next connect)` | Changing TUN MTU without a reason can cause packet-size black holes or slow stalls; takes effect on next connect/reload, not a hot per-packet tweak. |
+| **Kill Switch** (`Network → Leak protection`) | `Blocks non-VPN traffic and stays armed after disconnect` | Reminder that firewall blocking persists after disconnect until explicitly turned off or reconnected. |
+| **Split tunnel** (`Network → Leak protection`) | `include conflicts with kill-switch; exclude bypasses VPN` | `include` is incompatible with the armed kill-switch, and `exclude` sends listed apps direct outside the VPN. |
+| **DNS servers** (`Network → DNS`) | `Custom DNS must stay reachable with kill-switch armed` | Unreachable custom resolvers break name resolution when the kill-switch only permits allowlisted servers. |
+| **Fragment: enabled** (`Network → Anti-DPI masks`) | `Anti-DPI only if needed: fragment masks may add latency or break servers` | Anti-DPI fragment masking helps bypass DPI on some networks but can slow or break connections to servers that reject it. |
+| **Noise: enabled** (`Network → Anti-DPI masks`) | `Anti-DPI only if needed: noise adds traffic overhead` | Noise padding consumes extra bandwidth and is only needed where DPI filtering requires it. |
 
 ---
 
