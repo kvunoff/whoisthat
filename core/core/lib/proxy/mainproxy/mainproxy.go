@@ -57,6 +57,7 @@ type ProxyManager struct {
 	proxyIPs          []string
 	profileIPs        []string
 	bootstrapHosts    map[string][]string
+	warpConnectSeq    uint64 // guarded by p.mu; round-robin WARP ingress rotation per Connect
 	tunEnabled        bool
 	tunName           string
 
@@ -388,7 +389,7 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 			return fmt.Errorf("warp load failed: %w", err)
 		}
 		if found && rec.Enabled {
-			prof, hosts, err := resolveWarpProfileEndpoint(rec.Profile, app_config.DnsServers)
+			prof, hosts, err := p.resolveWarpForConnect(rec.Profile, app_config.DnsServers)
 			if err != nil {
 				return fmt.Errorf("warp endpoint: %w", err)
 			}
