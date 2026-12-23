@@ -298,6 +298,14 @@ func (s *Server) dispatch(handler cmd.Cmd, raw_tcp_message structs.TCPMessage) b
 		}
 		handler.SetAutoconnect(data)
 
+	case "set-warp":
+		var data structs.SetWarpData
+		if err := json.Unmarshal(raw_tcp_message.Data, &data); err != nil {
+			logger.Warnf("Invalid body for %s: %v", raw_tcp_message.Msg, err)
+			return false
+		}
+		handler.SetWarp(data, s.proxy_manager, s.tun_manager)
+
 	case "get-routing":
 		var data structs.GetRoutingData
 		if err := json.Unmarshal(raw_tcp_message.Data, &data); err != nil {

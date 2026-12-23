@@ -36,6 +36,12 @@ func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_
 	}
 
 	cfg := appconfig.GetConfig()
+	// Compute WARP state (which may LoadWarp and mark the DB degraded on a
+	// decrypt failure) before DBStatus so db_status reflects it in this frame.
+	warpState := structs.WarpState{}
+	if proxy_manager != nil {
+		warpState = proxy_manager.GetWarpState()
+	}
 	application_state := structs.ApplicationState{
 		Groups:           groups,
 		ProfilesOmitted:  summary,
@@ -45,7 +51,7 @@ func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_
 		KillSwitch:       proxy_manager.KillSwitchEnabled(),
 		KillSwitchArmed:  killSwitchArmed(proxy_manager),
 		SplitTunnel:      cfg.SplitTunnel.Mode,
-		IPCFeatures:      []string{"operation-result", "config-state", "db-snapshots", "state-profile-summary", "group-profiles"},
+		IPCFeatures:      []string{"operation-result", "config-state", "db-snapshots", "state-profile-summary", "group-profiles", "warp"},
 		ProxyPorts:       &structs.ProxyPorts{SocksPort: max(cfg.SocksPort, 0), HttpPort: max(cfg.HttpPort, 0)},
 		Autoconnect:      autoconnectInfo(cfg),
 		XrayStatus:       xraymgr.GetManager().GetStatus(),
@@ -54,6 +60,7 @@ func (cmd *Cmd) GetApplicationState(data structs.GetApplicationStateData, proxy_
 		TunName:          cfg.TunName,
 		TestConfig:       proxy_manager.GetTestConfig(),
 		AntiDPI:          cfg.AntiDPI,
+		Warp:             &warpState,
 		NetworkSettings: structs.NetworkSettings{
 			TunMTU:     cfg.TunMTU,
 			DnsServers: cfg.DnsServers,

@@ -8,11 +8,11 @@ import (
 	"whoisthat-core/lib"
 	appconfig "whoisthat-core/lib/AppConfig"
 	"whoisthat-core/lib/logger"
-	"whoisthat-core/lib/proxy/xray"
+	"whoisthat-core/lib/xrayjson"
 	"whoisthat-core/structs"
 )
 
-func injectRoutingConfig(configJSON []byte, selection structs.RoutingSelection, tunActive bool) ([]byte, error) {
+var injectRoutingConfig = func(configJSON []byte, selection structs.RoutingSelection, tunActive bool) ([]byte, error) {
 	var config map[string]interface{}
 	if err := json.Unmarshal(configJSON, &config); err != nil {
 		return configJSON, err
@@ -53,10 +53,32 @@ func injectRoutingConfig(configJSON []byte, selection structs.RoutingSelection, 
 		}
 
 		// The freedom (direct) outbound needs a resolver. Preserve an existing
-		// dns section, otherwise fall back to the configured servers.
-		if _, exists := config["dns"]; !exists {
-			config["dns"] = map[string]interface{}{"servers": fallbackDNSServers()}
+		// dns section, otherwise fall back to the configured servers. Bootstrap
+		// hosts (VPN server + WARP endpoint) pin domains into dns.hosts without
+		// overwriting any host the config already defines.
+		dnsMap, _ := config["dns"].(map[string]interface{})
+		if dnsMap == nil {
+			dnsMap = map[string]interface{}{"servers": fallbackDNSServers()}
+			config["dns"] = dnsMap
 		}
+		if len(selection.BootstrapHosts) > 0 {
+			hosts, _ := dnsMap["hosts"].(map[string]interface{})
+			if hosts == nil {
+				hosts = make(map[string]interface{}, len(selection.BootstrapHosts))
+			}
+			for domain, ips := range selection.BootstrapHosts {
+				if _, exists := hosts[domain]; exists || len(ips) == 0 {
+					continue
+				}
+				if len(ips) == 1 {
+					hosts[domain] = ips[0]
+				} else {
+					hosts[domain] = ips
+				}
+			}
+			dnsMap["hosts"] = hosts
+		}
+		config["dns"] = dnsMap
 	}
 
 	rules = append(rules, userRules...)
@@ -294,29 +316,72 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 	if p.tunEnabled {
 		tunArg = tunName
 	}
+
+	// Reload uses the session's active WARP snapshot (resolved endpoint and
+	// bootstrap hosts from Connect), never LoadWarp or fresh DNS lookups.
+	// A reload failure must leave the running session — and its WARP — intact.
+	activeSnap := p.getActiveWarp()
+	var warpPreflightProf *structs.WarpProfile
+	var snapBootstrap map[string][]string
+	var snapResolved structs.WarpProfile
+	if activeSnap != nil {
+		prof := activeSnap.resolvedProfile
+		warpPreflightProf = &prof
+		snapBootstrap = activeSnap.bootstrapHosts
+		snapResolved = activeSnap.resolvedProfile
+	}
+
 	apiPort := p.statsApiPort
+	portAllocatedNew := false
 	if apiPort == 0 && p.portPool != nil {
 		allocated, apiErr := p.portPool.GetPort()
 		if apiErr == nil {
 			apiPort = allocated
+			portAllocatedNew = true
 		}
 	}
+	stoppedCore := false
+	keepPort := false
+	defer func() {
+		if keepPort {
+			return
+		}
+		if stoppedCore {
+			// Old core is gone and the replacement failed to start: the stats
+			// port is no longer used by any live process.
+			if apiPort != 0 && p.portPool != nil {
+				p.portPool.ReleasePort(apiPort)
+			}
+			p.statsApiPort = 0
+		} else if portAllocatedNew && apiPort != 0 && p.portPool != nil {
+			// Failed before Stop(): old core still uses p.statsApiPort; only
+			// release the port newly allocated by this reload.
+			p.portPool.ReleasePort(apiPort)
+		}
+	}()
 
 	var xray_config []byte
 	var selection structs.RoutingSelection
+	carrierTag := "proxy"
 
 	if profile.Managed && p.DB != nil {
 		manual, _, _ := p.DB.LoadEffectiveManualRouting(profile.GroupId)
 		geoDir, _ := p.DB.ResolveGroupGeoDir(profile.GroupId)
+		bootstrap := mergeBootstrapHosts(p.bootstrapHosts, snapBootstrap)
 		selection = structs.RoutingSelection{
 			Config:         manual,
 			Source:         "manual",
 			GeoDir:         geoDir,
-			BootstrapHosts: p.bootstrapHosts,
+			BootstrapHosts: bootstrap,
 		}
-		cfg, _, err := p.prepareManagedConfig(profile, app_config.SocksPort, app_config.HttpPort, tunArg, apiPort, geoDir, manual, p.bootstrapHosts)
+		cfg, proxyTags, err := p.prepareManagedConfig(profile, app_config.SocksPort, app_config.HttpPort, tunArg, apiPort, geoDir, manual, bootstrap)
 		if err != nil {
 			return fmt.Errorf("failed to build provider JSON config: %w", err)
+		}
+		if len(proxyTags) == 1 {
+			carrierTag = proxyTags[0]
+		} else {
+			carrierTag = ""
 		}
 		xray_config = cfg
 		logger.Infof("routing: reload provider JSON (%d outbounds, %d manual rules, source=manual)",
@@ -339,7 +404,7 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 			if selErr != nil {
 				logger.Warnf("reloadCoreLocked: failed to resolve routing for group %d: %v", profile.GroupId, selErr)
 			}
-			selection.BootstrapHosts = bootstrapHosts(profile.Address, p.profileIPs)
+			selection.BootstrapHosts = mergeBootstrapHosts(bootstrapHosts(profile.Address, p.profileIPs), snapBootstrap)
 		} else {
 			selection = structs.RoutingSelection{Source: "manual"}
 		}
@@ -348,11 +413,22 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 			prevOutboundsCount := countOutbounds(xray_config)
 			xray_config, err = injectRoutingConfig(xray_config, selection, p.tunEnabled)
 			if err != nil {
-				return fmt.Errorf("failed to inject routing config: %w", err)
+				if activeSnap != nil {
+					return fmt.Errorf("failed to inject routing config: %w", err)
+				}
+				logger.Warnf("failed to inject routing config: %v", err)
 			}
 			afterOutboundsCount := countOutbounds(xray_config)
 			logger.Infof("routing: reload outbounds %d → %d (source=%s)", prevOutboundsCount, afterOutboundsCount, selection.Source)
 		}
+	}
+
+	if activeSnap != nil {
+		applied, warpErr := xrayjson.ApplyWarp(xray_config, snapResolved, carrierTag)
+		if warpErr != nil {
+			return fmt.Errorf("warp config: %w", warpErr)
+		}
+		xray_config = applied
 	}
 
 	// Pre-flight test the new configuration before terminating the active core.
@@ -365,7 +441,10 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 		if profile.Managed && p.DB != nil {
 			rawConfig, _ = p.DB.LoadProfileXrayConfig(profile.GroupId, profile.Id)
 		}
-		if testBase, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, true, rawConfig); buildErr != nil {
+		if testBase, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, true, rawConfig, warpPreflightProf); buildErr != nil {
+			if activeSnap != nil {
+				return fmt.Errorf("preflight build failed: %w", buildErr)
+			}
 			logger.Warnf("preflight: could not build tun-less test config, skipping validation: %v", buildErr)
 			validate = false
 		} else {
@@ -384,22 +463,27 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 	p.stopMeter()
 
 	p.core.Stop()
+	stoppedCore = true
 	time.Sleep(30 * time.Millisecond)
 
-	newCore := &xray.XrayCore{Exited: make(chan error, 1)}
-	if err := newCore.Start(xray_config, selection.GeoDir); err != nil {
-		p.core = newCore
+	nc := newCore()
+	if err := nc.Start(xray_config, selection.GeoDir); err != nil {
+		p.core = nc
+		p.clearActiveWarp()
 		p.setStatusLocked(structs.ProxyStatus{
 			Connection: "disconnected",
 		})
-		select {
-		case p.StatusChanged <- p.status:
-		default:
+		if p.StatusChanged != nil {
+			select {
+			case p.StatusChanged <- p.status:
+			default:
+			}
 		}
 		return fmt.Errorf("failed to restart xray: %w", err)
 	}
 
-	p.core = newCore
+	p.core = nc
+	keepPort = true
 
 	// Restart the traffic sampler for the new core generation.
 	p.statsApiPort = apiPort
