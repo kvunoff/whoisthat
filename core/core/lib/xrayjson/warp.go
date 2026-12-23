@@ -1,0 +1,326 @@
+package xrayjson
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"whoisthat-core/lib/warp"
+	"whoisthat-core/structs"
+)
+
+const warpOutboundTag = "warp-out"
+
+var warpReservedTags = map[string]bool{
+	"direct": true, "block": true, "dns-out": true, "api": true,
+	"loopback": true, warpOutboundTag: true, "whoisthat-user-proxy": true,
+}
+
+var warpCarrierProtocols = map[string]bool{
+	"vless": true, "vmess": true, "trojan": true, "shadowsocks": true, "socks": true,
+}
+
+var warpCarrierTransports = map[string]bool{
+	"": true, "tcp": true, "raw": true, "ws": true, "websocket": true,
+	"grpc": true, "httpupgrade": true, "xhttp": true, "splithttp": true,
+}
+
+// ApplyWarp injects the wireguard warp-out chained to carrierTag via dialerProxy.
+// profile.Endpoint is expected to already be a literal ip:port; no DNS lookups
+// are performed here.
+func ApplyWarp(configJSON []byte, profile structs.WarpProfile, carrierTag string) ([]byte, error) {
+	p := profile
+	p.Addresses = append([]string(nil), profile.Addresses...)
+	p.Reserved = append([]byte(nil), profile.Reserved...)
+	p.AllowedIPs = append([]string(nil), profile.AllowedIPs...)
+	if err := warp.ValidateWarpProfile(&p); err != nil {
+		return nil, fmt.Errorf("invalid warp profile: %w", err)
+	}
+	if len(p.AllowedIPs) == 0 {
+		p.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
+	}
+
+	var config map[string]interface{}
+	if err := json.Unmarshal(configJSON, &config); err != nil {
+		return nil, fmt.Errorf("parse xray config for WARP: %w", err)
+	}
+	if config == nil {
+		return nil, errors.New("xray config for WARP must be a JSON object")
+	}
+
+	outbounds := asSlice(config["outbounds"])
+	seenTags := make(map[string]bool, len(outbounds))
+	var proxyTags []string
+	carrierByTag := map[string]map[string]interface{}{}
+	for i, raw := range outbounds {
+		ob, ok := raw.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("outbound %d is not an object", i)
+		}
+		tag, _ := ob["tag"].(string)
+		if tag != "" {
+			if seenTags[tag] {
+				return nil, fmt.Errorf("duplicate outbound tag %q", tag)
+			}
+			seenTags[tag] = true
+		}
+		if tag == warpOutboundTag {
+			return nil, errors.New("warp-out tag already exists (WARP already applied)")
+		}
+		if !isWarpServiceOutbound(ob) {
+			if strings.TrimSpace(tag) == "" {
+				return nil, fmt.Errorf("non-service outbound %d has no tag", i)
+			}
+			proxyTags = append(proxyTags, tag)
+			carrierByTag[tag] = ob
+		}
+	}
+
+	if warpReservedTags[carrierTag] {
+		return nil, fmt.Errorf("carrier tag %q is reserved", carrierTag)
+	}
+	if len(proxyTags) != 1 {
+		return nil, fmt.Errorf("WARP requires exactly one proxy outbound, got %d (multi-outbound/balancer providers are not supported in this stage)", len(proxyTags))
+	}
+	if carrierTag == "" || carrierTag != proxyTags[0] {
+		return nil, fmt.Errorf("carrierTag %q does not match the single proxy outbound %q", carrierTag, proxyTags[0])
+	}
+
+	carrier := carrierByTag[carrierTag]
+	if err := validateWarpCarrier(carrier); err != nil {
+		return nil, err
+	}
+	for _, raw := range outbounds {
+		ob := raw.(map[string]interface{})
+		dialer, _ := asMap(asMap(ob["streamSettings"])["sockopt"])["dialerProxy"].(string)
+		if dialer == carrierTag {
+			return nil, fmt.Errorf("outbound %v chains via dialerProxy to carrier %s, which is not supported with WARP", ob["tag"], carrierTag)
+		}
+		if proxyTag, _ := asMap(ob["proxySettings"])["tag"].(string); proxyTag == carrierTag {
+			return nil, fmt.Errorf("outbound %v uses proxySettings.tag pointing to carrier %s, which is not supported with WARP", ob["tag"], carrierTag)
+		}
+	}
+
+	if config["routing"] != nil {
+		if _, ok := config["routing"].(map[string]interface{}); !ok {
+			return nil, errors.New("WARP requires routing to be an object")
+		}
+	}
+	routing := asMap(config["routing"])
+	if warpNonEmpty(routing["script"]) {
+		return nil, errors.New("WARP does not support routing.script in this stage")
+	}
+	if routing["rules"] != nil {
+		if _, ok := routing["rules"].([]interface{}); !ok {
+			return nil, errors.New("WARP requires routing.rules to be a list")
+		}
+	}
+	rules := asSlice(routing["rules"])
+	for _, raw := range rules {
+		rule, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if tag, _ := rule["outboundTag"].(string); tag == warpOutboundTag {
+			return nil, errors.New("routing rule references reserved tag warp-out")
+		}
+		if tag, _ := rule["balancerTag"].(string); tag == warpOutboundTag {
+			return nil, errors.New("routing rule references reserved balancer tag warp-out")
+		}
+		if warpNonEmpty(rule["balancerTag"]) {
+			return nil, errors.New("WARP does not support routing rules with balancerTag in this stage")
+		}
+	}
+
+	if routing["balancers"] != nil {
+		if _, ok := routing["balancers"].([]interface{}); !ok {
+			return nil, errors.New("WARP requires routing.balancers to be a list")
+		}
+	}
+	for _, raw := range asSlice(routing["balancers"]) {
+		balancer, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if balancer["tag"] == warpOutboundTag {
+			return nil, errors.New("balancer tag warp-out is reserved")
+		}
+		selectors, ok := parseStringList(balancer["selector"])
+		if !ok || len(selectors) == 0 {
+			return nil, fmt.Errorf("balancer selector must be a non-empty string or string list")
+		}
+		for _, selector := range selectors {
+			if strings.TrimSpace(selector) == "" || strings.HasPrefix(carrierTag, selector) || strings.HasPrefix(warpOutboundTag, selector) {
+				return nil, fmt.Errorf("balancer selector %q can select carrier or warp-out, which is not supported with WARP", selector)
+			}
+		}
+		if fallback, _ := balancer["fallbackTag"].(string); fallback == carrierTag || fallback == warpOutboundTag {
+			return nil, fmt.Errorf("balancer fallbackTag %q points to carrier or warp-out", fallback)
+		}
+	}
+
+	originalDefaultTag := ""
+	if len(outbounds) > 0 {
+		if first, ok := outbounds[0].(map[string]interface{}); ok {
+			originalDefaultTag, _ = first["tag"].(string)
+		}
+	}
+
+	peer := map[string]interface{}{
+		"publicKey":  p.PeerPublicKey,
+		"endpoint":   p.Endpoint,
+		"keepAlive":  p.KeepAlive,
+		"allowedIPs": p.AllowedIPs,
+	}
+	if p.PeerPreSharedKey != "" {
+		peer["preSharedKey"] = p.PeerPreSharedKey
+	}
+	settings := map[string]interface{}{
+		"secretKey":   p.PrivateKey,
+		"address":     p.Addresses,
+		"peers":       []interface{}{peer},
+		"mtu":         p.MTU,
+		"noKernelTun": true,
+	}
+	if len(p.Reserved) == 3 {
+		settings["reserved"] = p.Reserved
+	}
+	warpOutbound := map[string]interface{}{
+		"tag":      warpOutboundTag,
+		"protocol": "wireguard",
+		"settings": settings,
+		"streamSettings": map[string]interface{}{
+			"sockopt": map[string]interface{}{"dialerProxy": carrierTag},
+		},
+	}
+	outbounds = append(outbounds, warpOutbound)
+	config["outbounds"] = outbounds
+
+	if rules == nil {
+		rules = []interface{}{}
+	}
+	hasCatchAll := false
+	for _, raw := range rules {
+		rule, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if tag, _ := rule["outboundTag"].(string); tag == carrierTag {
+			rule["outboundTag"] = warpOutboundTag
+		}
+		if isCatchAll(rule) {
+			hasCatchAll = true
+		}
+	}
+	if originalDefaultTag == carrierTag && !hasCatchAll {
+		rules = append(rules, map[string]interface{}{
+			"type": "field", "network": "tcp,udp", "outboundTag": warpOutboundTag,
+		})
+	}
+	routing["rules"] = rules
+	config["routing"] = routing
+
+	result, err := json.Marshal(config)
+	if err != nil {
+		return nil, fmt.Errorf("marshal xray config with WARP: %w", err)
+	}
+	return result, nil
+}
+
+// isWarpServiceOutbound matches collectProxyTags/serviceProtocols so Prepare
+// and ApplyWarp count the same proxy candidates regardless of tag names.
+func isWarpServiceOutbound(ob map[string]interface{}) bool {
+	protocol, _ := ob["protocol"].(string)
+	return serviceProtocols[strings.ToLower(strings.TrimSpace(protocol))]
+}
+
+func validateWarpCarrier(carrier map[string]interface{}) error {
+	protocol, _ := carrier["protocol"].(string)
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	if !warpCarrierProtocols[protocol] {
+		return fmt.Errorf("WARP does not support carrier protocol %q (supported: vless, vmess, trojan, shadowsocks, socks)", protocol)
+	}
+	stream := asMap(carrier["streamSettings"])
+	method := ""
+	if rawMethod, has := stream["method"]; has && rawMethod != nil {
+		// Xray's Method is a pointer that overrides Network whenever non-nil,
+		// and an explicit "" method is rejected by Xray itself.
+		s, ok := rawMethod.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return errors.New("WARP carrier streamSettings.method must be a non-empty string when set")
+		}
+		method = strings.ToLower(strings.TrimSpace(s))
+	} else {
+		network, _ := stream["network"].(string)
+		method = strings.ToLower(strings.TrimSpace(network))
+	}
+	if !warpCarrierTransports[method] {
+		return fmt.Errorf("WARP does not support carrier transport %q (supported TCP-like transports only)", method)
+	}
+	if method != "xhttp" && method != "splithttp" && stream["xhttpSettings"] == nil && stream["splithttpSettings"] == nil {
+		return nil
+	}
+
+	tlsSettings := asMap(stream["tlsSettings"])
+	if rawALPN, exists := tlsSettings["alpn"]; exists {
+		alpn, ok := parseStringList(rawALPN)
+		if !ok {
+			return errors.New("WARP carrier tlsSettings.alpn must be a string or string list")
+		}
+		for _, entry := range alpn {
+			if strings.TrimSpace(entry) == "h3" {
+				return errors.New("WARP carrier xhttp/splithttp ALPN h3 (UDP) is not supported in this stage")
+			}
+		}
+	}
+	for _, key := range []string{"xhttpSettings", "splithttpSettings"} {
+		if warpHasDownloadSettings(stream[key]) {
+			return fmt.Errorf("WARP carrier %s downloadSettings (separate transport/H3) is not supported", key)
+		}
+	}
+	return nil
+}
+
+func warpNonEmpty(value interface{}) bool {
+	switch v := value.(type) {
+	case nil:
+		return false
+	case string:
+		return v != ""
+	case []interface{}:
+		return len(v) > 0
+	case map[string]interface{}:
+		return len(v) > 0
+	default:
+		return true
+	}
+}
+
+func warpHasDownloadSettings(value interface{}) bool {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, child := range v {
+			if key == "downloadSettings" {
+				return true
+			}
+			if warpHasDownloadSettings(child) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, child := range v {
+			if warpHasDownloadSettings(child) {
+				return true
+			}
+		}
+	case string:
+		if strings.Contains(v, "downloadSettings") {
+			var decoded interface{}
+			if json.Unmarshal([]byte(v), &decoded) == nil && warpHasDownloadSettings(decoded) {
+				return true
+			}
+		}
+	}
+	return false
+}
