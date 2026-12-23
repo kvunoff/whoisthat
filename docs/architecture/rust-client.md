@@ -77,7 +77,12 @@ out of `application-state`.
   (`profiles_omitted`) updates the non-profile fields but never replaces the
   tree; summaries belong to CLI commands that do not need profile arrays;
 - `StatusChanged`, `TunStatusChanged`, `TrafficStats`, `ProfileUpdated` update
-  live state;
+  live state; `StatusChanged` and `TunStatusChanged` also request
+  `client.get_application_state()` (like `Reconnected`) so session-derived fields
+  such as `app.warp.active` and `app.warp.pending` refresh after
+  connect/disconnect and TUN reloads;
+- `WarpUpdated` applies the request-scoped WARP reply to `app.warp` and shows the
+  notice `WARP updated (applies on next connect)`;
 - `AntiDPIUpdated` applies the sanitized global fragment/noise settings;
 - `NetworkSettingsUpdated` applies the persisted TUN MTU and DNS servers, or is
   absent when the running core predates the optional `network_settings` block;
@@ -130,10 +135,11 @@ policy (`open_or_spawn`) and the per-command reply timeouts. `sub cancel` uses
 `send` rather than `wait`: it requests cancellation and exits without waiting
 for the refresh to unwind.
 
-### WARP protocol types (stage 1)
+### WARP types and client flow
 
 `src/core_client/protocol.rs` mirrors the Go WARP wire structs from
-`core/core/structs/warp.go` so the IPC contract snapshot tests pass in stage 1:
+`core/core/structs/warp.go` (wire contract owned by
+[IPC & Wire Protocol](/reference/protocol#warp-state)):
 
 - `ApplicationState` gains `pub warp: Option<WarpState>` with
   `#[serde(rename = "warp", default, skip_serializing_if = "Option::is_none")]`.
@@ -159,42 +165,92 @@ for the refresh to unwind.
   (do not change intent). An all-omitted `{}` deserializes via `Default`.
 - `WarpUpdated` wraps `pub state: WarpState` (`{"state": ...}`).
 
-`SetWarpData` and `WarpUpdated` (and `WarpState` while not yet read by UI code)
-carry `#[allow(dead_code)]` in stage 1 — not `#[expect]`, which would trigger
-`unfulfilled_lint_expectations` in test targets — until the client stage uses
-them in production paths. Contract round-trip tests cover the `warp_state`,
-`set_warp_request`, `set_warp_import_request` and `warp_updated` fixtures.
+These types are used in production client paths (`CoreClient::set_warp`,
+`Session::set_warp`, `CoreEvent::WarpUpdated` and `App::apply_warp_state`), so they
+carry no temporary `#[allow(dead_code)]` markers. Contract round-trip tests cover
+the `warp_state`, `set_warp_request`, `set_warp_import_request` and `warp_updated`
+fixtures.
 
 The `pending` meaning encoded in `WarpState` matches the core formula (owned by
 [IPC & Wire Protocol](/reference/protocol#warp-state)): `false` whenever
 `connection-status.connection != "connected"`; otherwise `saved.enabled !=
 active` or (when both are `true`) the saved record differs from the active
-session's original `WarpRecord` (not the resolved endpoint). Stage 1 client code
-does **not** render `pending` as UI state yet; it only preserves the field
-through serde.
+session's original `WarpRecord` (not the resolved endpoint). Both the TUI row and
+`whoisthat warp status` surface `pending` as `saved, applies on next connect`.
 
-::: info Client flow lands in the client stage (not implemented in stage 1)
-CLI, TUI and event-loop integration for WARP are a separate follow-up change and
-are **not** in stage 1. That change will add `SettingsId::Warp` (`CoreOptional`,
-group `GroupId::Warp` "WARP" under `SectionId::Network`, `Hook::None`), a
-`set_warp(enabled, wireguard_config, clear)` helper in `commands.rs`, a request-scoped `warp-updated` arm
-in `src/core_client/dispatch.rs` mapping to a typed `CoreEvent` (safe on the TUI's
-shared connection because `warp-updated` is never broadcast — older TUIs never
-receive it, and new TUI handles both `warp-updated` and the follow-up broadcast
-`application-state`), TUI toggles that do not update optimistically, and CLI
-`whoisthat warp import/clear/status` plus `whoisthat settings set/toggle warp`.
-Client UI must also:
-- add an explicit `state.warp.is_none()` branch to `unsupported_optional` (the
-  existing helper checks only anti-DPI and `network_settings`, which would
-  otherwise misclassify a core that has `network_settings` but lacks `warp` and
-  send it an unsupported `set-warp`); TUI shows `unsupported (core)`, CLI
-  returns `unsupported` after a precheck before sending `set-warp`;
-- refresh state via `client.get_application_state()` after `StatusChanged`,
-  `TunStatusChanged` and reload events so `active`/`pending` do not go stale;
-- give `error` priority over `off`/`not configured` and sanitize display strings
-  (`clean_label` on `endpoint`, `error`, `addresses`) before terminal rendering;
-- show `saved, applies on next connect` when `pending` is `true`.
-:::
+**TUI path.** `CoreClient::set_warp(enabled: Option<bool>, wireguard_config:
+Option<String>, clear: bool)` in `src/core_client/commands.rs` sends `set-warp`
+over the shared TUI writer with **no request id** (like `set_kill_switch`).
+`src/core_client/dispatch.rs` maps the `warp-updated` reply to
+`CoreEvent::WarpUpdated(WarpState)`. That arm is safe on the shared TUI socket
+because the core sends `warp-updated` **only** to the requesting connection and
+never broadcasts it: an older TUI never sends `set-warp` and never receives it.
+`src/core_events.rs` applies it through `App::apply_warp_state` in `src/ui/app/state/`
+(alongside `apply_state` for `application-state`) and shows `WARP updated (applies
+on next connect)`. Both helpers pass `endpoint`, `error` and `addresses` through
+`clean_label` so control characters cannot inject terminal escapes. Other
+connected clients converge through the core's follow-up broadcast
+`application-state`, and `StatusChanged`/`TunStatusChanged` re-fetch
+`application-state` so `active`/`pending` do not go stale after connect,
+disconnect or TUN reload.
+
+The settings row is `SettingsId::Warp` (`Kind::Toggle`, `Source::CoreOptional`,
+`cli_key: "warp"`, `Hook::None`) inside `GroupId::Warp` titled `"WARP"` in
+`SectionId::Network` (group order: Interface, Leak protection, DNS, Anti-DPI masks,
+WARP; 32 registry rows total). In `src/input/settings.rs`, `unsupported_optional`
+has an explicit `GroupId::Warp => app.warp.is_none()` branch: a core that has
+`network_settings` but predates `warp` shows `unsupported (core)` and never
+receives `set-warp`. Toggling calls `client.set_warp(Some(!enabled), None, false)`
+without optimistic UI mutation (the same pattern as `KillSwitch`); the row updates
+on `WarpUpdated`/`application-state`. A `set-warp-failed` warning surfaces through
+the existing `CoreEvent::Warning` toast (`Warning: <content>`).
+
+`value_for` in `src/ui/settings.rs` renders the row by priority:
+
+1. `unsupported (core)` when `app.warp` is `None`;
+2. `error: <cleaned message>` when `warp.error` is non-empty (ahead of `off` or
+   `not configured`);
+3. `not configured` when `!configured`;
+4. otherwise `● on`/`○ off` from saved `enabled`.
+
+When `pending` is true it appends `(saved, applies on next connect)`. There is no
+TUI import wizard in this stage: users import profiles with
+`whoisthat warp import <file>`.
+
+**CLI path.** `Session::set_warp` in `src/cli/client.rs` sends `set-warp` and waits
+request-scoped for `warp-updated` via `Reply::Id { expect: ["warp-updated"],
+fatal_warns: ["set-warp-failed"] }`. It skips broadcast `application-state` frames
+(including any carrying the same request id), fails immediately on a
+`set-warp-failed` warning rather than waiting out `--timeout`, and never logs the
+request body — only the IPC message name and id (`ipc -> set-warp`).
+
+`src/cli/commands/warp.rs` implements the three `warp` subcommands, and
+`src/cli/mod.rs` classifies `warp status` as read-only in `is_read_only` (allowed
+under the privilege wrapper) while `warp import` and `warp clear` are mutating:
+
+- `warp status` opens a read-only `Session::open` (never spawns a core), prechecks
+  `application-state.warp` and prints the fields with control characters stripped
+  and `error` first when non-empty.
+- `warp import <file|->` (`allow_hyphen_values = true` for `-` on stdin) reads at
+  most 16 KiB + 1 bytes and checks non-empty-after-trim and ≤ 16 KiB **before**
+  connecting, then opens `Session::open_or_spawn` and prechecks `state.warp`
+  before sending `set-warp` with `wireguard_config` and `enabled` omitted (keeps
+  saved intent; a fresh import defaults to disabled in core).
+- `warp clear` uses `Session::open_or_spawn`, prechecks `state.warp` and sends
+  `set-warp` `{"clear": true}`.
+
+On an older core all of these fail immediately with a CLI error containing
+`unsupported` and send no command. `src/cli/commands/settings.rs` handles `warp`
+explicitly in `apply_core`, `validate`, `is_bool_key` and `core_value` (it is a
+boolean `CoreOptional` key): `set` opens with `open_or_spawn` (`toggle` reads state
+via `Session::open` first, then calls `set_values` which opens via `open_or_spawn`)
+and prechecks `state.warp` before sending `set-warp` `{"enabled": ...}` (`Some(false)`
+serializes `"enabled": false` explicitly). `settings get warp` returns a CLI error
+(non-zero exit, never `false`) when `warp.error` is non-empty, and prints
+`"unsupported"` with exit `0` when WARP is unsupported (matching `CoreOptional`
+keys like `tun-mtu`); `toggle` refuses on `warp.error` or unsupported cores; `settings list` prints
+`"unsupported"` when unsupported, `error: ...` when `warp.error` is set, the
+boolean `enabled` otherwise, and `"unknown"` when the core is offline.
 
 In the profiles tree and details pane, <kbd>Ctrl+X</kbd> resolves to
 `AppAction::CancelSubscription`; it sends `cancel-subscription` for the current

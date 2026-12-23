@@ -343,20 +343,20 @@ was toggled off). Prefer restoring a database snapshot if it predates the damage
 (`whoisthat core restore --day YYYYMMDD --yes` or the repair prompt above), which
 also resets the read-only DB state.
 
-To discard just the broken WARP profile without touching profiles or groups, use
-the core IPC command `set-warp` with `{"clear": true}` over the UDS/TCP socket
-(for example from a small IPC script; client CLI/TUI WARP buttons arrive in a
-later client update):
+To discard just the broken WARP profile without touching profiles or groups, run
+`whoisthat warp clear` (equivalently, custom IPC clients can send `set-warp` with
+`{"clear": true}`):
 
-1. Send `set-warp` `{"clear": true}`. It deletes **only**
-   `~/.local/share/whoisthat/db/warp.json`, works even on an undecryptable file
-   and in a `read-only` database, and is safe to repeat.
+1. Run `whoisthat warp clear` (or IPC `set-warp` `{"clear": true}`). It deletes
+   **only** `~/.local/share/whoisthat/db/warp.json`, works even on an
+   undecryptable file and in a `read-only` database, and is safe to repeat.
 2. If `db_status` became `read-only` from a decryption error, **restart the core**
    (`whoisthat core restart`) or restore a database snapshot — `clear` removes
    the file but does not clear the core's read-only flag by itself.
-3. Once `db_status` is `ok`, import a fresh WARP WireGuard config via `set-warp`
-   with `wireguard_config` and `enabled: true`. Full field and error details are
-   in [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson) and [IPC & Wire Protocol](/reference/protocol#set-warp-behavior).
+3. Once `db_status` is `ok`, import a fresh WARP WireGuard config with
+   `whoisthat warp import <file>` (and enable with `whoisthat settings set warp on`,
+   or IPC `set-warp` with `wireguard_config` and `enabled: true`). Full field and
+   error details are in [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson) and [IPC & Wire Protocol](/reference/protocol#set-warp-behavior).
 
 ## Lost or corrupted key
 

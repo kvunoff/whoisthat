@@ -272,6 +272,7 @@ Core-authoritative keys:
 | `anti-dpi.noise.delay` | `N-M` (`0..60000` ms) | core |
 | `tun-mtu` | `1280..1500` | core; applies on the next connect |
 | `dns-servers` | comma-separated IP addresses | core; applies on the next connect |
+| `warp` | `true`/`false` (also `on`/`off`) | core WARP overlay (`warp.json`, not `config.json`); applies on the next connect |
 
 Local keys (`config.toml`):
 
@@ -300,7 +301,69 @@ When the daemon is offline, `settings list` still prints local keys and marks co
 the eight `anti-dpi.*` keys report `unsupported` and `settings set` exits with an explicit error
 instead of waiting for a reply. The same applies to `tun-mtu` and `dns-servers` when the core
 predates the TUN/DNS settings block: both belong to one `set-network-settings` request, and
-changing one preserves the other.
+changing one preserves the other. `warp` follows the same `CoreOptional` rule when the core
+predates WARP (`application-state.warp` absent): `set`/`toggle` precheck support before sending
+`set-warp` and fail immediately with an `unsupported` error instead of timing out.
+
+`settings get warp` exits with an error (code `1`) when `application-state.warp.error` is non-empty
+(it never prints `false` for a damaged profile). On a core without WARP it prints `unsupported`
+with exit code `0`, like other `CoreOptional` keys (`settings list` also shows `"unsupported"`). `settings list` also shows `error: ...` ahead of `off`/`false` when `error` is
+non-empty, and `unknown` when the core is offline. `settings toggle warp` refuses to flip the
+toggle when WARP is unsupported or `warp.error` is set.
+
+---
+
+## Cloudflare WARP
+
+`warp` manages the imported WARP WireGuard profile and reports overlay state. Enabling and
+disabling the overlay is owned by `settings` — there are **no** `warp enable` or `warp disable`
+subcommands:
+
+```bash
+whoisthat warp import wgcf-warp.conf      # import a WireGuard profile (keeps saved enable intent)
+cat wgcf-warp.conf | whoisthat warp import -   # read the profile from stdin
+whoisthat warp status                     # human-readable profile and session status
+whoisthat warp status --json              # WarpState JSON object
+whoisthat warp clear                      # disable WARP and delete warp.json
+
+whoisthat settings set warp on            # or: settings set warp=true
+whoisthat settings set warp off
+whoisthat settings toggle warp
+whoisthat settings get warp
+```
+
+`warp` controls the [Cloudflare WARP Overlay](/networking/warp), which chains WARP after your VPN
+(`VPN → WARP`). Importing a profile and toggling it do **not** change an active connection: changes
+apply on the next `whoisthat connect <profile>`. While connected, `pending` (and the human/CLI note
+`saved, applies on next connect`) tells you that saved state differs from the running session.
+
+| Command | Behavior | Spawn policy |
+| :--- | :--- | :--- |
+| `whoisthat warp import <file>` (or `-` for stdin) | Reads a WireGuard INI config (`allow_hyphen_values` allows `-`). Before connecting it checks that the input is valid UTF-8, non-empty after trimming and at most **16 KiB** (it reads at most 16 KiB + 1 bytes, so oversized input fails cleanly with exit code `2`). Then sends `set-warp` with `wireguard_config` and `enabled` omitted: a fresh import starts disabled (`enabled: false` by default in core), re-importing keeps the saved on/off intent. The core validates the full profile (dual-stack, `MTU = 1280`, single peer, etc. — rules in [Cloudflare WARP Overlay](/networking/warp)) and rejects invalid configs with `set-warp-failed` without changing saved state. Prints the resulting `WarpState` (and, while it is still disabled, hints `whoisthat settings set warp on`). | Mutating: opens or spawns the core (`open_or_spawn`, like `settings set`), unless `--no-spawn` is given. |
+| `whoisthat warp clear` | Sends `set-warp` `{"clear": true}`: disables WARP and deletes `warp.json`. Idempotent; also removes a corrupted or undecryptable `warp.json`, including in a read-only/degraded database. Human output prints `WARP profile cleared (WARP disabled)`. If `db_status` is `read-only` after a decryption error, restart the core (`whoisthat core restart`) before importing again. | Mutating (`open_or_spawn`). |
+| `whoisthat warp status [--json]` | Reads `application-state.warp`. Human output prints `error` (when non-empty, **first** — priority over `off`/`not configured`), `enabled`, `active`, `configured`, non-empty `endpoint`/`addresses` and non-zero `mtu` (control characters stripped), plus `note: saved, applies on next connect` when `pending` is true. | Read-only (`Session::open`): **never spawns** a core; when the core is offline it fails with a connection error (exit `3`). Also classified read-only for the privilege-wrapper check. |
+
+**Older cores (`unsupported`):** `warp import`, `warp clear`, `warp status`, and `settings
+set/toggle warp` check `application-state.warp` (the `"warp"` feature) after connecting and
+**before** sending `set-warp`. On a core without WARP support they exit immediately with exit
+code `1` and an error containing `unsupported` — no command is sent and the CLI does not wait
+for a reply timeout.
+
+**Errors and secrets:**
+
+- `set`/`toggle`/`import`/`clear` surface `set-warp-failed` immediately as a CLI error (exit `1`)
+  without waiting for `--timeout`. The `set-warp` payload (`wireguard_config`, which contains the
+  private key) is never logged — only the IPC message name and id.
+- Neither human nor `--json` output ever prints `PrivateKey`, `PresharedKey`, `Reserved` bytes, or
+  the raw WireGuard config; only the client-safe `WarpState` fields are shown.
+- `active: true` means the WARP outbound is applied in the current connected Xray session; because
+  WireGuard handshakes are lazy, `active: true` alone does **not** prove a completed handshake or
+  working WARP traffic.
+
+With `--json` (or global `-j`), `warp import`, `warp clear` and `warp status` print a single
+`WarpState` JSON object (not wrapped in `{"ok":true,...}`) with `enabled`, `configured` and, when
+present, `active`, `pending`, `endpoint`, `addresses`, `mtu`, `error`. The canonical field schema
+and `omitempty` rules live in [IPC & Wire Protocol — WARP state](/reference/protocol#warp-state).
 
 ---
 
@@ -606,6 +669,7 @@ whoisthat logs --level error --json
 ## See also
 
 - [IPC & Wire Protocol](/reference/protocol)
+- [Cloudflare WARP Overlay](/networking/warp)
 - [Profiles & Subscription Groups](/usage/profiles)
 - [Configuration Files Reference](/reference/configuration)
 - [Troubleshooting & FAQ](/reference/troubleshooting)

@@ -1,6 +1,6 @@
 ---
 title: "Cloudflare WARP Overlay"
-description: "How the optional Cloudflare WARP overlay chains inside your VPN connection in the core, its profile rules, and its stage-1 limits."
+description: "How the optional Cloudflare WARP overlay chains inside your VPN connection, how to manage it from CLI or TUI, and its limits."
 audience: "user"
 type: "explanation"
 ---
@@ -15,12 +15,14 @@ chained through `sockopt.dialerProxy`; it creates no second tunnel interface and
 changes no kernel routes or firewall rules. With WARP disabled or not configured,
 packet flow is unchanged.
 
-::: warning Stage 1 scope
-This page documents core behavior and the IPC contract. In this stage WARP is
-managed over IPC with `set-warp`; client CLI commands and TUI/settings controls
-for WARP arrive in a follow-up client change and are not available yet. Real
-WARP end-to-end traffic and privileged network-namespace verification are also
-part of a later hardening stage; see [Verification status](#verification-status).
+::: note Verification scope
+You can manage WARP from the CLI (`whoisthat warp`, `whoisthat settings ... warp`)
+and the TUI (**Network → WARP → WARP**), or over IPC `set-warp`. Proxy-mode WARP
+traffic through a UDP-capable `socks` carrier has been verified live up to
+`cdn-cgi/trace` returning `warp=on`, and the TUI controls are covered by unit
+tests. TUN/kill-switch netns scenarios and non-SOCKS VPN server carriers still
+require hardening-stage verification — see
+[Verification status](#verification-status) and test manually on your host.
 :::
 
 ## The VPN → WARP chain
@@ -85,6 +87,53 @@ The effective transport is `streamSettings.method` when set, otherwise
 
 All non-service outbounds must have non-empty, unique `tag` values; an untagged
 non-service outbound is rejected so it cannot silently bypass WARP as a default.
+
+## Enabling WARP from CLI or TUI
+
+Import the profile, turn the overlay on, reconnect, and check the result:
+
+```bash
+whoisthat warp import <file>               # or: cat <file> | whoisthat warp import -
+whoisthat settings set warp on             # or toggle: whoisthat settings toggle warp
+whoisthat connect <profile>                # saved changes apply on the next connect
+whoisthat warp status                      # check enabled/active/pending/error
+```
+
+For stdin import use `-` (`whoisthat warp import -`). `warp import` checks the file
+before connecting that it is non-empty and at most 16 KiB, imports it with your
+previous enable intent unchanged (a first import stays **off**), and never prints
+private keys. Enable the overlay with `whoisthat settings set warp on` (or `off`,
+or `whoisthat settings toggle warp`); there are no `warp enable`/`warp disable`
+subcommands.
+
+In the TUI, open **Settings → Network → WARP → WARP** and press <kbd>Enter</kbd> or
+<kbd>Space</kbd>. The toggle is not optimistic: it updates from the core's reply.
+When the row shows `(saved, applies on next connect)` (`pending` is true), reconnect
+with `whoisthat connect` for the change to take effect. There is **no TUI import
+wizard** — profile import is done with `whoisthat warp import <file>`.
+
+Check `whoisthat warp status` for `enabled`, `active`, `pending`, `configured`,
+`endpoint`, `addresses`, `mtu` and `error` (or `--json` for a `WarpState` object).
+`warp status` is read-only: it works against a running core and **never spawns**
+one when the core is offline. `active: true` only means the WARP outbound is in the
+connected Xray session — WireGuard handshakes are lazy, so it is not a handshake
+guarantee.
+
+To confirm externally visible WARP traffic manually, send a request **through the
+tunnel** (TUN mode, or via Xray's local SOCKS5/HTTP proxy port in proxy mode) and
+look for `warp=on` in the output:
+
+```bash
+# Proxy mode (default ports: SOCKS5 3090, HTTP 3091):
+curl --proxy socks5h://127.0.0.1:3090 https://www.cloudflare.com/cdn-cgi/trace
+# TUN mode routes traffic transparently:
+curl https://www.cloudflare.com/cdn-cgi/trace
+```
+
+Exact command syntax, flags, exit codes and `unsupported` prechecks are owned by
+[CLI Subcommands & Flags](/reference/cli#cloudflare-warp). Both CLI and TUI precheck
+core support before sending `set-warp`: an older core without `application-state.warp`
+produces an `unsupported` error in the CLI and `unsupported (core)` in the TUI row.
 
 ## WireGuard profile format and validation
 
@@ -302,22 +351,33 @@ allows deleting only `warp.json`.
 
 ### Recovery sequence
 
-1. Send `set-warp` with `{"clear": true}`. Clear is handled **before** `LoadWarp`,
-   is idempotent, works on corrupted or undecryptable `warp.json` (even in a
-   degraded DB), and deletes only `warp.json`. It cannot be combined with any
-   `enabled` field (even `false`) or non-empty `wireguard_config`.
+1. Run `whoisthat warp clear` (or send IPC `set-warp` with `{"clear": true}` from a
+   custom IPC client). Clear is handled **before** `LoadWarp`, is idempotent, works
+   on corrupted or undecryptable `warp.json` (even in a degraded DB), and deletes
+   only `warp.json`. Over raw IPC it cannot be combined with any `enabled` field
+   (even `false`) or non-empty `wireguard_config`.
 2. If `db_status` was `read-only`, `clear` alone does **not** clear the degraded
-   flag — restart the core (re-initialization with a clean state) **or** restore
-   a database snapshot (`restore-db` / **Repair WhoisThat**) first.
-3. Import a valid WireGuard profile again with `set-warp`.
+   flag — restart the core (`whoisthat core restart`, or re-initialization with a
+   clean state) **or** restore a database snapshot (`restore-db` / **Repair
+   WhoisThat**) first.
+3. Import a valid WireGuard profile again with `whoisthat warp import <file>` (and
+   `whoisthat settings set warp on` if you want it enabled).
 
 See [Configuration Files Reference](/reference/configuration) for where the
 record lives and [Maintenance](/guide/maintenance) for snapshot restore.
 
 ## IPC usage summary
 
+Most users do not need raw IPC — use `whoisthat warp` and `whoisthat settings`
+above, or the TUI **Network → WARP** toggle. The reference Rust client uses the
+contract below directly: CLI `Session::set_warp` correlates the request-scoped
+`warp-updated` reply by request `id` (and fails fast on `set-warp-failed`), while
+the TUI consumes request-scoped `warp-updated` on its shared connection and also
+applies the follow-up broadcast `application-state`.
+
 Exact wire schemas, field tags, warning keys and compatibility rules are owned by
-[IPC & Wire Protocol](/reference/protocol). Protocol version stays **`6`**; WARP
+[IPC & Wire Protocol](/reference/protocol) (and routing order by
+[Routing Precedence](/reference/routing-precedence)). Protocol version stays **`6`**; WARP
 support is advertised by `"warp"` in `application-state.ipc_features` (and
 presence of non-null `application-state.warp`).
 
@@ -390,8 +450,9 @@ receives `warp-updated` unless it sends `set-warp` itself.
   but WARP-over-MASQUE is not supported here. WARP+ licenses and the official
   `warp-cli` client are also out of scope (it conflicts with WhoisThat TUN and
   kill-switch).
-- Built-in Cloudflare API registration (importing a WireGuard config is the only
-  source in stage 1; registration is a possible later stage).
+- Built-in Cloudflare API registration and a TUI import wizard: importing an
+  existing WireGuard file via `whoisthat warp import <file>` (or IPC `set-warp`)
+  is the only source.
 - Single-stack (IPv4-only or IPv6-only) WARP profiles and non-`1280` WARP MTU.
 - Hysteria2 or other non-allowlisted carrier protocols, and UDP-based carrier
   transports (`quic`, `kcp`, `hysteria`, etc.), `http`/`h2`, or xHTTP/SplitHTTP
@@ -403,12 +464,17 @@ receives `warp-updated` unless it sends `set-warp` itself.
 
 ## Verification status
 
-Verified by automated checks in stage 1:
+Verified by automated checks (core and client unit/contract tests):
 
 - Unit tests for INI parsing/validation, key/endpoint/MTU/dual-stack rules, strict
   `ciphertext` storage, degraded DB vs `clear` behavior, snapshots/hardlinks,
   routing rewrite/catch-all rules, `Pending`/`Active` lifecycle, fail-closed
   preflight and traffic classification, plus IPC contract snapshot round-trips.
+- Rust client unit tests for WARP protocol types and dispatch, non-optimistic TUI
+  toggles and `unsupported (core)` display on cores without `warp` (including a
+  core that has `network_settings` but not `warp`), and CLI `warp`/`settings warp`
+  prechecks (no `set-warp` sent to old cores, `warp status` never spawning a core,
+  `warp import -` stdin and size checks, `settings get warp` error handling).
 - `TestWarpConfigWithXray` runs the generated WARP chain through `xray run -test`
   on the exact pinned Xray `v26.11.9` (`make test-xray` requires the exact pin with
   `WHOISTHAT_XRAY_REQUIRE_PIN=1`). On that pin, `tcp`, `raw`, `ws`, `websocket`,
@@ -417,16 +483,38 @@ Verified by automated checks in stage 1:
   rejects `kcp`/`hysteria` on policy grounds even though Xray still parses them).
   JSON tests also assert `noKernelTun: true` and the absence of `domainStrategy`.
 
+- Live WARP chain checks on pinned Xray `v26.11.9` (proxy mode, synthetic
+  `wgcf` 2.3.1 profile — real tool format confirmed: single-line comma-separated
+  `Address`, `MTU = 1280`, no `Reserved`, domain `Endpoint`): through `ApplyWarp`
+  with a UDP-capable `socks` carrier (`dialerProxy` → SOCKS5 `UDP ASSOCIATE`
+  relay → Cloudflare) the WireGuard handshake completed and
+  `curl https://www.cloudflare.com/cdn-cgi/trace` returned `warp=on` with a
+  Cloudflare egress IP distinct from the direct WAN IP.
+- Full-stack container E2E in an unprivileged rootless podman container (proxy
+  mode, real `whoisthat-core` + Rust `whoisthat` CLI, local SOCKS5 UDP relay as
+  carrier): `warp import`, `settings get/set/toggle/list warp`, `connect --wait`,
+  `warp status` (`active`/`pending`), live `warp=on` through the daemon's SOCKS
+  port, saved-off-while-connected `pending=true` with the old session still on
+  WARP until next connect, fail-closed `connect` on corrupted `warp.json`,
+  recovery via `warp clear`, and `warp status` not spawning an offline core
+  (repeated in three consecutive runs). IPC `set-warp` smoke is also covered in
+  `make test-e2e` and `make test-core-e2e`.
+- Kernel netns check in an isolated container network namespace with the live
+  pinned Xray binary and a generated `ApplyWarp` config: Xray ran with **no**
+  `wg*` interface and unchanged IPv4/IPv6 route tables and `rp_filter`
+  (confirming `noKernelTun: true` does not create a second TUN or touch sysctl).
+
 **Not yet verified** (planned for the hardening stage):
 
-- Real end-to-end traffic through Cloudflare WARP (`warp=on`), UDP datagrams under
-  load through `dialerProxy`/`FakePacketConn`, double-tunnel throughput, and MTU/PMTU
-  behavior with large transfers.
-- Privileged network-namespace, container or VM runs proving at runtime that no
-  `wg*` interface appears, sysctl/routes/tables 100/200 stay untouched, and
-  kill-switch/split/FakeDNS/leak behavior holds (`xray run -test` validates JSON
-  syntax, not runtime kernel side effects). Unit/config checks and lazy-handshake
-  no-direct-fallback design are in place, but container/VM E2E confirmation is pending.
+- Live VPN-server carriers other than the local SOCKS5 UDP-relay carrier
+  (VLESS/VMess/Trojan/Shadowsocks against real servers — currently validated via
+  `xray run -test` on the pinned binary only), UDP datagrams under load,
+  double-tunnel throughput, and MTU/PMTU behavior with large transfers.
+- Privileged `whoisthattun` TUN-mode and armed kill-switch scenarios with WARP
+  (routes/tables 100/200, split include/exclude, FakeDNS, unreachable-endpoint
+  no-direct-leak checks) in a privileged netns/VM, plus a live interactive TUI
+  session. The TUI unit/event tests and IPC tests pass, and lazy-handshake
+  no-direct-fallback is designed in, but privileged kernel confirmation is pending.
 
 ## Source map
 
@@ -438,11 +526,13 @@ Verified by automated checks in stage 1:
 | `set-warp` handler and state builder | `core/core/commands/warp.go`, `core/core/commands/application-state.go` |
 | Chain builder and strict resolver | `core/core/lib/xrayjson/warp.go`, `core/core/utils/resolve.go` |
 | Session snapshot and preflight | `core/core/lib/proxy/mainproxy/` |
+| Rust IPC types and commands | `src/core_client/protocol.rs`, `src/core_client/commands.rs`, `src/core_client/dispatch.rs` |
+| CLI commands and session correlation | `src/cli/commands/warp.rs`, `src/cli/commands/settings.rs`, `src/cli/client.rs`, `src/cli/args.rs` |
+| TUI state, row value, and toggle | `src/core_events.rs`, `src/ui/app/state/`, `src/ui/settings.rs`, `src/input/settings.rs`, `src/settings/registry.rs` |
 
 ## See also
 
-- [IPC & Wire Protocol](/reference/protocol)
+- [CLI Subcommands & Flags](/reference/cli)
 - [DNS & FakeDNS](/networking/dns)
-- [Routing Precedence](/reference/routing-precedence)
 - [Configuration Files Reference](/reference/configuration)
 - [Maintenance, Upgrading & Recovery](/guide/maintenance)

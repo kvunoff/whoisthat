@@ -68,12 +68,12 @@ version (like Cloudflare WARP, which stays on protocol `6`):
 Keep core state and chain logic in the core; client-specific UI grouping,
 labels and keybindings belong in the Rust client, never in `application-state`
 or core settings labels. For WARP, core exposes generic state and `set-warp`;
-the client-stage flow consumes the request-scoped `warp-updated` on its shared
+client flow consumes the request-scoped `warp-updated` on its shared
 connection. Note that the TUI and CLI both read responses on their one open
 socket: a TUI that sends `set-warp` receives `warp-updated` on its shared read
-loop and must route it in `src/core_client/dispatch.rs` (in the client stage),
-whereas CLI `Session` can wait for a frame matching its request `id` and ignore
-the broadcast `application-state`. See [IPC & Event Flow](/architecture/ipc-flow#set-warp-reply-vs-broadcast-flow) and
+loop and routes it in `src/core_client/dispatch.rs` to `CoreEvent::WarpUpdated`,
+whereas CLI `Session::set_warp` waits for a frame matching its request `id`
+(`Reply::Id`) and ignores the broadcast `application-state`. See [IPC & Event Flow](/architecture/ipc-flow#set-warp-reply-vs-broadcast-flow) and
 the exact contract in [IPC & Wire Protocol](/reference/protocol#set-warp-behavior).
 
 ## Add a CLI command

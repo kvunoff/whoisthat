@@ -196,9 +196,10 @@ safe under **protocol 6**: old clients never send `set-warp` and never receive
 support via `"warp"` in `application-state.ipc_features` and/or non-null
 `application-state.warp` (absent on an old core) before sending `set-warp`; if a
 future design needed a broadcast `warp-updated` notification, it would require a
-protocol bump per the release policy. The Rust client-side consumption of
-request-scoped `warp-updated` on its shared connection arrives in the client
-stage (see [Rust Client](/architecture/rust-client)).
+protocol bump per the release policy. The Rust client consumes request-scoped
+`warp-updated` on its TUI shared connection (`CoreEvent::WarpUpdated`) and via CLI
+request-id correlation (`Session::set_warp`) — see
+[Rust Client](/architecture/rust-client).
 
 `WarpState.Active` is read from a lock-free atomic snapshot (never behind
 `ProxyManager`'s connection mutex), so `get-application-state` and
