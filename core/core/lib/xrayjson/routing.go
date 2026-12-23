@@ -154,8 +154,8 @@ func balancerSelectsOnlyProxy(balancers, outbounds []interface{}, tag string, pr
 	if balancer == nil {
 		return false
 	}
-	selectors := asStringSlice(balancer["selector"])
-	if len(selectors) == 0 {
+	selectors, ok := parseStringList(balancer["selector"])
+	if !ok || len(selectors) == 0 {
 		return false
 	}
 

@@ -16,23 +16,32 @@ func asSlice(value interface{}) []interface{} {
 	return nil
 }
 
-func asStringSlice(value interface{}) []string {
+// parseStringList mirrors Xray's StringList: a comma-separated string
+// (keeping empty elements) or an array of strings.
+func parseStringList(value interface{}) ([]string, bool) {
 	switch v := value.(type) {
+	case string:
+		return strings.Split(v, ","), true
 	case []string:
-		return v
+		return v, true
 	case []interface{}:
 		out := make([]string, 0, len(v))
 		for _, raw := range v {
 			part, ok := raw.(string)
 			if !ok {
-				return nil
+				return nil, false
 			}
 			out = append(out, part)
 		}
-		return out
+		return out, true
 	default:
-		return nil
+		return nil, false
 	}
+}
+
+func asStringSlice(value interface{}) []string {
+	out, _ := parseStringList(value)
+	return out
 }
 
 func ensureServiceOutbounds(outbounds []interface{}) []interface{} {
