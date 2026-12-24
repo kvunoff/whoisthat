@@ -436,6 +436,21 @@ func TestApplyWarpRoutingAndBalancerRejects(t *testing.T) {
 		})
 	}
 
+	for name, mutate := range map[string]func(map[string]interface{}){
+		"non-object rule": func(r map[string]interface{}) {
+			r["rules"] = []interface{}{"not-an-object"}
+		},
+		"non-object balancer": func(r map[string]interface{}) {
+			r["balancers"] = []interface{}{42}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ApplyWarp(mutateRouting(mutate), profile, "proxy"); err == nil || !strings.Contains(err.Error(), "not an object") {
+				t.Fatalf("error = %v, want not-an-object rejection", err)
+			}
+		})
+	}
+
 	selectors := []interface{}{
 		"proxy", "", ",", "proxy,direct", "warp",
 		[]interface{}{"proxy"}, []interface{}{"warp"}, []interface{}{""}, nil, 42,

@@ -117,10 +117,10 @@ func ApplyWarp(configJSON []byte, profile structs.WarpProfile, carrierTag string
 		}
 	}
 	rules := asSlice(routing["rules"])
-	for _, raw := range rules {
+	for i, raw := range rules {
 		rule, ok := raw.(map[string]interface{})
 		if !ok {
-			continue
+			return nil, fmt.Errorf("routing rule %d is not an object", i)
 		}
 		if tag, _ := rule["outboundTag"].(string); tag == warpOutboundTag {
 			return nil, errors.New("routing rule references reserved tag warp-out")
@@ -138,10 +138,10 @@ func ApplyWarp(configJSON []byte, profile structs.WarpProfile, carrierTag string
 			return nil, errors.New("WARP requires routing.balancers to be a list")
 		}
 	}
-	for _, raw := range asSlice(routing["balancers"]) {
+	for i, raw := range asSlice(routing["balancers"]) {
 		balancer, ok := raw.(map[string]interface{})
 		if !ok {
-			continue
+			return nil, fmt.Errorf("routing balancer %d is not an object", i)
 		}
 		if balancer["tag"] == warpOutboundTag {
 			return nil, errors.New("balancer tag warp-out is reserved")
@@ -202,10 +202,7 @@ func ApplyWarp(configJSON []byte, profile structs.WarpProfile, carrierTag string
 	}
 	hasCatchAll := false
 	for _, raw := range rules {
-		rule, ok := raw.(map[string]interface{})
-		if !ok {
-			continue
-		}
+		rule := raw.(map[string]interface{})
 		if tag, _ := rule["outboundTag"].(string); tag == carrierTag {
 			rule["outboundTag"] = warpOutboundTag
 		}
