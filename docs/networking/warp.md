@@ -20,7 +20,8 @@ packet flow is unchanged.
 ::: note Verification scope
 WARP is experimental as of client `0.21.0`. You can manage it from the CLI
 (`whoisthat warp`, `whoisthat settings ... warp`) and the TUI
-(**Network → WARP → WARP**), or over IPC `set-warp`. Unit/contract tests cover
+(**Network → WARP** group: toggle, Profile, Import profile, Clear profile), or
+over IPC `set-warp`. Unit/contract tests cover
 the chain and loopback-probe rewrites, handshake-probe readiness/deadline,
 candidate rotation, port cleanup, lifecycle and production connect/reload IP
 wiring, and a privileged netns test covers low-level TUN/kill-switch IP
@@ -295,11 +296,23 @@ private keys. Enable the overlay with `whoisthat settings set warp on` (or `off`
 or `whoisthat settings toggle warp`); there are no `warp enable`/`warp disable`
 subcommands.
 
-In the TUI, open **Settings → Network → WARP → WARP** and press <kbd>Enter</kbd> or
-<kbd>Space</kbd>. The toggle is not optimistic: it updates from the core's reply.
-When the row shows `(saved, applies on next connect)` (`pending` is true), reconnect
-with `whoisthat connect` for the change to take effect. There is **no TUI import
-wizard** — profile import is done with `whoisthat warp import <file>`.
+In the TUI, open **Settings → Network → WARP**:
+
+- **WARP** toggles the saved overlay; it is not optimistic and updates from the
+  core's reply. With no saved profile, toggling opens the import popup instead.
+- **Profile** shows the saved endpoint and MTU (or `not configured`/`error`).
+- **Import profile** opens a path-entry popup for a local WireGuard `.conf`
+  (`wgcf`/`wg-quick`, max 16 KiB; validated locally before `set-warp`). Private
+  keys are never displayed or logged. The CLI `whoisthat warp import <file>` is
+  still available; Cloudflare API registration is not built in.
+- **Clear profile** asks for confirmation and deletes `warp.json` (disabling
+  WARP on the next connect); it also recovers a corrupted profile while keeping
+  the current session until reconnect.
+
+The WARP row shows `active`/pending states and the exact values are documented
+in [Settings](/usage/settings#warp). When the row shows `(saved, applies on next
+connect)` (`pending` is true), reconnect with `whoisthat connect` for the change
+to take effect.
 
 Check `whoisthat warp status` for `enabled`, `active`, `pending`, `configured`,
 `endpoint`, `addresses`, `mtu` and `error` (or `--json` for a `WarpState` object).
@@ -666,9 +679,10 @@ receives `warp-updated` unless it sends `set-warp` itself.
   but WARP-over-MASQUE is not supported here. WARP+ licenses and the official
   `warp-cli` client are also out of scope (it conflicts with WhoisThat TUN and
   kill-switch).
-- Built-in Cloudflare API registration and a TUI import wizard: importing an
-  existing WireGuard file via `whoisthat warp import <file>` (or IPC `set-warp`)
-  is the only source.
+- Built-in Cloudflare API registration: the TUI **Import profile** action
+  accepts a local WireGuard file path (max 16 KiB, keys never displayed) and
+  `whoisthat warp import <file>`/`-`/IPC `set-warp` are the only profile sources.
+  A TUI wizard that registers a new WARP account is not built in.
 - Single-stack (IPv4-only or IPv6-only) WARP profiles and non-`1280` WARP MTU.
 - Hysteria2 or other non-allowlisted carrier protocols, and UDP-based carrier
   transports (`quic`, `kcp`, `hysteria`, etc.), `http`/`h2`, or xHTTP/SplitHTTP
@@ -692,7 +706,9 @@ receives `warp-updated` unless it sends `set-warp` itself.
   fail-closed preflight, explicit WARP traffic classification and IPC contract
   snapshot round-trips.
 - Rust client unit tests for WARP protocol types and dispatch, non-optimistic TUI
-  toggles and `unsupported (core)` display on cores without `warp` (including a
+  toggles, richer WARP status (`active`/pending/disabled-while-active), the
+  Profile/Import/Clear TUI rows, path-file bounds checks, popup import/clear
+  handlers and `unsupported (core)` display on cores without `warp` (including a
   core that has `network_settings` but not `warp`), and CLI `warp`/`settings warp`
   prechecks (no `set-warp` sent to old cores, `warp status` never spawning a core,
   `warp import -` stdin/size checks, `settings get warp` error handling).

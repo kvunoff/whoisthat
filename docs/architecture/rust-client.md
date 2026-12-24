@@ -187,36 +187,55 @@ because the core sends `warp-updated` **only** to the requesting connection and
 never broadcasts it: an older TUI never sends `set-warp` and never receives it.
 `src/core_events.rs` applies it through `App::apply_warp_state` in `src/ui/app/state/`
 (alongside `apply_state` for `application-state`) and shows `WARP updated (applies
-on next connect)`. Both helpers pass `endpoint`, `error` and `addresses` through
-`clean_label` so control characters cannot inject terminal escapes. Other
-connected clients converge through the core's follow-up broadcast
-`application-state`, and `StatusChanged`/`TunStatusChanged` re-fetch
-`application-state` so `active`/`pending` do not go stale after connect,
-disconnect or TUN reload.
+on next connect)` (or `WARP profile cleared (WARP disabled)` when the reply has
+no configured profile and no error). Both helpers pass `endpoint`, `error` and
+`addresses` through `clean_label` so control characters cannot inject terminal
+escapes. A `connect-failed` warning containing `warp handshake probe failed` adds
+the hint `check VPN UDP relay or turn WARP off` to the toast. Other connected
+clients converge through the core's follow-up broadcast `application-state`, and
+`StatusChanged`/`TunStatusChanged` re-fetch `application-state` so
+`active`/`pending` do not go stale after connect, disconnect or TUN reload.
 
-The settings row is `SettingsId::Warp` (`Kind::Toggle`, `Source::CoreOptional`,
-`cli_key: "warp"`, `Hook::None`) inside `GroupId::Warp` titled `"WARP"` in
-`SectionId::Network` (group order: Interface, Leak protection, DNS, Anti-DPI masks,
-WARP; 32 registry rows total). In `src/input/settings.rs`, `unsupported_optional`
-has an explicit `GroupId::Warp => app.warp.is_none()` branch: a core that has
-`network_settings` but predates `warp` shows `unsupported (core)` and never
-receives `set-warp`. Toggling calls `client.set_warp(Some(!enabled), None, false)`
-without optimistic UI mutation (the same pattern as `KillSwitch`); the row updates
-on `WarpUpdated`/`application-state`. A `set-warp-failed` warning surfaces through
-the existing `CoreEvent::Warning` toast (`Warning: <content>`).
+The WARP settings group (`GroupId::Warp` titled `"WARP"` in `SectionId::Network`,
+group order: Interface, Leak protection, DNS, Anti-DPI masks, WARP; 35 registry
+rows total) has four rows:
 
-`value_for` in `src/ui/settings.rs` renders the row by priority:
+- `SettingsId::Warp` (`Kind::Toggle`, `Source::CoreOptional`, `cli_key: "warp"`,
+  `Hook::None`) — the saved on/off toggle. `unsupported_optional` has an explicit
+  `GroupId::Warp => app.warp.is_none()` branch: a core that has `network_settings`
+  but predates `warp` shows `unsupported (core)` and never receives `set-warp`.
+  Toggling calls `client.set_warp(Some(!enabled), None, false)` without optimistic
+  UI mutation (the same pattern as `KillSwitch`); the row updates on
+  `WarpUpdated`/`application-state`. If the profile is not configured (and has no
+  error), toggling opens `Popup::WarpImport` instead of sending `set-warp`;
+  if `warp.error` is non-empty it tells the user to clear or restore first.
+- `SettingsId::WarpProfile` (`Kind::Display`, `Source::Core`) — shows the saved
+  endpoint and MTU (`endpoint · MTU 1280`), `error`, `not configured`, or
+  `unsupported (core)`.
+- `SettingsId::WarpImport` (`Kind::Action`, `Source::Core`) — opens
+  `Popup::WarpImport { input, cursor }` (a text popup similar to the profile URI
+  import). `read_warp_config_file` in `src/popups/editors.rs` mirrors the CLI
+  bounds (≤ 16 KiB, valid UTF-8, non-empty), sends `set_warp(None, Some(text),
+  false)` on Enter, closes on success, and keeps the popup open on local errors.
+  Private-key contents are never shown or logged.
+- `SettingsId::WarpClear` (`Kind::Action`, `Source::Core`) — opens
+  `Popup::ConfirmClearWarp` and on Enter sends `set_warp(None, None, true)`.
+  Clear is allowed for a corrupted profile (recovery path), reports `Clearing
+  WARP profile...` and updates from the `WarpUpdated` event.
+
+`value_for` in `src/ui/settings.rs` renders the toggle row by priority:
 
 1. `unsupported (core)` when `app.warp` is `None`;
 2. `error: <cleaned message>` when `warp.error` is non-empty (ahead of `off` or
    `not configured`);
 3. `not configured` when `!configured`;
-4. otherwise `● on`/`○ off` from saved `enabled`.
+4. otherwise `● on`/`○ off` from saved `enabled`, plus ` · active` when the
+   running session has probe-verified WARP; pending appends
+   ` (saved, applies on next connect)`, except disabling WARP while the old
+   session is still active appends ` · off after reconnect`.
 
-When `pending` is true it appends `(saved, applies on next connect)`. There is no
-TUI import wizard in this stage: users import profiles with
-`whoisthat warp import <file>`. Caution footnotes for high-impact settings
-(WARP, TUN MTU, Kill Switch, Split Tunnel, DNS servers and anti-DPI enable
+Caution/action footnotes for high-impact settings (WARP, Profile, Import/Clear
+profile, TUN MTU, Kill Switch, Split Tunnel, DNS servers and anti-DPI enable
 toggles) live in `setting_note` in `src/ui/settings.rs` and are rendered by
 `render_footer` with `s_warn()` into the existing `Length(1)` footer bar when the
 selected item has a note (wide/compact views pass `current_id`, search passes the
