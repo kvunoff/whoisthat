@@ -151,6 +151,9 @@ func (cmd *Cmd) autoUpdateTick(proxy_manager *proxy.ProxyManager, probes map[int
 			continue
 		}
 		if ok {
+			if _, retrying := retry[target.groupID]; retrying {
+				logger.Debugf("auto-update: group %d recovered", target.groupID)
+			}
 			delete(retry, target.groupID)
 			if target.probe {
 				delete(probes, target.groupID)
@@ -159,8 +162,10 @@ func (cmd *Cmd) autoUpdateTick(proxy_manager *proxy.ProxyManager, probes map[int
 		}
 		r := retry[target.groupID]
 		r.failures++
-		r.next = now.Add(backoffDuration(r.failures))
+		delay := backoffDuration(r.failures)
+		r.next = now.Add(delay)
 		retry[target.groupID] = r
+		logger.Debugf("auto-update: group %d failed (%d), next retry in %s", target.groupID, r.failures, delay)
 	}
 }
 

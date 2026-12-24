@@ -38,14 +38,52 @@ func (t *warnThrottle) allow(reason string) bool {
 	return true
 }
 
+// testBatchCounts tracks passed/failed results for an active group test batch.
+// handleTestResults is the only caller, so no mutex is needed.
+type testBatchCounts struct {
+	passed map[int]int
+	failed map[int]int
+}
+
+func newTestBatchCounts() *testBatchCounts {
+	return &testBatchCounts{passed: map[int]int{}, failed: map[int]int{}}
+}
+
+// record adds one result and returns the totals when the batch is complete.
+func (c *testBatchCounts) record(groupID int, success bool, tested, total int) (passed, failed int, complete bool) {
+	if success {
+		c.passed[groupID]++
+	} else {
+		c.failed[groupID]++
+	}
+	passed, failed = c.passed[groupID], c.failed[groupID]
+	if tested >= total {
+		delete(c.passed, groupID)
+		delete(c.failed, groupID)
+		return passed, failed, true
+	}
+	return passed, failed, false
+}
+
 func (s *Server) handleTestResults() {
+	batches := newTestBatchCounts()
 	for result := range s.proxy_manager.TestResultChannel {
 		err := s.DB.UpdateProfile(result.Profile)
 		if err != nil {
 			continue
 		}
+
+		// Progress tracking also tells us whether this result belongs to an
+		// active batch (group test/auto-test) or is a one-off profile test.
+		// Batch results are summarized once at completion; standalone results
+		// keep their INFO line so a single failed test is not lost at warn.
+		n, total, inBatch := s.proxy_manager.IncrementTestProgress(result.Profile.GroupId)
+		logf := logger.Infof
+		if inBatch {
+			logf = logger.Debugf
+		}
 		if result.Success {
-			logger.Infof("test %s: %dms (±%dms jitter, %d%% loss) (%s://%s)",
+			logf("test %s: %dms (±%dms jitter, %d%% loss) (%s://%s)",
 				result.Profile.Name, result.Profile.TestResult,
 				result.Profile.JitterMs, result.Profile.LossPct,
 				result.Profile.Protocol, result.Profile.Address)
@@ -54,7 +92,7 @@ func (s *Server) handleTestResults() {
 			if result.FailReason != "" {
 				reason = ": " + result.FailReason
 			}
-			logger.Infof("test %s: failed after %d sample(s), %d%% loss (%s://%s)%s",
+			logf("test %s: failed after %d sample(s), %d%% loss (%s://%s)%s",
 				result.Profile.Name, result.SampleCount, result.Profile.LossPct,
 				result.Profile.Protocol, result.Profile.Address, reason)
 		}
@@ -76,18 +114,22 @@ func (s *Server) handleTestResults() {
 					Content: content,
 				}))
 			} else {
-				logger.Infof("test %s: suppressing duplicate test-failed warn (reason: %s)",
+				logger.Debugf("test %s: suppressing duplicate test-failed warn (reason: %s)",
 					result.Profile.Name, result.FailReason)
 			}
 		}
 
-		// Track progress for the profile's group, if a batch is active.
-		if n, total, ok := s.proxy_manager.IncrementTestProgress(result.Profile.GroupId); ok {
+		if inBatch {
 			s.Broadcast(lib.CreateJsonNotification("test-progress", structs.TestProgress{
 				GroupId: result.Profile.GroupId,
 				Tested:  n,
 				Total:   total,
 			}))
+			passed, failed, complete := batches.record(result.Profile.GroupId, result.Success, n, total)
+			if complete {
+				logger.Infof("test group %d: %d/%d passed, %d failed",
+					result.Profile.GroupId, passed, total, failed)
+			}
 		}
 	}
 }

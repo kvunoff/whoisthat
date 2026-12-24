@@ -29,11 +29,18 @@ func (cmd *Cmd) SetWarp(data structs.SetWarpData, proxy_manager *mainproxy.Proxy
 			cmd.GetApplicationState(structs.GetApplicationStateData{}, proxy_manager, tun_manager)
 		}
 	}
-	succeed := func() {
+	succeed := func(action string) {
 		state := structs.WarpState{}
 		if proxy_manager != nil {
 			state = proxy_manager.GetWarpState()
 		}
+		// Log only scalar state metadata; never the profile or wireguard_config.
+		logf := logger.Debugf
+		if action == "import" || action == "clear" {
+			logf = logger.Infof
+		}
+		logf("warp: %s (enabled=%v, configured=%v, active=%v, pending=%v)",
+			action, state.Enabled, state.Configured, state.Active, state.Pending)
 		if !cmd.reply("warp-updated", structs.WarpUpdated{State: state}) {
 			logger.Warn("set-warp: no request-scoped reply channel for warp-updated")
 		}
@@ -70,7 +77,7 @@ func (cmd *Cmd) SetWarp(data structs.SetWarpData, proxy_manager *mainproxy.Proxy
 			fail(err.Error())
 			return
 		}
-		succeed()
+		succeed("clear")
 		return
 	}
 
@@ -99,7 +106,14 @@ func (cmd *Cmd) SetWarp(data structs.SetWarpData, proxy_manager *mainproxy.Proxy
 		return
 	}
 
-	succeed()
+	action := "update"
+	switch {
+	case hasNewProfile:
+		action = "import"
+	case data.Enabled != nil:
+		action = "toggle"
+	}
+	succeed(action)
 }
 
 func safeWarpMessage(msg string) string {

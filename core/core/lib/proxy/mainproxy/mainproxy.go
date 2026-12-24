@@ -639,9 +639,12 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 			}
 			if err := warpProbeFunc(nc, probePort, candidateDeadline); err != nil {
 				lastProbeErr = err
+				logger.Debugf("warp: candidate %d/%d %s probe failed: %s",
+					j+1, attempts, pf.Endpoint, safeWarpError(err))
 				nc.Stop()
 				continue
 			}
+			logger.Infof("warp: handshake probe verified via %s", pf.Endpoint)
 			selected = true
 			selectedIndex = i
 			selectedProfile = pf
@@ -651,9 +654,9 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 		if !selected {
 			p.warpConnectSeq++
 			if lastProbeErr != nil {
-				return fmt.Errorf("warp handshake probe failed: %w", lastProbeErr)
+				return fmt.Errorf("warp handshake probe failed after %d attempt(s): %w", attempts, lastProbeErr)
 			}
-			return errors.New("warp handshake probe failed")
+			return fmt.Errorf("warp handshake probe failed after %d attempt(s)", attempts)
 		}
 		p.warpConnectSeq = uint64(selectedIndex + 1)
 		xray_config = selectedConfig
