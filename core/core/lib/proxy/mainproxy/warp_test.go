@@ -946,6 +946,38 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		}
 		pool.ReleasePort(port)
 	})
+
+	t.Run("Active is false while reload swaps cores and restored after Start", func(t *testing.T) {
+		pool := portpool.CreatePortPool(34695, 34696)
+		fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
+		fc2.startedCh = make(chan struct{}, 1)
+		fc2.blockCh = make(chan struct{})
+		p := connectWithWarp(t, pool, []coreProc{fc1, fc2})
+		if !p.GetWarpState().Active {
+			t.Fatal("Active should be true after initial WARP Connect")
+		}
+
+		done := make(chan error, 1)
+		var unblockOnce sync.Once
+		unblock := func() { unblockOnce.Do(func() { close(fc2.blockCh) }) }
+		t.Cleanup(unblock)
+		go func() { done <- p.ReloadRouting("") }()
+		select {
+		case <-fc2.startedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("reload did not reach replacement Start")
+		}
+		if st := p.GetWarpState(); st.Active {
+			t.Fatalf("Active stayed true while no Xray was running: %+v", st)
+		}
+		unblock()
+		if err := <-done; err != nil {
+			t.Fatalf("ReloadRouting: %v", err)
+		}
+		if st := p.GetWarpState(); !st.Active || st.Pending {
+			t.Fatalf("state after successful reload = %+v, want Active=true Pending=false", st)
+		}
+	})
 }
 
 func TestWarpUnexpectedExitAndNilDBConnect(t *testing.T) {
@@ -1180,6 +1212,80 @@ func TestWarpInjectRoutingAndRearmKillSwitch(t *testing.T) {
 			t.Fatalf("old core stopped or Active cleared on pre-Stop reload failure: stops=%d warp=%+v", fc.stops(), p.GetWarpState())
 		}
 	})
+}
+
+func TestWarpOfficialIngressRotationKeepsEndpointOutOfVPNIPs(t *testing.T) {
+	oldStrict := resolveDomainStrict
+	t.Cleanup(func() { resolveDomainStrict = oldStrict })
+	resolveDomainStrict = func(_ context.Context, domain string, _ []string) (*utils.ResolvedIPs, error) {
+		if domain != officialWarpHost {
+			return nil, errors.New("unexpected DNS lookup: " + domain)
+		}
+		return &utils.ResolvedIPs{IPv4: []string{"162.159.192.1"}}, nil
+	}
+
+	d := newWarpTestDB(t)
+	rec := structs.WarpRecord{Enabled: true, Profile: warpTestProfile(t, officialWarpHost+":2408")}
+	if err := d.SaveWarp(rec); err != nil {
+		t.Fatal(err)
+	}
+	fc1, fc2, fc3 := newWarpFakeCore(), newWarpFakeCore(), newWarpFakeCore()
+	cores := []coreProc{fc1, fc2, fc3}
+	idx := 0
+	stubWarpSeams(t, func() coreProc {
+		c := cores[idx]
+		if idx < len(cores)-1 {
+			idx++
+		}
+		return c
+	})
+	p := newWarpPM(t, d, nil)
+	var hookCalls [][]string
+	p.SetPreStartHandler(func(ips []string) error {
+		hookCalls = append(hookCalls, append([]string(nil), ips...))
+		return nil
+	})
+
+	profile := structs.Profile{Id: 1, GroupId: 1, Name: "vpn", Protocol: "vless", Address: "203.0.113.10", Uri: warpTestVPNURI}
+	wantVPNIPs := []string{"203.0.113.10"}
+	warpEndpoint := func(cfg []byte) string {
+		ob := findWarpOutbound(t, cfg)
+		if ob == nil {
+			t.Fatal("warp-out missing from config")
+		}
+		peers := ob["settings"].(map[string]interface{})["peers"].([]interface{})
+		return peers[0].(map[string]interface{})["endpoint"].(string)
+	}
+	assertOnlyVPNIPs := func(cfg []byte, wantEndpoint string, wantHookCalls int) {
+		t.Helper()
+		if got := p.GetProxyIPs(); !reflect.DeepEqual(got, wantVPNIPs) {
+			t.Errorf("GetProxyIPs() = %v, want %v", got, wantVPNIPs)
+		}
+		if !reflect.DeepEqual(p.profileIPs, wantVPNIPs) {
+			t.Errorf("profileIPs = %v, want %v", p.profileIPs, wantVPNIPs)
+		}
+		if len(hookCalls) != wantHookCalls || !reflect.DeepEqual(hookCalls[len(hookCalls)-1], wantVPNIPs) {
+			t.Errorf("pre-start hook IPs = %v, want %d call(s) with %v", hookCalls, wantHookCalls, wantVPNIPs)
+		}
+		if got := warpEndpoint(cfg); got != wantEndpoint {
+			t.Errorf("warp endpoint = %q, want %q", got, wantEndpoint)
+		}
+	}
+
+	if err := p.Connect(profile, "", false); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	assertOnlyVPNIPs(fc1.config(), "162.159.192.1:2408", 1)
+
+	if err := p.ReloadRouting(""); err != nil {
+		t.Fatalf("ReloadRouting: %v", err)
+	}
+	assertOnlyVPNIPs(fc2.config(), "162.159.192.1:2408", 2)
+
+	if err := p.Connect(profile, "", false); err != nil {
+		t.Fatalf("second Connect: %v", err)
+	}
+	assertOnlyVPNIPs(fc3.config(), "188.114.97.1:2408", 3)
 }
 
 func TestWarpOfficialIngressRotationPerConnect(t *testing.T) {

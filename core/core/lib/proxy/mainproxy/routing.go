@@ -464,6 +464,9 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 
 	p.core.Stop()
 	stoppedCore = true
+	// No Xray process is live while swapping; Active must not stay true until
+	// the replacement Start succeeds.
+	p.clearActiveWarp()
 	time.Sleep(30 * time.Millisecond)
 
 	nc := newCore()
@@ -484,6 +487,9 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 
 	p.core = nc
 	keepPort = true
+	if activeSnap != nil {
+		p.setActiveWarp(activeSnap)
+	}
 
 	// Restart the traffic sampler for the new core generation.
 	p.statsApiPort = apiPort

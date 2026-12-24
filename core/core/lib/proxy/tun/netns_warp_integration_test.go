@@ -11,8 +11,12 @@ import (
 
 // WARP runs in userspace inside Xray with noKernelTun and reaches its ingress
 // endpoints through the VPN carrier (dialerProxy). Core therefore passes only
-// the carrier IPs to TUN and kill-switch, never the WARP endpoint. These checks
-// pin that contract against the real ip/nftables state in a throwaway netns.
+// the carrier IPs to TUN and kill-switch, never the WARP endpoint. This test
+// drives the low-level TUN manager and kill-switch scripts with carrier-only
+// inputs and checks the resulting kernel route/nftables state in a throwaway
+// netns, asserting WARP ingress IPs get no bypass route or allowlist entry. It
+// neither spawns Xray nor sends packets; production Connect/ReloadRouting
+// wiring is covered by mainproxy unit tests.
 func TestNetnsWarpTunAndKillSwitchIsolation(t *testing.T) {
 	enterTestNetns(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -118,13 +122,15 @@ ip route add default via 192.0.2.1 dev phys0 metric 600
 	// locked to the thread that unshared into the test network namespace.
 	assertRoutesAndFirewall(t)
 
-	// A routing reload re-arms the kill-switch with the same carrier-only IP
-	// list; WARP endpoints must not sneak into exceptions on re-arm either.
+	// Re-arming with the same carrier-only IP list (the kill-switch re-arm
+	// input used on routing reloads) must not add WARP endpoints to either
+	// TUN routes or the allowlist.
 	arm()
 	assertRoutesAndFirewall(t)
 
-	// Proxy mode (no TUN): WARP ingress resolves via the physical interface, so
-	// a kernel packet to it is dropped by the kill-switch rather than allowed.
+	// Proxy mode (no TUN): kill-switch armed with no TUN allow rule. WARP
+	// ingress follows phys0 and must not be allowlisted; packet dropping is
+	// not exercised here.
 	drainStatus()
 	if err := manager.Stop(); err != nil {
 		t.Fatalf("manager.Stop: %v", err)
