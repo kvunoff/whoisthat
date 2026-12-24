@@ -96,6 +96,10 @@ type ProxyManager struct {
 	// activeWarp is the lock-free session WARP snapshot (warpSnapshotBox).
 	// Read by GetWarpState without p.mu so application-state never blocks on Connect.
 	activeWarp atomic.Value
+	// reloading is true while reloadCoreLocked swaps/probes cores. Active stays
+	// false until the replacement is live, while Pending is computed from the
+	// preserved snapshot instead of Active.
+	reloading atomic.Bool
 
 	// directTargets: destinations of direct-outbound rules, accepted by the
 	// armed kill-switch. Refreshed on connect and on every routing reload.
@@ -233,12 +237,16 @@ func (p *ProxyManager) stopMeter() {
 	p.meter = nil
 }
 
+// Test seam: tests capture the explicit WARP flag passed to classification.
+var classifyOutbounds = traffic.ClassifyOutboundsForSession
+
 // newTrafficSource classifies the exact config handed to Xray, so provider
 // JSON, balancers and chained outbounds all map to the right category. Bypass
 // counters only exist while TUN is up; without them the sample is still
-// complete, not degraded.
-func (p *ProxyManager) newTrafficSource(apiPort int, configJSON []byte, tunEnabled bool) traffic.Source {
-	categories, err := traffic.ClassifyOutbounds(configJSON)
+// complete, not degraded. warpApplied must reflect whether this session
+// actually appended warp-out.
+func (p *ProxyManager) newTrafficSource(apiPort int, configJSON []byte, tunEnabled bool, warpApplied bool) traffic.Source {
+	categories, err := classifyOutbounds(configJSON, warpApplied)
 	if err != nil {
 		logger.Warnf("traffic: cannot classify outbounds, stats disabled: %v", err)
 		return traffic.NopSource{}
@@ -566,7 +574,7 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 
 	p.statsApiPort = apiPort
 	releaseAPIOnError = false
-	p.startMeter(p.newTrafficSource(apiPort, xray_config, tunEnabled))
+	p.startMeter(p.newTrafficSource(apiPort, xray_config, tunEnabled, warpEnabled))
 	if pendingSnap != nil {
 		p.setActiveWarp(pendingSnap)
 	}

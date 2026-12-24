@@ -17,6 +17,7 @@ import (
 	"whoisthat-core/db"
 	appconfig "whoisthat-core/lib/AppConfig"
 	portpool "whoisthat-core/lib/PortPool"
+	"whoisthat-core/lib/traffic"
 	"whoisthat-core/lib/warp"
 	"whoisthat-core/structs"
 	"whoisthat-core/utils"
@@ -379,6 +380,46 @@ func TestWarpGetWarpStatePendingMatrix(t *testing.T) {
 			t.Fatalf("saved enabled=true on non-warp session: %+v, want Active=false Pending=true", st)
 		}
 	})
+
+	t.Run("reloading keeps pending computed from snapshot", func(t *testing.T) {
+		mk := func(t *testing.T, saved bool, seed bool, mutateSaved bool) *ProxyManager {
+			t.Helper()
+			dbase := newWarpTestDB(t)
+			if saved {
+				if err := dbase.SaveWarp(baseRec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := &ProxyManager{DB: dbase}
+			if seed {
+				seedActive(p, baseRec)
+			} else {
+				p.setStatusLocked(structs.ProxyStatus{Connection: "connected"})
+			}
+			p.reloading.Store(true)
+			if mutateSaved {
+				changed := baseRec
+				changed.Profile.KeepAlive = 60
+				if err := dbase.SaveWarp(changed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return p
+		}
+
+		if st := mk(t, true, true, false).GetWarpState(); st.Active || st.Pending {
+			t.Fatalf("matching snapshot during reload = %+v, want Active=false Pending=false", st)
+		}
+		if st := mk(t, true, true, true).GetWarpState(); st.Active || !st.Pending {
+			t.Fatalf("changed saved record during reload = %+v, want Active=false Pending=true", st)
+		}
+		if st := mk(t, true, false, false).GetWarpState(); st.Active || !st.Pending {
+			t.Fatalf("connected without WARP + saved enabled during reload = %+v, want Active=false Pending=true", st)
+		}
+		if st := mk(t, false, false, false).GetWarpState(); st.Active || st.Pending {
+			t.Fatalf("no WARP saved during reload = %+v, want Active=false Pending=false", st)
+		}
+	})
 }
 
 func TestWarpGetWarpStateLockFreeDuringConnect(t *testing.T) {
@@ -421,6 +462,53 @@ func TestWarpGetWarpStateLockFreeDuringConnect(t *testing.T) {
 	}
 	if st := p.GetWarpState(); !st.Active || st.Pending {
 		t.Fatalf("post-connect state = %+v", st)
+	}
+}
+
+func TestWarpTrafficClassificationExplicitFlag(t *testing.T) {
+	d := newWarpTestDB(t)
+	fc1, fc2, fc3, fc4 := newWarpFakeCore(), newWarpFakeCore(), newWarpFakeCore(), newWarpFakeCore()
+	cores := []coreProc{fc1, fc2, fc3, fc4}
+	idx := 0
+	stubWarpSeams(t, func() coreProc {
+		c := cores[idx]
+		if idx < len(cores)-1 {
+			idx++
+		}
+		return c
+	})
+
+	oldClassify := classifyOutbounds
+	var flags []bool
+	classifyOutbounds = func(cfg []byte, warpApplied bool) (map[string]traffic.Category, error) {
+		flags = append(flags, warpApplied)
+		return oldClassify(cfg, warpApplied)
+	}
+	t.Cleanup(func() { classifyOutbounds = oldClassify })
+
+	p := newWarpPM(t, d, nil)
+	profile := structs.Profile{Id: 1, GroupId: 1, Name: "vpn", Protocol: "vless", Address: "203.0.113.10", Uri: warpTestVPNURI}
+	if err := p.Connect(profile, "", false); err != nil {
+		t.Fatalf("Connect without WARP: %v", err)
+	}
+	if err := p.ReloadRouting(""); err != nil {
+		t.Fatalf("ReloadRouting without WARP: %v", err)
+	}
+	p.Stop()
+
+	if err := d.SaveWarp(structs.WarpRecord{Enabled: true, Profile: warpTestProfile(t, "162.159.192.1:2408")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Connect(profile, "", false); err != nil {
+		t.Fatalf("Connect with WARP: %v", err)
+	}
+	if err := p.ReloadRouting(""); err != nil {
+		t.Fatalf("ReloadRouting with WARP: %v", err)
+	}
+
+	want := []bool{false, false, true, true}
+	if !reflect.DeepEqual(flags, want) {
+		t.Fatalf("classify warpApplied flags = %v, want %v (connect/reload without and with WARP)", flags, want)
 	}
 }
 
@@ -807,6 +895,66 @@ func TestInjectRoutingConfigLegacyBootstrapHosts(t *testing.T) {
 	}
 }
 
+func TestWarpReloadPendingWithoutActiveWarp(t *testing.T) {
+	d := newWarpTestDB(t)
+	off := structs.WarpRecord{Enabled: false, Profile: warpTestProfile(t, "162.159.192.1:2408")}
+	if err := d.SaveWarp(off); err != nil {
+		t.Fatal(err)
+	}
+	fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
+	fc2.startedCh = make(chan struct{}, 1)
+	fc2.blockCh = make(chan struct{})
+	cores := []coreProc{fc1, fc2}
+	idx := 0
+	stubWarpSeams(t, func() coreProc {
+		c := cores[idx]
+		if idx < len(cores)-1 {
+			idx++
+		}
+		return c
+	})
+
+	p := newWarpPM(t, d, portpool.CreatePortPool(34699, 34701))
+	profile := structs.Profile{Id: 1, GroupId: 1, Name: "vpn", Protocol: "vless", Address: "203.0.113.10", Uri: warpTestVPNURI}
+	if err := p.Connect(profile, "", false); err != nil {
+		t.Fatalf("Connect without WARP: %v", err)
+	}
+	if st := p.GetWarpState(); st.Active || st.Pending {
+		t.Fatalf("initial non-WARP state = %+v", st)
+	}
+	// Enable WARP in the DB while connected without WARP: pending must persist
+	// through the routing reload swap instead of being masked by reloading.
+	on := off
+	on.Enabled = true
+	if err := d.SaveWarp(on); err != nil {
+		t.Fatal(err)
+	}
+	if st := p.GetWarpState(); st.Active || !st.Pending {
+		t.Fatalf("pending before reload = %+v, want Active=false Pending=true", st)
+	}
+
+	done := make(chan error, 1)
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(fc2.blockCh) }) }
+	t.Cleanup(unblock)
+	go func() { done <- p.ReloadRouting("") }()
+	select {
+	case <-fc2.startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reload did not reach replacement Start")
+	}
+	if st := p.GetWarpState(); st.Active || !st.Pending {
+		t.Fatalf("state during reload without active WARP = %+v, want Active=false Pending=true", st)
+	}
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatalf("ReloadRouting: %v", err)
+	}
+	if st := p.GetWarpState(); st.Active || !st.Pending {
+		t.Fatalf("state after reload without active WARP = %+v, want Active=false Pending=true", st)
+	}
+}
+
 func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 	connectWithWarp := func(t *testing.T, pool *portpool.PortPool, cores []coreProc) *ProxyManager {
 		d := newWarpTestDB(t)
@@ -906,8 +1054,9 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		if err := p.ReloadRouting(""); err == nil {
 			t.Fatal("ReloadRouting succeeded despite Start failure")
 		}
-		if p.GetStatus().Connection != "disconnected" || p.GetWarpState().Active {
-			t.Errorf("state after failed reload Start: status=%q active=%v", p.GetStatus().Connection, p.GetWarpState().Active)
+		st := p.GetWarpState()
+		if p.GetStatus().Connection != "disconnected" || st.Active || st.Pending {
+			t.Errorf("state after failed reload Start: status=%q active=%v pending=%v", p.GetStatus().Connection, st.Active, st.Pending)
 		}
 		if p.statsApiPort != 0 {
 			t.Errorf("statsApiPort = %d, want 0", p.statsApiPort)
@@ -967,8 +1116,8 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("reload did not reach replacement Start")
 		}
-		if st := p.GetWarpState(); st.Active {
-			t.Fatalf("Active stayed true while no Xray was running: %+v", st)
+		if st := p.GetWarpState(); st.Active || st.Pending {
+			t.Fatalf("state during swap = %+v, want Active=false Pending=false", st)
 		}
 		unblock()
 		if err := <-done; err != nil {
@@ -976,6 +1125,43 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		}
 		if st := p.GetWarpState(); !st.Active || st.Pending {
 			t.Fatalf("state after successful reload = %+v, want Active=true Pending=false", st)
+		}
+	})
+
+	t.Run("changed saved record stays Pending during reload swap", func(t *testing.T) {
+		pool := portpool.CreatePortPool(34697, 34698)
+		fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
+		fc2.startedCh = make(chan struct{}, 1)
+		fc2.blockCh = make(chan struct{})
+		p := connectWithWarp(t, pool, []coreProc{fc1, fc2})
+		rec, found, err := p.DB.LoadWarp()
+		if err != nil || !found {
+			t.Fatalf("LoadWarp: found=%v err=%v", found, err)
+		}
+		rec.Profile.KeepAlive = 60
+		if err := p.DB.SaveWarp(rec); err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan error, 1)
+		var unblockOnce sync.Once
+		unblock := func() { unblockOnce.Do(func() { close(fc2.blockCh) }) }
+		t.Cleanup(unblock)
+		go func() { done <- p.ReloadRouting("") }()
+		select {
+		case <-fc2.startedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("reload did not reach replacement Start")
+		}
+		if st := p.GetWarpState(); st.Active || !st.Pending {
+			t.Fatalf("state during swap with changed saved record = %+v, want Active=false Pending=true", st)
+		}
+		unblock()
+		if err := <-done; err != nil {
+			t.Fatalf("ReloadRouting: %v", err)
+		}
+		if st := p.GetWarpState(); !st.Active || !st.Pending {
+			t.Fatalf("state after reload with changed saved record = %+v, want Active=true Pending=true", st)
 		}
 	})
 }

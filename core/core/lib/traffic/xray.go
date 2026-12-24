@@ -32,6 +32,14 @@ type outboundStatConfig struct {
 // to Xray, so provider JSON, balancers and chained outbounds are all covered.
 // Service outbounds (dns, blackhole, api) never carry user traffic.
 func ClassifyOutbounds(configJSON []byte) (map[string]Category, error) {
+	return ClassifyOutboundsForSession(configJSON, false)
+}
+
+// ClassifyOutboundsForSession classifies the config for a session whose WARP
+// overlay state is known explicitly. warpApplied is true only when the running
+// session actually appended warp-out, so an unrelated provider config that
+// happens to contain a warp-out-looking outbound keeps its normal categories.
+func ClassifyOutboundsForSession(configJSON []byte, warpApplied bool) (map[string]Category, error) {
 	var cfg struct {
 		Outbounds []outboundStatConfig `json:"outbounds"`
 		Routing   interface{}          `json:"routing"`
@@ -53,6 +61,10 @@ func ClassifyOutbounds(configJSON []byte) (map[string]Category, error) {
 		default:
 			categories[tag] = CategoryProxy
 		}
+	}
+
+	if !warpApplied {
+		return categories, nil
 	}
 
 	// In a WARP chain only warp-out carries user payload bytes; the carrier's

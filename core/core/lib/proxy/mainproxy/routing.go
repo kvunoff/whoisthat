@@ -462,11 +462,13 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 	p.retireExitWatcher()
 	p.stopMeter()
 
+	// Keep the active snapshot across the swap so Pending is computed from
+	// saved intent; Active is gated by reloading until the replacement runs.
+	p.reloading.Store(true)
+	defer p.reloading.Store(false)
+
 	p.core.Stop()
 	stoppedCore = true
-	// No Xray process is live while swapping; Active must not stay true until
-	// the replacement Start succeeds.
-	p.clearActiveWarp()
 	time.Sleep(30 * time.Millisecond)
 
 	nc := newCore()
@@ -493,7 +495,7 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 
 	// Restart the traffic sampler for the new core generation.
 	p.statsApiPort = apiPort
-	p.startMeter(p.newTrafficSource(apiPort, xray_config, p.tunEnabled))
+	p.startMeter(p.newTrafficSource(apiPort, xray_config, p.tunEnabled, activeSnap != nil))
 
 	p.startExitWatcher()
 

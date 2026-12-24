@@ -34,7 +34,9 @@ func (cmd *Cmd) SetWarp(data structs.SetWarpData, proxy_manager *mainproxy.Proxy
 		if proxy_manager != nil {
 			state = proxy_manager.GetWarpState()
 		}
-		cmd.reply("warp-updated", structs.WarpUpdated{State: state})
+		if !cmd.reply("warp-updated", structs.WarpUpdated{State: state}) {
+			logger.Warn("set-warp: no request-scoped reply channel for warp-updated")
+		}
 		if proxy_manager != nil && tun_manager != nil {
 			cmd.GetApplicationState(structs.GetApplicationStateData{}, proxy_manager, tun_manager)
 		}

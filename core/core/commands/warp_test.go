@@ -619,3 +619,32 @@ func TestSetWarpSecondClientReceivesBroadcastState(t *testing.T) {
 		t.Errorf("B replies = %+v, want exactly 1 warp-updated for reqB", rfB)
 	}
 }
+
+func TestSetWarpWithoutReplyBroadcastsState(t *testing.T) {
+	env := newWarpCmdEnv(t, nil)
+	env.cmd.Reply = nil
+	prof := warpEnvProfile(t, "162.159.192.1:2408")
+
+	env.cmd.SetWarp(structs.SetWarpData{WireGuardConfig: warpEnvINI(prof), Enabled: warpBoolPtr(true)}, env.pm, env.tm)
+
+	if rf := env.replyFrames(); len(rf) != 0 {
+		t.Fatalf("replies = %+v, want none without Reply hook", rf)
+	}
+	bf := env.broadcastFrames()
+	if countFrames(bf, "warp-updated") != 0 {
+		t.Fatal("warp-updated must never be broadcast")
+	}
+	app := findLastFrame(bf, "application-state")
+	if app == nil {
+		t.Fatalf("application-state broadcast missing after successful set-warp: %+v", bf)
+	}
+	var data struct {
+		Warp structs.WarpState `json:"warp"`
+	}
+	if err := json.Unmarshal(app.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if !data.Warp.Configured || !data.Warp.Enabled || data.Warp.Active || data.Warp.Pending {
+		t.Fatalf("broadcast warp state = %+v", data.Warp)
+	}
+}
