@@ -238,7 +238,21 @@ whoisthat settings set split-tunnel=exclude kill-switch=true
 whoisthat settings set kill-switch=false --force
 whoisthat settings --set theme=tokyo-night show-ip=off log-level=debug
 whoisthat settings toggle kill-switch
+whoisthat settings reset theme tun-mtu
 ```
+
+`settings list --json` keeps the existing `key`/`value`/`source` fields and
+adds registry metadata when available: `description`, `default`, `kind`
+(`toggle`, `cycle`, `editable`, `action`, `display`) and `options` (the TUI
+cycle presets). Extra local/legacy keys such as `terminal` and `core.*` keep the
+legacy shape until they have registry metadata.
+
+`settings reset KEY...` writes each key's documented static default through the
+same local/core paths as `settings set` (`settings reset theme tun-mtu`,
+`settings reset warp` sets the saved WARP intent off without deleting the
+profile). Read-only, action, display and dynamic-default keys (for example
+`kill-switch-armed`, `user-agent`, `reset-hwid`, `autostart`, `terminal` and
+`core.*`) are rejected with a usage error — set those explicitly.
 
 `kill-switch-armed` is read-only: it reports whether the kernel rules are
 actually installed. `--force` is only valid for `kill-switch=false` and removes

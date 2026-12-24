@@ -36,6 +36,11 @@ fn apply_restored_config(
     };
     crate::ui::theme::set_theme(&cfg.theme);
     crate::logger::configure_logger(logger, cfg.log_enabled, &cfg.log_level);
+    app.settings_state.restore(
+        &cfg.last_settings_section,
+        &cfg.last_settings_group,
+        &cfg.last_settings_expanded,
+    );
 }
 
 pub(crate) async fn handle_popup_input(

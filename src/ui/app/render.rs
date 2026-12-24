@@ -221,6 +221,9 @@ impl App {
                 let custom_values: Vec<bool> = crate::settings::registry::all()
                     .map(|d| crate::ui::settings::custom_cycle_value(d.id, self))
                     .collect();
+                let modified_values: Vec<bool> = crate::settings::registry::all()
+                    .map(|d| crate::ui::settings::is_modified(d.id, self))
+                    .collect();
                 let query = if self.search_mode {
                     self.search_query.as_deref()
                 } else {
@@ -229,6 +232,7 @@ impl App {
                 let view = SettingsView {
                     values: &values,
                     custom_values: &custom_values,
+                    modified_values: &modified_values,
                     focused_tree,
                     focused_items,
                     search_query: query,

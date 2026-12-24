@@ -85,6 +85,11 @@ last_update_check = 0
 # Last release seen on GitHub (service field, without the "v")
 latest_version = ""
 
+# Last visited Settings section/group and expanded sections (service fields)
+last_settings_section = ""
+last_settings_group = ""
+last_settings_expanded = []
+
 # Interface name for TUN adapter (mirrors core configuration)
 tun_name = "whoisthattun"
 

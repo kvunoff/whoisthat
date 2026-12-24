@@ -306,6 +306,11 @@ async fn main() -> io::Result<()> {
     app.autostart_enabled = autostart.enabled;
     app.autostart_available = !autostart.available.is_empty();
     app.check_updates = cfg.check_updates;
+    app.settings_state.restore(
+        &cfg.last_settings_section,
+        &cfg.last_settings_group,
+        &cfg.last_settings_expanded,
+    );
 
     if let Some(problem) = config_problem {
         if problem.is_fatal() {

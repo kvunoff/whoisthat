@@ -100,6 +100,7 @@ async fn handle_normal_input(
                 if let Some(id) = matches.get(app.settings_state.search_cursor).copied() {
                     app.settings_state.apply_search_result(id);
                     app.focus = Focus::RightPanel;
+                    settings::save_settings_location(app, cfg);
                 }
                 app.cancel_search();
                 app.settings_state.search_cursor = 0;

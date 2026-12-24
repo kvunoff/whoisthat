@@ -15,7 +15,7 @@ use crate::ui::layout::WidthTier;
 use super::theme::*;
 
 /// Fixed settings footer height so notes can wrap and mouse geometry stays shared.
-pub const SETTINGS_FOOTER_H: u16 = 2;
+pub const SETTINGS_FOOTER_H: u16 = 3;
 
 /// Geometry shared by the renderer and the mouse handler. A local calculation
 /// in either place would make clicks land on the wrong row.
@@ -29,6 +29,7 @@ pub struct SettingsLayout {
 pub struct SettingsView<'a> {
     pub values: &'a [String],
     pub custom_values: &'a [bool],
+    pub modified_values: &'a [bool],
     pub focused_tree: bool,
     pub focused_items: bool,
     pub search_query: Option<&'a str>,
@@ -157,8 +158,7 @@ impl SettingsState {
             .copied()
             .expect("first group")
             .id;
-        let mut expanded = HashSet::new();
-        expanded.insert(first.id);
+        let expanded: HashSet<SectionId> = registry::sections().iter().map(|s| s.id).collect();
         Self {
             tree_cursor: 1,
             tree_scroll: 0,
@@ -170,6 +170,33 @@ impl SettingsState {
             compact_cursor: 0,
             search_cursor: 0,
         }
+    }
+
+    /// Restore the last visited section/group and expanded sections. Unknown
+    /// values are ignored; the selected group is always kept visible.
+    pub fn restore(&mut self, section: &str, group: &str, expanded: &[String]) {
+        if let Some(sec) = SectionId::parse(section)
+            && let Some(grp) = GroupId::parse(group)
+            && registry::groups(sec).iter().any(|g| g.id == grp)
+        {
+            self.section = sec;
+            self.group = grp;
+            self.item_cursor = 0;
+            self.item_scroll = 0;
+            self.compact_cursor = registry::all()
+                .position(|d| d.section == sec && d.group == grp)
+                .unwrap_or(0);
+            self.expanded.insert(sec);
+        }
+        let saved: HashSet<SectionId> = expanded
+            .iter()
+            .filter_map(|s| SectionId::parse(s))
+            .collect();
+        if !saved.is_empty() {
+            self.expanded = saved;
+            self.expanded.insert(self.section);
+        }
+        self.sync_tree_cursor_to_selection();
     }
 
     pub fn tree_rows(&self) -> Vec<SettingsTreeRow> {
@@ -276,8 +303,11 @@ impl SettingsState {
                     .find(|g| g.id == d.group)
                     .map(|g| g.title)
                     .unwrap_or("");
-                normalize_search(&format!("{} {} {} {}", d.label, section, group, d.cli_key))
-                    .contains(&needle)
+                normalize_search(&format!(
+                    "{} {} {} {} {}",
+                    d.label, section, group, d.cli_key, d.description
+                ))
+                .contains(&needle)
             })
             .map(|d| d.id)
             .collect()
@@ -348,6 +378,58 @@ fn search_path(id: SettingsId) -> String {
     )
 }
 
+/// Raw (CLI/config representation) value for comparing with the static default.
+pub fn raw_value_for(id: SettingsId, app: &App) -> Option<String> {
+    let b = |v: bool| v.to_string();
+    Some(match id {
+        SettingsId::Autoconnect => b(app.autoconnect_enabled),
+        SettingsId::AutoconnectMode => app.autoconnect_mode.clone(),
+        SettingsId::Theme => crate::ui::theme::current_theme().id.to_string(),
+        SettingsId::ShowIp => b(app.show_ip),
+        SettingsId::VerboseTuiLog => b(app.log_enabled),
+        SettingsId::LogLevel => app.log_level.clone(),
+        SettingsId::TunName => app.tun_name.clone(),
+        SettingsId::KillSwitch => b(app.kill_switch_enabled),
+        SettingsId::SplitTunnel => app.split_tunnel.clone(),
+        SettingsId::TestMethod => app.test_method.clone(),
+        SettingsId::TestSamples => app.test_config.samples_per_test.to_string(),
+        SettingsId::TestConcurrency => app.test_config.concurrency.to_string(),
+        SettingsId::TestTimeout => app.test_config.timeout_seconds.to_string(),
+        SettingsId::TestEndpoint => app.test_config.test_endpoint.clone(),
+        SettingsId::AutoTestOnRefresh => b(app.test_config.auto_test_on_subscribe),
+        SettingsId::HwidEnabled => app.hwid_info.as_ref().map(|h| b(h.enabled))?,
+        SettingsId::UserAgent => app.hwid_info.as_ref().map(|h| h.user_agent.clone())?,
+        SettingsId::CheckUpdates => b(app.check_updates),
+        SettingsId::FragmentEnabled => b(app.anti_dpi.as_ref()?.fragment.enabled),
+        SettingsId::FragmentPackets => app.anti_dpi.as_ref()?.fragment.packets.clone(),
+        SettingsId::FragmentLength => app.anti_dpi.as_ref()?.fragment.length.clone(),
+        SettingsId::FragmentInterval => app.anti_dpi.as_ref()?.fragment.interval.clone(),
+        SettingsId::NoiseEnabled => b(app.anti_dpi.as_ref()?.noise.enabled),
+        SettingsId::NoiseType => app.anti_dpi.as_ref()?.noise.noise_type.clone(),
+        SettingsId::NoisePacket => app.anti_dpi.as_ref()?.noise.packet.clone(),
+        SettingsId::NoiseDelay => app.anti_dpi.as_ref()?.noise.delay.clone(),
+        SettingsId::TunMtu => app.network_settings.as_ref()?.tun_mtu.to_string(),
+        SettingsId::DnsServers => app.network_settings.as_ref()?.dns_servers.join(","),
+        SettingsId::Warp => {
+            let w = app.warp.as_ref()?;
+            if !w.error.is_empty() {
+                return None;
+            }
+            b(w.enabled)
+        }
+        _ => return None,
+    })
+}
+
+/// True when the current value differs from the registry default.
+pub fn is_modified(id: SettingsId, app: &App) -> bool {
+    let def = registry::by_id(id);
+    match (def.default_value, raw_value_for(id, app)) {
+        (Some(default), Some(value)) => value != default,
+        _ => false,
+    }
+}
+
 /// True when a Cycle row holds a value outside the TUI presets (set via
 /// CLI/config). TUI intentionally cycles presets only; warn before overwrite.
 pub fn custom_cycle_value(id: SettingsId, app: &App) -> bool {
@@ -355,30 +437,18 @@ pub fn custom_cycle_value(id: SettingsId, app: &App) -> bool {
     if def.kind != Kind::Cycle || def.options.is_empty() {
         return false;
     }
+    let Some(raw) = raw_value_for(id, app) else {
+        return false;
+    };
     let value = match id {
-        SettingsId::Theme => crate::ui::theme::current_theme().id.to_string(),
-        SettingsId::AutoconnectMode => app.autoconnect_mode.clone(),
-        SettingsId::LogLevel => app.log_level.clone(),
-        SettingsId::SplitTunnel => app.split_tunnel.clone(),
-        SettingsId::TestMethod => app.test_method.clone(),
-        SettingsId::TestSamples => app.test_config.samples_per_test.to_string(),
-        SettingsId::TestConcurrency => app.test_config.concurrency.to_string(),
-        SettingsId::TestTimeout => app.test_config.timeout_seconds.to_string(),
-        SettingsId::TestEndpoint => match app.test_config.test_endpoint.as_str() {
-            "https://cp.cloudflare.com/generate_204" => "cloudflare".into(),
-            "https://www.gstatic.com/generate_204" => "gstatic".into(),
-            "https://www.bing.com/" => "bing".into(),
-            other => other.to_string(),
+        // Registry options store the friendly preset label; raw values are URLs.
+        SettingsId::TestEndpoint => match raw.as_str() {
+            "https://cp.cloudflare.com/generate_204" => "cloudflare".to_string(),
+            "https://www.gstatic.com/generate_204" => "gstatic".to_string(),
+            "https://www.bing.com/" => "bing".to_string(),
+            _ => raw,
         },
-        SettingsId::FragmentPackets => match app.anti_dpi.as_ref() {
-            Some(a) => a.fragment.packets.clone(),
-            None => return false,
-        },
-        SettingsId::NoiseType => match app.anti_dpi.as_ref() {
-            Some(a) => a.noise.noise_type.clone(),
-            None => return false,
-        },
-        _ => return false,
+        _ => raw,
     };
     !def.options.contains(&value.as_str())
 }
@@ -602,6 +672,19 @@ fn setting_note(id: SettingsId) -> Option<&'static str> {
     }
 }
 
+fn default_display(id: SettingsId, raw: &str) -> String {
+    match id {
+        SettingsId::TestEndpoint => match raw {
+            "https://cp.cloudflare.com/generate_204" => "cloudflare".into(),
+            "https://www.gstatic.com/generate_204" => "gstatic".into(),
+            "https://www.bing.com/" => "bing".into(),
+            other => other.to_string(),
+        },
+        SettingsId::TestTimeout => format!("{raw}s"),
+        _ => raw.to_string(),
+    }
+}
+
 fn render_footer(
     f: &mut Frame,
     area: Rect,
@@ -609,12 +692,22 @@ fn render_footer(
     current: Option<SettingsId>,
     custom: bool,
 ) {
+    let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
+    if let Some(id) = current {
+        let def = registry::by_id(id);
+        let mut text = format!(" {}", def.description);
+        if let Some(default) = def.default_value {
+            text.push_str(&format!("  ·  default: {}", default_display(id, default)));
+        }
+        f.render_widget(Paragraph::new(text).style(s_dim()), parts[0]);
+    }
+    let line_area = parts[1];
     if let Some(note) = current.and_then(setting_note) {
         f.render_widget(
             Paragraph::new(format!(" Note: {note}"))
                 .style(s_warn())
                 .wrap(Wrap { trim: true }),
-            area,
+            line_area,
         );
     } else if custom {
         f.render_widget(
@@ -623,24 +716,26 @@ fn render_footer(
             )
             .style(s_warn())
             .wrap(Wrap { trim: true }),
-            area,
+            line_area,
         );
     } else {
         f.render_widget(
             Paragraph::new(default_help)
                 .style(s_faint())
                 .alignment(Alignment::Center),
-            area,
+            line_area,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row_line_with_suffix(
     prefix: &str,
     label: &str,
     value: &str,
     kind: Kind,
     selected: bool,
+    modified: bool,
     width: usize,
     suffix: Option<String>,
 ) -> ListItem<'static> {
@@ -667,24 +762,29 @@ fn row_line_with_suffix(
             format!("{:<width$}", label, width = width),
             if selected { s_text() } else { s_dim() },
         ),
-        Span::styled(value.to_string(), val_style),
-        Span::styled(extra, s_faint()),
     ];
+    if modified {
+        spans.push(Span::styled("• ", s_warn()));
+    }
+    spans.push(Span::styled(value.to_string(), val_style));
+    spans.push(Span::styled(extra, s_faint()));
     if let Some(suffix) = suffix {
         spans.push(Span::styled(suffix, s_faint()));
     }
     ListItem::new(Line::from(spans))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row_line(
     prefix: &str,
     label: &str,
     value: &str,
     kind: Kind,
     selected: bool,
+    modified: bool,
     width: usize,
 ) -> ListItem<'static> {
-    row_line_with_suffix(prefix, label, value, kind, selected, width, None)
+    row_line_with_suffix(prefix, label, value, kind, selected, modified, width, None)
 }
 
 fn panel_block(title: String, focused: bool) -> Block<'static> {
@@ -735,22 +835,15 @@ pub fn render_settings(
     let layout = settings_layout(area, view.width_tier);
     let value = |id: SettingsId| view.values[value_index(id)].clone();
     let custom = |id: SettingsId| view.custom_values[value_index(id)];
+    let modified = |id: SettingsId| view.modified_values[value_index(id)];
 
     if let Some(query) = view.search_query {
-        render_search(
-            f,
-            layout.items,
-            state,
-            query,
-            view.focused_items,
-            &value,
-            &custom,
-        );
+        render_search(f, layout.items, state, query, view.focused_items, view);
         return;
     }
 
     if layout.compact {
-        render_compact(f, layout.items, state, view.focused_items, &value, &custom);
+        render_compact(f, layout.items, state, view.focused_items, view);
         return;
     }
 
@@ -840,6 +933,7 @@ pub fn render_settings(
                     &value(*id),
                     def.kind,
                     *id == current,
+                    modified(*id),
                     label_w,
                 )
             }
@@ -871,9 +965,11 @@ fn render_compact(
     area: Rect,
     state: &mut SettingsState,
     focused: bool,
-    value: &impl Fn(SettingsId) -> String,
-    custom: &impl Fn(SettingsId) -> bool,
+    view: &SettingsView<'_>,
 ) {
+    let value = |id: SettingsId| view.values[value_index(id)].clone();
+    let custom = |id: SettingsId| view.custom_values[value_index(id)];
+    let modified = |id: SettingsId| view.modified_values[value_index(id)];
     let block = panel_block("Settings".into(), focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -902,6 +998,7 @@ fn render_compact(
                     &value(*id),
                     def.kind,
                     *id == current,
+                    modified(*id),
                     label_w,
                 )
             }
@@ -934,9 +1031,11 @@ fn render_search(
     state: &mut SettingsState,
     query: &str,
     focused: bool,
-    value: &impl Fn(SettingsId) -> String,
-    custom: &impl Fn(SettingsId) -> bool,
+    view: &SettingsView<'_>,
 ) {
+    let value = |id: SettingsId| view.values[value_index(id)].clone();
+    let custom = |id: SettingsId| view.custom_values[value_index(id)];
+    let modified = |id: SettingsId| view.modified_values[value_index(id)];
     let matches = state.search_matches(query);
     state.clamp_search_cursor(matches.len());
     let block = panel_block(format!("Search: /{query}"), focused);
@@ -966,6 +1065,7 @@ fn render_search(
                     &value(*id),
                     def.kind,
                     i == state.search_cursor,
+                    modified(*id),
                     label_w,
                     Some(format!("  {}", search_path(*id))),
                 )
@@ -1056,9 +1156,11 @@ mod tests {
         let custom_values: Vec<bool> = registry::all()
             .map(|d| custom_cycle_value(d.id, &app))
             .collect();
+        let modified_values: Vec<bool> = registry::all().map(|d| is_modified(d.id, &app)).collect();
         let view = SettingsView {
             values: &values,
             custom_values: &custom_values,
+            modified_values: &modified_values,
             focused_tree: false,
             focused_items: true,
             search_query: None,
@@ -1155,10 +1257,16 @@ mod tests {
     #[test]
     fn expanding_sections_changes_visible_rows() {
         let mut s = SettingsState::new();
-        let initial = s.tree_rows().len();
-        s.expanded.insert(SectionId::Network);
-        assert!(s.tree_rows().len() > initial);
+        // First run expands every section so no group is hidden.
+        assert!(s.expanded.contains(&SectionId::Network));
         assert!(s.tree_rows().contains(&SettingsTreeRow::Group(
+            SectionId::Network,
+            GroupId::Interface
+        )));
+        let all_rows = s.tree_rows().len();
+        s.expanded.remove(&SectionId::Network);
+        assert!(s.tree_rows().len() < all_rows);
+        assert!(!s.tree_rows().contains(&SettingsTreeRow::Group(
             SectionId::Network,
             GroupId::Interface
         )));
@@ -1357,6 +1465,95 @@ mod tests {
     }
 
     #[test]
+    fn restore_uses_valid_saved_location_and_ignores_unknown_values() {
+        let mut s = SettingsState::new();
+        s.restore(
+            "network",
+            "warp",
+            &[
+                "appearance".to_string(),
+                "network".to_string(),
+                "bogus".into(),
+            ],
+        );
+        assert_eq!(s.section, SectionId::Network);
+        assert_eq!(s.group, GroupId::Warp);
+        assert_eq!(s.current_id(false), SettingsId::Warp);
+        assert!(s.expanded.contains(&SectionId::Appearance));
+        assert!(s.expanded.contains(&SectionId::Network));
+        assert!(!s.expanded.contains(&SectionId::Logging));
+        assert_eq!(
+            s.tree_rows()[s.tree_cursor],
+            SettingsTreeRow::Group(SectionId::Network, GroupId::Warp)
+        );
+
+        // Invalid group/section leave the selection alone; selected section is
+        // always kept visible even if the saved expanded list omitted it.
+        let before = (s.section, s.group);
+        s.restore("bogus", "warp", &["appearance".to_string()]);
+        assert_eq!((s.section, s.group), before);
+        assert!(s.expanded.contains(&SectionId::Network));
+
+        s.restore("logging", "headers", &[]);
+        assert_ne!((s.section, s.group), (SectionId::Logging, GroupId::Headers));
+    }
+
+    #[test]
+    fn footer_shows_description_default_and_modified_marker() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = app();
+        assert!(!is_modified(SettingsId::ShowIp, &app));
+        assert_eq!(
+            raw_value_for(SettingsId::ShowIp, &app).as_deref(),
+            Some("true")
+        );
+        app.show_ip = false;
+        assert!(is_modified(SettingsId::ShowIp, &app));
+
+        let values: Vec<String> = registry::all().map(|d| value_for(d.id, &app)).collect();
+        let custom_values: Vec<bool> = registry::all()
+            .map(|d| custom_cycle_value(d.id, &app))
+            .collect();
+        let modified_values: Vec<bool> = registry::all().map(|d| is_modified(d.id, &app)).collect();
+        let view = SettingsView {
+            values: &values,
+            custom_values: &custom_values,
+            modified_values: &modified_values,
+            focused_tree: false,
+            focused_items: true,
+            search_query: None,
+            width_tier: WidthTier::Medium,
+        };
+        let mut s = SettingsState::new();
+        s.section = SectionId::Appearance;
+        s.group = GroupId::Display;
+        s.item_cursor = registry::items(s.section, s.group)
+            .position(|d| d.id == SettingsId::ShowIp)
+            .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s, &view))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            text.push_str(&buffer_row_text(buf, y));
+            text.push('\n');
+        }
+        assert!(
+            text.contains("Show the public IP address in the header."),
+            "{text}"
+        );
+        assert!(text.contains("default: true"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Show IP") && line.contains("•")),
+            "modified marker missing:\n{text}"
+        );
+    }
+
+    #[test]
     fn warp_row_is_in_network_group_tree_and_search() {
         let items: Vec<_> = registry::items(SectionId::Network, GroupId::Warp).collect();
         assert_eq!(
@@ -1415,6 +1612,7 @@ mod tests {
             s.search_matches("anti dpi")
                 .contains(&SettingsId::FragmentEnabled)
         );
+        assert!(s.search_matches("palette").contains(&SettingsId::Theme));
     }
 
     #[test]
@@ -1426,12 +1624,14 @@ mod tests {
         let custom_values: Vec<bool> = registry::all()
             .map(|d| custom_cycle_value(d.id, &app))
             .collect();
+        let modified_values: Vec<bool> = registry::all().map(|d| is_modified(d.id, &app)).collect();
         let mut s = SettingsState::new();
         let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
 
         let view = SettingsView {
             values: &values,
             custom_values: &custom_values,
+            modified_values: &modified_values,
             focused_tree: false,
             focused_items: true,
             search_query: Some("kill"),
@@ -1481,9 +1681,11 @@ mod tests {
         let custom_values: Vec<bool> = registry::all()
             .map(|d| custom_cycle_value(d.id, &app))
             .collect();
+        let modified_values: Vec<bool> = registry::all().map(|d| is_modified(d.id, &app)).collect();
         let view = SettingsView {
             values: &values,
             custom_values: &custom_values,
+            modified_values: &modified_values,
             focused_tree: false,
             focused_items: true,
             search_query: None,
@@ -1524,9 +1726,11 @@ mod tests {
         let custom_values: Vec<bool> = registry::all()
             .map(|d| custom_cycle_value(d.id, &app))
             .collect();
+        let modified_values: Vec<bool> = registry::all().map(|d| is_modified(d.id, &app)).collect();
         let view = SettingsView {
             values: &values,
             custom_values: &custom_values,
+            modified_values: &modified_values,
             focused_tree: false,
             focused_items: true,
             search_query: None,

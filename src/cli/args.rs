@@ -566,6 +566,11 @@ pub enum SettingsCmd {
     Toggle {
         key: String,
     },
+    /// Reset one or more settings to their documented defaults
+    Reset {
+        /// Setting keys (see `whoisthat settings list`)
+        keys: Vec<String>,
+    },
 }
 
 #[derive(Debug, Args)]

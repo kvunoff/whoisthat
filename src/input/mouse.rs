@@ -194,7 +194,7 @@ async fn handle_mouse_left_click(
     client: &CoreClient,
     col: u16,
     row: u16,
-    _cfg: &mut config::AppConfig,
+    cfg: &mut config::AppConfig,
     _logger: &'static FileLogger,
 ) -> bool {
     // 1. Check click in Top Bar
@@ -371,6 +371,7 @@ async fn handle_mouse_left_click(
                         app.focus = Focus::RightPanel;
                     }
                 }
+                super::settings::save_settings_location(app, cfg);
             }
             ActiveTab::Routing => {
                 app.focus = Focus::LeftPanel;

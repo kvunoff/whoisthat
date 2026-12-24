@@ -74,6 +74,74 @@ pub enum GroupId {
     Warp,
 }
 
+impl SectionId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connection => "connection",
+            Self::Appearance => "appearance",
+            Self::Logging => "logging",
+            Self::ProfileTests => "profile-tests",
+            Self::SubscriptionHwid => "subscription-hwid",
+            Self::StartupUpdates => "startup-updates",
+            Self::Network => "network",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "connection" => Some(Self::Connection),
+            "appearance" => Some(Self::Appearance),
+            "logging" => Some(Self::Logging),
+            "profile-tests" => Some(Self::ProfileTests),
+            "subscription-hwid" => Some(Self::SubscriptionHwid),
+            "startup-updates" => Some(Self::StartupUpdates),
+            "network" => Some(Self::Network),
+            _ => None,
+        }
+    }
+}
+
+impl GroupId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Autoconnect => "autoconnect",
+            Self::Display => "display",
+            Self::Levels => "levels",
+            Self::Engine => "engine",
+            Self::Automation => "automation",
+            Self::Hwid => "hwid",
+            Self::Headers => "headers",
+            Self::Service => "service",
+            Self::Updates => "updates",
+            Self::Interface => "interface",
+            Self::LeakProtection => "leak-protection",
+            Self::Dns => "dns",
+            Self::AntiDpiMasks => "anti-dpi-masks",
+            Self::Warp => "warp",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "autoconnect" => Some(Self::Autoconnect),
+            "display" => Some(Self::Display),
+            "levels" => Some(Self::Levels),
+            "engine" => Some(Self::Engine),
+            "automation" => Some(Self::Automation),
+            "hwid" => Some(Self::Hwid),
+            "headers" => Some(Self::Headers),
+            "service" => Some(Self::Service),
+            "updates" => Some(Self::Updates),
+            "interface" => Some(Self::Interface),
+            "leak-protection" => Some(Self::LeakProtection),
+            "dns" => Some(Self::Dns),
+            "anti-dpi-masks" => Some(Self::AntiDpiMasks),
+            "warp" => Some(Self::Warp),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Toggle,
@@ -81,6 +149,18 @@ pub enum Kind {
     Editable,
     Action,
     Display,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Toggle => "toggle",
+            Self::Cycle => "cycle",
+            Self::Editable => "editable",
+            Self::Action => "action",
+            Self::Display => "display",
+        }
+    }
 }
 
 /// `Local` = config.toml, `Core` = IPC/config.json, `CoreOptional` = a newer
@@ -115,6 +195,11 @@ pub struct SettingDef {
     pub section: SectionId,
     pub group: GroupId,
     pub label: &'static str,
+    /// One-sentence explanation shown in the settings footer and CLI JSON.
+    pub description: &'static str,
+    /// Static default in CLI/config representation; `None` for actions,
+    /// display rows, service/system rows and dynamic values.
+    pub default_value: Option<&'static str>,
     pub kind: Kind,
     pub source: Source,
     /// Empty for rows that have no CLI key (`Display`/`Action`/`System`).
@@ -156,6 +241,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Connection,
         group: GroupId::Autoconnect,
         label: "Autoconnect",
+        description: "Connect to the saved profile when the core starts.",
+        default_value: Some("false"),
         kind: Kind::Toggle,
         source: Source::Core,
         cli_key: "autoconnect",
@@ -167,6 +254,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Connection,
         group: GroupId::Autoconnect,
         label: "Autoconnect mode",
+        description: "Connection mode used by autoconnect (proxy or TUN).",
+        default_value: Some("proxy"),
         kind: Kind::Cycle,
         source: Source::Core,
         cli_key: "autoconnect-mode",
@@ -178,6 +267,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::StartupUpdates,
         group: GroupId::Service,
         label: "Autostart",
+        description: "Start the core automatically using a detected host backend.",
+        default_value: None,
         kind: Kind::Action,
         source: Source::System,
         cli_key: "",
@@ -189,6 +280,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Appearance,
         group: GroupId::Display,
         label: "Theme",
+        description: "Color palette for the TUI.",
+        default_value: Some("graphite-dark"),
         kind: Kind::Cycle,
         source: Source::Local,
         cli_key: "theme",
@@ -200,6 +293,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Appearance,
         group: GroupId::Display,
         label: "Show IP",
+        description: "Show the public IP address in the header.",
+        default_value: Some("true"),
         kind: Kind::Toggle,
         source: Source::Local,
         cli_key: "show-ip",
@@ -211,6 +306,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Logging,
         group: GroupId::Levels,
         label: "Verbose TUI log",
+        description: "Include info/debug/trace records in the TUI log.",
+        default_value: Some("false"),
         kind: Kind::Toggle,
         source: Source::Local,
         cli_key: "log-enabled",
@@ -222,6 +319,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Logging,
         group: GroupId::Levels,
         label: "Log level",
+        description: "Minimum log severity for the TUI and core.",
+        default_value: Some("warn"),
         kind: Kind::Cycle,
         source: Source::Local,
         cli_key: "log-level",
@@ -233,6 +332,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::Interface,
         label: "TUN name",
+        description: "Name of the TUN interface (applies on next connect).",
+        default_value: Some("whoisthattun"),
         kind: Kind::Editable,
         source: Source::Core,
         cli_key: "tun-name",
@@ -244,6 +345,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::LeakProtection,
         label: "Kill Switch",
+        description: "Block non-VPN traffic and keep rules armed after disconnect.",
+        default_value: Some("false"),
         kind: Kind::Toggle,
         source: Source::Core,
         cli_key: "kill-switch",
@@ -255,6 +358,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::LeakProtection,
         label: "Split tunnel",
+        description: "Route selected apps around or through the VPN (whoisthat run).",
+        default_value: Some("off"),
         kind: Kind::Cycle,
         source: Source::Core,
         cli_key: "split-tunnel",
@@ -266,6 +371,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::ProfileTests,
         group: GroupId::Engine,
         label: "Test method",
+        description: "Method used to test profile latency.",
+        default_value: Some("http-get"),
         kind: Kind::Cycle,
         source: Source::Local,
         cli_key: "test-method",
@@ -277,6 +384,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::ProfileTests,
         group: GroupId::Engine,
         label: "Test samples",
+        description: "Latency samples per profile test (TUI cycles presets; CLI accepts 1..10).",
+        default_value: Some("3"),
         kind: Kind::Cycle,
         source: Source::Core,
         cli_key: "test.samples",
@@ -288,6 +397,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::ProfileTests,
         group: GroupId::Engine,
         label: "Test concurrency",
+        description: "Concurrent profile tests (TUI presets; CLI accepts 1..64).",
+        default_value: Some("16"),
         kind: Kind::Cycle,
         source: Source::Core,
         cli_key: "test.concurrency",
@@ -299,6 +410,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::ProfileTests,
         group: GroupId::Engine,
         label: "Test timeout",
+        description: "Per-test timeout in seconds (TUI presets; CLI accepts 1..120).",
+        default_value: Some("5"),
         kind: Kind::Cycle,
         source: Source::Core,
         cli_key: "test.timeout",
@@ -310,6 +423,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::ProfileTests,
         group: GroupId::Engine,
         label: "Test endpoint",
+        description: "HTTP(S) URL used for latency checks (TUI presets; CLI accepts any URL).",
+        default_value: Some("https://cp.cloudflare.com/generate_204"),
         kind: Kind::Cycle,
         source: Source::Core,
         cli_key: "test.endpoint",
@@ -321,6 +436,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::ProfileTests,
         group: GroupId::Automation,
         label: "Auto-test on refresh",
+        description: "Run profile tests after a subscription refresh.",
+        default_value: Some("true"),
         kind: Kind::Toggle,
         source: Source::Core,
         cli_key: "test.auto-on-subscribe",
@@ -332,6 +449,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::SubscriptionHwid,
         group: GroupId::Hwid,
         label: "HWID: Enabled",
+        description: "Send the device HWID in subscription requests.",
+        default_value: Some("true"),
         kind: Kind::Toggle,
         source: Source::Core,
         cli_key: "hwid-enabled",
@@ -343,6 +462,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::SubscriptionHwid,
         group: GroupId::Hwid,
         label: "HWID",
+        description: "Current device HWID reported by the core.",
+        default_value: None,
         kind: Kind::Display,
         source: Source::Core,
         cli_key: "",
@@ -354,6 +475,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::SubscriptionHwid,
         group: GroupId::Hwid,
         label: "Reset HWID",
+        description: "Generate a new device HWID (asks for confirmation).",
+        default_value: None,
         kind: Kind::Action,
         source: Source::Core,
         cli_key: "",
@@ -365,6 +488,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::SubscriptionHwid,
         group: GroupId::Headers,
         label: "User-Agent",
+        description: "User-Agent header for subscription requests (default follows core version).",
+        default_value: None,
         kind: Kind::Editable,
         source: Source::Core,
         cli_key: "user-agent",
@@ -376,6 +501,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::StartupUpdates,
         group: GroupId::Updates,
         label: "Check for updates",
+        description: "Check GitHub for a newer stable TUI release.",
+        default_value: Some("true"),
         kind: Kind::Toggle,
         source: Source::Local,
         cli_key: "check-updates",
@@ -387,6 +514,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Fragment: enabled",
+        description: "Enable global TLS-hello fragment masking (next connect).",
+        default_value: Some("false"),
         kind: Kind::Toggle,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.fragment.enabled",
@@ -398,6 +527,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Fragment: packets",
+        description: "Packets to fragment (TUI presets; CLI/config accept N-M ranges).",
+        default_value: Some("tlshello"),
         kind: Kind::Cycle,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.fragment.packets",
@@ -409,6 +540,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Fragment: length",
+        description: "Fragment length range in bytes, N-M (next connect).",
+        default_value: Some("100-200"),
         kind: Kind::Editable,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.fragment.length",
@@ -420,6 +553,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Fragment: interval",
+        description: "Delay between fragments in ms, N-M (next connect).",
+        default_value: Some("10-20"),
         kind: Kind::Editable,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.fragment.interval",
@@ -431,6 +566,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Noise: enabled",
+        description: "Enable global UDP noise masking (next connect).",
+        default_value: Some("false"),
         kind: Kind::Toggle,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.noise.enabled",
@@ -442,6 +579,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Noise: type",
+        description: "Noise payload encoding: rand, str, base64 or hex.",
+        default_value: Some("rand"),
         kind: Kind::Cycle,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.noise.type",
@@ -453,6 +592,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Noise: packet",
+        description: "Length range for rand, or a literal payload for other types.",
+        default_value: Some("50-100"),
         kind: Kind::Editable,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.noise.packet",
@@ -464,6 +605,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::AntiDpiMasks,
         label: "Noise: delay",
+        description: "Delay range before noise packets in ms, N-M.",
+        default_value: Some("10-16"),
         kind: Kind::Editable,
         source: Source::CoreOptional,
         cli_key: "anti-dpi.noise.delay",
@@ -475,6 +618,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::Interface,
         label: "TUN MTU",
+        description: "TUN interface MTU, 1280..1500 (applies on next connect).",
+        default_value: Some("1400"),
         kind: Kind::Editable,
         source: Source::CoreOptional,
         cli_key: "tun-mtu",
@@ -486,6 +631,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::Dns,
         label: "DNS servers",
+        description: "Comma-separated DNS resolver IPs (applies on next connect).",
+        default_value: Some("1.1.1.1,8.8.8.8,2606:4700:4700::1111,2001:4860:4860::8888"),
         kind: Kind::Editable,
         source: Source::CoreOptional,
         cli_key: "dns-servers",
@@ -497,6 +644,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::Warp,
         label: "WARP",
+        description: "Chain the Cloudflare WARP WireGuard overlay after the VPN (next connect).",
+        default_value: Some("false"),
         kind: Kind::Toggle,
         source: Source::CoreOptional,
         cli_key: "warp",
@@ -508,6 +657,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::Warp,
         label: "Profile",
+        description: "Saved WARP endpoint and MTU.",
+        default_value: None,
         kind: Kind::Display,
         source: Source::Core,
         cli_key: "",
@@ -519,6 +670,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::Warp,
         label: "Import profile",
+        description: "Import a local WARP WireGuard .conf profile.",
+        default_value: None,
         kind: Kind::Action,
         source: Source::Core,
         cli_key: "",
@@ -530,6 +683,8 @@ pub static REGISTRY: &[SettingDef] = &[
         section: SectionId::Network,
         group: GroupId::Warp,
         label: "Clear profile",
+        description: "Delete the saved WARP profile and disable WARP.",
+        default_value: None,
         kind: Kind::Action,
         source: Source::Core,
         cli_key: "",
@@ -699,6 +854,13 @@ pub fn validate_registry() -> Result<(), String> {
         if d.kind == Kind::Cycle && d.options.is_empty() {
             return Err(format!("{:?} is a Cycle without options", d.id));
         }
+        if d.kind == Kind::Cycle
+            && let Some(default) = d.default_value
+            && !d.options.contains(&default)
+            && !(d.id == SettingsId::TestEndpoint && default.starts_with("https://"))
+        {
+            return Err(format!("{:?} default is not a TUI preset", d.id));
+        }
         if d.kind != Kind::Cycle && !d.options.is_empty() {
             return Err(format!("{:?} is not a Cycle but has options", d.id));
         }
@@ -764,6 +926,24 @@ mod tests {
             assert_eq!(by_id(d.id).id, d.id);
             if !d.cli_key.is_empty() {
                 assert_eq!(by_cli_key(d.cli_key).unwrap().id, d.id);
+            }
+        }
+    }
+
+    #[test]
+    fn every_setting_has_description_and_static_defaults_are_present() {
+        for d in REGISTRY {
+            assert!(!d.description.is_empty(), "{:?} has no description", d.id);
+            assert!(!d.description.chars().any(char::is_control));
+            if matches!(d.kind, Kind::Toggle | Kind::Cycle) {
+                assert!(d.default_value.is_some(), "{:?} needs a default", d.id);
+            }
+            if d.id == SettingsId::UserAgent || d.kind == Kind::Display {
+                assert!(
+                    d.default_value.is_none(),
+                    "{:?} default must be dynamic",
+                    d.id
+                );
             }
         }
     }

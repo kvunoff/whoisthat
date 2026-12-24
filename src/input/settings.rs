@@ -53,6 +53,31 @@ fn is_compact(app: &App) -> bool {
     settings_is_compact(app.last_area.width, app.layout.width_tier)
 }
 
+/// Persist the last visited Settings location without touching other fields.
+pub(super) fn save_settings_location(app: &App, cfg: &mut config::AppConfig) {
+    let section = app.settings_state.section.as_str().to_string();
+    let group = app.settings_state.group.as_str().to_string();
+    let expanded: Vec<String> = registry::sections()
+        .iter()
+        .filter(|s| app.settings_state.expanded.contains(&s.id))
+        .map(|s| s.id.as_str().to_string())
+        .collect();
+    if cfg.last_settings_section == section
+        && cfg.last_settings_group == group
+        && cfg.last_settings_expanded == expanded
+    {
+        return;
+    }
+    match config::update_config(move |c| {
+        c.last_settings_section = section;
+        c.last_settings_group = group;
+        c.last_settings_expanded = expanded;
+    }) {
+        Ok(updated) => *cfg = updated,
+        Err(e) => log::warn!("failed to save settings location: {e}"),
+    }
+}
+
 fn unsupported_optional(app: &mut App, def: &SettingDef) -> bool {
     if def.source != Source::CoreOptional {
         return false;
@@ -98,6 +123,7 @@ pub(super) async fn handle(
             let compact = is_compact(app);
             if !compact && app.focus == Focus::LeftPanel {
                 app.settings_state.collapse_or_expand(false);
+                save_settings_location(app, cfg);
             } else if current(app).id == SettingsId::Theme {
                 let prev_theme = crate::ui::theme::cycle_theme_prev();
                 if persist(app, cfg, |c| c.theme = prev_theme.to_string()) {
@@ -110,6 +136,7 @@ pub(super) async fn handle(
             let compact = is_compact(app);
             if !compact && app.focus == Focus::LeftPanel {
                 app.settings_state.collapse_or_expand(true);
+                save_settings_location(app, cfg);
             } else if current(app).id == SettingsId::Theme {
                 let next_theme = crate::ui::theme::cycle_theme();
                 if persist(app, cfg, |c| c.theme = next_theme.to_string()) {
@@ -127,6 +154,7 @@ pub(super) async fn handle(
                     .get(app.settings_state.tree_cursor)
                     .copied();
                 app.settings_state.activate_tree();
+                save_settings_location(app, cfg);
                 if matches!(row, Some(SettingsTreeRow::Group(..))) {
                     app.focus = Focus::RightPanel;
                 }
