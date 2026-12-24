@@ -1207,3 +1207,62 @@ func TestApplyWarpProbeValidation(t *testing.T) {
 		assertProbeInboundAndRule(t, warpDecode(t, out), 31082)
 	})
 }
+
+func TestApplyWarpProbeInboundPortForms(t *testing.T) {
+	profile := warpTestProfile()
+	withInboundPort := func(t *testing.T, value interface{}) []byte {
+		t.Helper()
+		base := warpTestBase()
+		base["inbounds"] = []interface{}{
+			map[string]interface{}{"tag": "provider-in", "protocol": "socks", "listen": "127.0.0.1", "port": value},
+		}
+		warped, err := ApplyWarp(warpMustJSON(t, base), profile, "proxy")
+		if err != nil {
+			t.Fatalf("ApplyWarp: %v", err)
+		}
+		return warped
+	}
+
+	collisions := map[string]interface{}{
+		"numeric string":    "31082",
+		"range":             "31080-31090",
+		"range edges":       "31082-31082",
+		"comma list":        "1080, 31082, 8080",
+		"comma list ranges": "1000-2000,31000-31100",
+	}
+	for name, value := range collisions {
+		t.Run("collision "+name, func(t *testing.T) {
+			if _, err := ApplyWarpProbe(withInboundPort(t, value), 31082); err == nil || !strings.Contains(err.Error(), "collides") {
+				t.Fatalf("ApplyWarpProbe err = %v, want port collision", err)
+			}
+		})
+	}
+	nonCollisions := map[string]interface{}{
+		"numeric string": "31083",
+		"range":          "31000-31010",
+		"comma list":     "80, 443, 8080",
+	}
+	for name, value := range nonCollisions {
+		t.Run("no collision "+name, func(t *testing.T) {
+			if _, err := ApplyWarpProbe(withInboundPort(t, value), 31082); err != nil {
+				t.Fatalf("ApplyWarpProbe err = %v, want success", err)
+			}
+		})
+	}
+	for name, value := range map[string]interface{}{
+		"malformed string": "not-a-port",
+		"reverse range":    "31090-31080",
+		"out of range":     "70000",
+		"zero":             float64(0),
+		"fractional":       float64(31082.5),
+		"env-based":        "env:PROBE_PORT",
+		"wrong type":       true,
+		"empty range side": "31082-",
+	} {
+		t.Run("invalid "+name, func(t *testing.T) {
+			if _, err := ApplyWarpProbe(withInboundPort(t, value), 31082); err == nil {
+				t.Fatalf("ApplyWarpProbe accepted invalid inbound port %#v", value)
+			}
+		})
+	}
+}

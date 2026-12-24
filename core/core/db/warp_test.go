@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -653,4 +654,85 @@ func TestWarpDeleteFsyncErrorStillInvalidatesCache(t *testing.T) {
 	if rec, found, err := d.LoadWarp(); err != nil || found || rec.Enabled {
 		t.Fatalf("LoadWarp after failed fsync = (%+v, %v, %v), want absent", rec, found, err)
 	}
+}
+
+func TestWarpCacheUpdateWarpNoWriteMutation(t *testing.T) {
+	d := newTestDB(t)
+	want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+	want.Profile.Reserved = []byte{1, 2, 3}
+	if err := d.SaveWarp(want); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.LoadWarp(); err != nil {
+		t.Fatal(err)
+	}
+	err := d.UpdateWarp(func(r *structs.WarpRecord) (bool, error) {
+		r.Profile.Addresses[0] = "mutated"
+		r.Profile.Reserved[0] = 9
+		r.Profile.AllowedIPs[0] = "mutated"
+		r.Enabled = false
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("UpdateWarp write=false: %v", err)
+	}
+	got, found, err := d.LoadWarp()
+	if err != nil || !found {
+		t.Fatalf("LoadWarp after write=false = (%+v, %v, %v)", got, found, err)
+	}
+	if got.Profile.Addresses[0] != want.Profile.Addresses[0] || got.Profile.Reserved[0] != 1 ||
+		got.Profile.AllowedIPs[0] != "0.0.0.0/0" || !got.Enabled {
+		t.Fatalf("write=false callback mutated cache: %+v", got)
+	}
+}
+
+func TestWarpCacheInvalidatedOnRestoreSnapshotFailures(t *testing.T) {
+	t.Run("early restore error invalidates cache", func(t *testing.T) {
+		d := newTestDB(t)
+		if err := d.SaveWarp(structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := d.LoadWarp(); err != nil || !found {
+			t.Fatalf("LoadWarp cache seed = found %v err %v", found, err)
+		}
+		// Change the on-disk file externally while the cache is warm; an early
+		// RestoreSnapshot error must still invalidate the cache.
+		writeWarpRaw(t, d, []byte(`{"ciphertext":123}`))
+		if _, err := d.RestoreSnapshot(""); err == nil {
+			t.Fatal("RestoreSnapshot without backups should fail")
+		}
+		if _, found, err := d.LoadWarp(); err == nil || found {
+			t.Fatalf("LoadWarp after failed restore = found %v err %v, want disk error", found, err)
+		}
+	})
+
+	t.Run("recovery-required restore failure invalidates cache", func(t *testing.T) {
+		d := newTestDB(t)
+		want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+		if err := d.SaveWarp(want); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := d.LoadWarp(); err != nil || !found {
+			t.Fatalf("LoadWarp cache seed = found %v err %v", found, err)
+		}
+		if err := d.snapshotDaily(true); err != nil {
+			t.Fatalf("snapshotDaily: %v", err)
+		}
+		useFallbackExchange(t)
+		failRenameWhen(t, func(src, dst string) bool {
+			if dst != d.Path {
+				return false
+			}
+			base := filepath.Base(src)
+			return strings.Contains(base, ".restore-") || strings.Contains(base, ".broken-")
+		})
+		if _, err := d.RestoreSnapshot(""); !errors.Is(err, errRecoveryRequired) {
+			t.Fatalf("RestoreSnapshot err = %v, want errRecoveryRequired", err)
+		}
+		// The failed rollback left the live db path absent; a warm cache would
+		// still return the old record instead of re-reading the missing path.
+		if rec, found, err := d.LoadWarp(); err != nil || found || rec.Enabled {
+			t.Fatalf("LoadWarp after recovery-required failure = (%+v, %v, %v), want absent", rec, found, err)
+		}
+	})
 }
