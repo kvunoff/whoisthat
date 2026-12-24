@@ -821,6 +821,10 @@ func TestWarpConfigWithXray(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ApplyWarp: %v", err)
 			}
+			got, err = ApplyWarpProbe(got, 31082)
+			if err != nil {
+				t.Fatalf("ApplyWarpProbe: %v", err)
+			}
 			cfg := warpDecode(t, got)
 			settings := asMap(warpFindOutbound(t, cfg, "warp-out")["settings"])
 			if _, exists := settings["domainStrategy"]; exists {
@@ -829,6 +833,7 @@ func TestWarpConfigWithXray(t *testing.T) {
 			if settings["noKernelTun"] != true {
 				t.Fatal("wireguard settings noKernelTun != true")
 			}
+			assertProbeInboundAndRule(t, cfg, 31082)
 			if err := runXrayTest(t, bin, got); err != nil {
 				t.Fatalf("xray run -test rejected config: %v", err)
 			}
@@ -854,6 +859,10 @@ func TestWarpConfigWithXray(t *testing.T) {
 			got, err := ApplyWarp(warpMustJSON(t, base), profile, "proxy")
 			if err != nil {
 				t.Fatalf("%s ApplyWarp: %v", proto, err)
+			}
+			got, err = ApplyWarpProbe(got, 31082)
+			if err != nil {
+				t.Fatalf("%s ApplyWarpProbe: %v", proto, err)
 			}
 			if err := runXrayTest(t, bin, got); err != nil {
 				t.Errorf("%s xray run -test: %v", proto, err)
@@ -892,6 +901,10 @@ func TestWarpConfigWithXray(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ApplyWarp on managed prepared config: %v", err)
 		}
+		got, err = ApplyWarpProbe(got, 31082)
+		if err != nil {
+			t.Fatalf("ApplyWarpProbe on managed prepared config: %v", err)
+		}
 		wob := warpFindOutbound(t, warpDecode(t, got), "warp-out")
 		dp := asMap(asMap(wob["streamSettings"])["sockopt"])["dialerProxy"]
 		if dp != "node-a" {
@@ -900,6 +913,7 @@ func TestWarpConfigWithXray(t *testing.T) {
 		if settings := asMap(wob["settings"]); settings["noKernelTun"] != true {
 			t.Fatal("managed warp-out missing noKernelTun: true")
 		}
+		assertProbeInboundAndRule(t, warpDecode(t, got), 31082)
 		if err := runXrayTest(t, bin, got); err != nil {
 			t.Fatalf("xray run -test rejected managed single-proxy WARP config: %v", err)
 		}
@@ -971,5 +985,225 @@ func TestApplyWarpServiceMethodAndSelectorEdges(t *testing.T) {
 		if _, err := ApplyWarp(warpMustJSON(t, base), profile, "proxy"); err == nil {
 			t.Fatal("selector: [] must be rejected")
 		}
+	})
+}
+
+func assertProbeInboundAndRule(t *testing.T, cfg map[string]interface{}, probePort int) {
+	t.Helper()
+	var probeInbound map[string]interface{}
+	for _, raw := range asSlice(cfg["inbounds"]) {
+		ib, ok := raw.(map[string]interface{})
+		if ok && ib["tag"] == WarpProbeInboundTag {
+			probeInbound = ib
+		}
+	}
+	if probeInbound == nil {
+		t.Fatal("warp-probe-in inbound missing")
+	}
+	if probeInbound["listen"] != "127.0.0.1" || probeInbound["protocol"] != "socks" {
+		t.Fatalf("probe inbound listen/protocol = %v/%v", probeInbound["listen"], probeInbound["protocol"])
+	}
+	if probeInbound["port"] != float64(probePort) {
+		t.Fatalf("probe inbound port = %v, want %d", probeInbound["port"], probePort)
+	}
+	if udp, ok := asMap(probeInbound["settings"])["udp"]; !ok || udp != false {
+		t.Fatalf("probe inbound settings.udp = %v, want false", udp)
+	}
+	rules := warpRules(cfg)
+	if len(rules) == 0 {
+		t.Fatal("routing rules missing after ApplyWarpProbe")
+	}
+	first, ok := rules[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("first rule is not an object: %T", rules[0])
+	}
+	tags, err := inboundTagReferences(first["inboundTag"])
+	if err != nil || len(tags) != 1 || tags[0] != WarpProbeInboundTag {
+		t.Fatalf("first rule inboundTag = %v (err=%v), want [%s]", first["inboundTag"], err, WarpProbeInboundTag)
+	}
+	if first["outboundTag"] != warpOutboundTag {
+		t.Fatalf("first rule outboundTag = %v, want %s", first["outboundTag"], warpOutboundTag)
+	}
+}
+
+func TestApplyWarpProbeValidation(t *testing.T) {
+	profile := warpTestProfile()
+	baseWithWarp := func(t *testing.T) []byte {
+		t.Helper()
+		out, err := ApplyWarp(warpMustJSON(t, warpTestBase()), profile, "proxy")
+		if err != nil {
+			t.Fatalf("ApplyWarp: %v", err)
+		}
+		return out
+	}
+
+	t.Run("adds probe inbound and first rule", func(t *testing.T) {
+		base := baseWithWarp(t)
+		before := warpDecode(t, base)
+		out, err := ApplyWarpProbe(base, 31082)
+		if err != nil {
+			t.Fatalf("ApplyWarpProbe: %v", err)
+		}
+		cfg := warpDecode(t, out)
+		assertProbeInboundAndRule(t, cfg, 31082)
+		// All pre-existing rules remain after the prepended probe rule.
+		wantRules := len(warpRules(before)) + 1
+		if len(warpRules(cfg)) != wantRules {
+			t.Fatalf("rules = %d, want %d", len(warpRules(cfg)), wantRules)
+		}
+		if warpCatchAllCount(cfg) != warpCatchAllCount(before) {
+			t.Fatal("probe injection changed catch-all count")
+		}
+	})
+
+	t.Run("creates missing inbounds and routing", func(t *testing.T) {
+		raw := warpMustJSON(t, map[string]interface{}{
+			"outbounds": []interface{}{
+				map[string]interface{}{"tag": "warp-out", "protocol": "wireguard"},
+			},
+		})
+		out, err := ApplyWarpProbe(raw, 31082)
+		if err != nil {
+			t.Fatalf("ApplyWarpProbe: %v", err)
+		}
+		assertProbeInboundAndRule(t, warpDecode(t, out), 31082)
+	})
+
+	t.Run("invalid port rejected", func(t *testing.T) {
+		for _, port := range []int{0, -1, 65536} {
+			if _, err := ApplyWarpProbe(baseWithWarp(t), port); err == nil {
+				t.Fatalf("port %d must be rejected", port)
+			}
+		}
+	})
+
+	t.Run("requires warp-out and rejects reserved outbound tag", func(t *testing.T) {
+		noWarp := warpMustJSON(t, warpTestBase())
+		if _, err := ApplyWarpProbe(noWarp, 31082); err == nil {
+			t.Fatal("config without warp-out must be rejected")
+		}
+		base := warpTestBase()
+		base["outbounds"] = append(base["outbounds"].([]interface{}), map[string]interface{}{"tag": WarpProbeInboundTag, "protocol": "freedom"})
+		if _, err := ApplyWarpProbe(warpMustJSON(t, base), 31082); err == nil {
+			t.Fatal("outbound tagged warp-probe-in must be rejected")
+		}
+	})
+
+	t.Run("duplicate probe and existing inbound collisions rejected", func(t *testing.T) {
+		once, err := ApplyWarpProbe(baseWithWarp(t), 31082)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplyWarpProbe(once, 31082); err == nil {
+			t.Fatal("second ApplyWarpProbe must be rejected")
+		}
+		withInbound := warpTestBase()
+		withInbound["inbounds"] = []interface{}{
+			map[string]interface{}{"tag": "http-in", "protocol": "http", "listen": "127.0.0.1", "port": 31082},
+		}
+		warped, err := ApplyWarp(warpMustJSON(t, withInbound), profile, "proxy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplyWarpProbe(warped, 31082); err == nil {
+			t.Fatal("port collision with existing inbound must be rejected")
+		}
+		tagged := warpTestBase()
+		tagged["inbounds"] = []interface{}{
+			map[string]interface{}{"tag": WarpProbeInboundTag, "protocol": "http", "listen": "127.0.0.1", "port": 31083},
+		}
+		warped, err = ApplyWarp(warpMustJSON(t, tagged), profile, "proxy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplyWarpProbe(warped, 31082); err == nil {
+			t.Fatal("existing inbound tagged warp-probe-in must be rejected")
+		}
+	})
+
+	t.Run("routing rules referencing probe inbound rejected", func(t *testing.T) {
+		for name, inboundTag := range map[string]interface{}{
+			"string":     WarpProbeInboundTag,
+			"stringList": []interface{}{WarpProbeInboundTag},
+			"mixedList":  []interface{}{"socks-in", WarpProbeInboundTag},
+		} {
+			base := warpTestBase()
+			rules := asSlice(asMap(base["routing"])["rules"])
+			rules = append(rules, map[string]interface{}{"type": "field", "inboundTag": inboundTag, "outboundTag": "direct"})
+			asMap(base["routing"])["rules"] = rules
+			warped, err := ApplyWarp(warpMustJSON(t, base), profile, "proxy")
+			if err != nil {
+				t.Fatalf("%s ApplyWarp: %v", name, err)
+			}
+			if _, err := ApplyWarpProbe(warped, 31082); err == nil {
+				t.Fatalf("%s inboundTag reference to warp-probe-in must be rejected", name)
+			}
+		}
+	})
+
+	t.Run("malformed config types rejected", func(t *testing.T) {
+		validOutbounds := []interface{}{map[string]interface{}{"tag": "warp-out", "protocol": "wireguard"}}
+		cases := map[string]map[string]interface{}{
+			"inbounds not list":  {"outbounds": validOutbounds, "inbounds": map[string]interface{}{}},
+			"inbound not object": {"outbounds": validOutbounds, "inbounds": []interface{}{42}},
+			"routing not object": {"outbounds": validOutbounds, "routing": []interface{}{}},
+			"rules not list":     {"outbounds": validOutbounds, "routing": map[string]interface{}{"rules": map[string]interface{}{}}},
+			"rule not object":    {"outbounds": validOutbounds, "routing": map[string]interface{}{"rules": []interface{}{"bad"}}},
+			"inboundTag bad": {
+				"outbounds": validOutbounds,
+				"routing":   map[string]interface{}{"rules": []interface{}{map[string]interface{}{"type": "field", "inboundTag": 42, "outboundTag": "direct"}}},
+			},
+			"inboundTag entry bad": {
+				"outbounds": validOutbounds,
+				"routing":   map[string]interface{}{"rules": []interface{}{map[string]interface{}{"type": "field", "inboundTag": []interface{}{42}, "outboundTag": "direct"}}},
+			},
+			"outbounds not list":  {"outbounds": map[string]interface{}{}},
+			"outbound not object": {"outbounds": []interface{}{"bad"}},
+		}
+		for name, raw := range cases {
+			if _, err := ApplyWarpProbe(warpMustJSON(t, raw), 31082); err == nil {
+				t.Errorf("%s: expected error", name)
+			}
+		}
+		if _, err := ApplyWarpProbe([]byte(`not json`), 31082); err == nil {
+			t.Error("invalid JSON must be rejected")
+		}
+		if _, err := ApplyWarpProbe([]byte(`null`), 31082); err == nil {
+			t.Error("null JSON must be rejected")
+		}
+	})
+
+	t.Run("managed prepared config gets probe with free port", func(t *testing.T) {
+		provider := map[string]interface{}{
+			"outbounds": []interface{}{
+				map[string]interface{}{
+					"tag":      "node-a",
+					"protocol": "vless",
+					"settings": map[string]interface{}{
+						"vnext": []interface{}{map[string]interface{}{
+							"address": "10.10.0.5", "port": 443,
+							"users": []interface{}{map[string]interface{}{"id": "00000000-0000-0000-0000-000000000000", "encryption": "none"}},
+						}},
+					},
+					"streamSettings": map[string]interface{}{"network": "tcp", "security": "none"},
+				},
+			},
+		}
+		prepared, err := Prepare(warpMustJSON(t, provider), Options{SocksPort: 31080, HttpPort: 31081, DNSServers: []string{"1.1.1.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		warped, err := ApplyWarp(prepared.Config, profile, "node-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ApplyWarpProbe(warped, 31080); err == nil {
+			t.Fatal("managed config probe port colliding with socks port must be rejected")
+		}
+		out, err := ApplyWarpProbe(warped, 31082)
+		if err != nil {
+			t.Fatalf("ApplyWarpProbe managed: %v", err)
+		}
+		assertProbeInboundAndRule(t, warpDecode(t, out), 31082)
 	})
 }
