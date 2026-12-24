@@ -9,10 +9,10 @@ type: "reference"
 
 The Settings tab (<kbd>5</kbd> or <kbd>[</kbd> / <kbd>]</kbd>) shows a tree of
 sections on the left and the settings of the selected group on the right. Press
-<kbd>/</kbd> to search every setting by name, section, or group; <kbd>Enter</kbd>
-jumps to the match. On narrow terminals the two panels collapse into one list
-with section headers. Keybindings and mouse actions are owned by
-[Navigation & Keybindings](/usage/navigation).
+<kbd>/</kbd> to search every setting by name, section, group or CLI key;
+<kbd>Enter</kbd> jumps to the match. On terminals narrower than 80 columns the
+two panels collapse into one list with section headers. Keybindings and mouse
+actions are owned by [Navigation & Keybindings](/usage/navigation).
 
 The same values are available from the terminal:
 
@@ -54,8 +54,18 @@ backends and their behavior are described in
 Several rows cycle through fixed TUI presets: **Test samples** (`1`, `3`, `5`,
 `10`), **Test concurrency** (`4`, `8`, `16`, `32`, `64`), **Test timeout**
 (`3`, `5`, `10`, `15` seconds), **Test endpoint** (`cloudflare`, `gstatic`,
-`bing`), and **Fragment: packets** (`tlshello`, `1-1`, `1-2`, `1-3`). The CLI
-and `config.json` accept other valid values, including any valid `N-M` range.
+`bing`), and **Fragment: packets** (`tlshello`, `1-1`, `1-2`, `1-3`).
+
+This is deliberate: the TUI keeps ordinary users on safe, well-tested presets so
+they do not accidentally enter an arbitrary range or URL. The CLI and
+`config.json`/`config.toml` accept the wider valid domain, including any valid
+`N-M` range, other timeouts, or a custom http(s) test endpoint. Set those values
+with `whoisthat settings set` (for example `test.timeout=7`,
+`test.endpoint=https://example.com/generate_204`,
+`anti-dpi.fragment.packets=1-5`) or by editing the config file. When a row holds
+such a custom value, the settings footer notes that <kbd>Enter</kbd> cycles the
+presets and replaces it. See [Configuration Files Reference](/reference/configuration)
+and the [CLI Reference](/reference/cli#settings) for the full domains.
 
 The **Anti-DPI masks** group adds global Xray fragmentation and UDP noise. It
 takes effect on the next connect; an active connection keeps its current masks.
@@ -69,7 +79,7 @@ The **WARP** group in **Network** contains everything for the optional
 
 | Row | Kind | Meaning |
 | :--- | :--- | :--- |
-| **WARP** (CLI key `warp`) | toggle | Saved enable intent. Toggle with <kbd>Enter</kbd>/<kbd>Space</kbd>; it is not optimistic and updates from the core reply (`saved, applies on next connect` when pending). With no saved profile, toggling opens the import popup instead of sending a doomed request. |
+| **WARP** (CLI key `warp`) | toggle | Saved enable intent. Toggle with <kbd>Enter</kbd>/<kbd>Space</kbd>; it is not optimistic and updates from the core reply (`pending reconnect` in the row when pending). With no saved profile, toggling opens the import popup instead of sending a doomed request. |
 | **Profile** | display | Saved endpoint and MTU (`engage.cloudflareclient.com:2408 · MTU 1280`), `not configured`, or `error`. |
 | **Import profile** | action | Opens a path-entry popup for a local WireGuard `.conf` (`wgcf`/`wg-quick`, max 16 KiB). The path is validated locally (UTF-8, non-empty, size) before sending `set-warp`; files failing local validation keep the popup open for correction. A file that passes local checks but is rejected by the core closes the popup and surfaces the core's `Warning: ...` (`set-warp-failed`) toast, so reopen Import to correct it. Import is blocked (`error`) while the core reports a damaged profile; clear or restore first. Private keys are never displayed or logged. A first import starts WARP **off**; re-importing keeps the saved on/off intent. |
 | **Clear profile** | action | Asks for confirmation, then sends `set-warp` `clear: true`: deletes `warp.json` and disables WARP on the next connect. Also works for a corrupted/undecryptable profile (where import is blocked until cleared or restored). The current session keeps WARP until reconnect. |
@@ -87,12 +97,13 @@ The WARP row shows these values, in priority order:
 | `not configured` | Supported core, but no WARP profile is saved. Use **Import profile** (or `whoisthat warp import <file>`). |
 | `○ off` / `● on` | Saved enable intent (`off` or `on`). You can toggle `on` only after importing a profile. |
 | `● on · active` / `○ off · active` | The running session has WARP applied and the connect/reload handshake probe succeeded (`active` is true). |
-| `... (saved, applies on next connect)` | Saved setting differs from the running session and will apply on the next `connect`. |
+| `... · pending reconnect` | Saved setting differs from the running session and will apply on the next `connect` (for example `● on · pending reconnect` or `● on · active · pending reconnect`). |
 | `○ off · active · off after reconnect` | WARP was disabled in saved settings while the current session still uses WARP; reconnect to turn it off. |
 | `not configured · active · off after reconnect` | The saved profile was cleared while the current session still uses WARP; reconnect to release the old session.
 
 When connected and the saved setting or profile differs from the active session,
-the row appends `(saved, applies on next connect)`. Changes apply on your **next
+the row appends `pending reconnect` (or `off after reconnect` when disabling a
+live session). Changes apply on your **next
 `connect`**: an active connection keeps its `connect`-time WARP snapshot, and
 live reloads (TUN toggle, routing reload, split-tunnel changes) keep using that
 snapshot while re-probing the handshake. After you reconnect, `active` updates
@@ -136,10 +147,14 @@ session without writing to `config.toml`.
 High-impact or risky settings have a short caution footnote. When such a row is
 selected (in the wide two-panel view, the compact single-list view, or search
 results), the settings panel shows the footnote in yellow/warning style in its
-existing **one-line bottom footer bar** instead of the keybinding reminder. It
-reuses the same fixed-height footer line, so list height and mouse click row
-positions do not move. Selecting a row without a note restores the keybinding
+fixed two-line bottom footer instead of the keybinding reminder; long notes wrap
+within the two lines. Selecting a row without a note restores the keybinding
 help (`j/k navigate  │  Tab panels  │  Enter change  │  / search`).
+
+Search matches labels, sections, groups and CLI keys ignoring case and
+separators (`killswitch` finds `Kill Switch`). Results show their
+`Section / Group` path, an empty query result shows `No matches`, and clicking a
+result with the mouse selects it without touching the hidden panels.
 
 The caution footnotes are:
 
@@ -148,10 +163,11 @@ The caution footnotes are:
 | **WARP**, **Profile**, **Import profile**, **Clear profile** (`Network → WARP`) | `Experimental: needs UDP relay, hurts calls/games, applies on next connect` + action-specific notes | WARP chains VPN → WARP for privacy only; hurts real-time traffic and applies on next connect. Profile/Import/Clear notes explain encrypted storage, the 16 KiB local file bound, and that clearing disables WARP on the next connect. See [Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). |
 | **TUN MTU** (`Network → Interface`) | `Change only if you know why: wrong MTU stalls downloads (next connect)` | Changing TUN MTU without a reason can cause packet-size black holes or slow stalls; takes effect on next connect/reload, not a hot per-packet tweak. |
 | **Kill Switch** (`Network → Leak protection`) | `Blocks non-VPN traffic and stays armed after disconnect` | Reminder that firewall blocking persists after disconnect until explicitly turned off or reconnected. |
-| **Split tunnel** (`Network → Leak protection`) | `include conflicts with kill-switch; exclude bypasses VPN` | `include` is incompatible with the armed kill-switch, and `exclude` sends listed apps direct outside the VPN. |
+| **Split tunnel** (`Network → Leak protection`) | `include conflicts with kill-switch; exclude bypasses VPN` | `include` is incompatible with the armed kill-switch, and `exclude` sends listed apps direct outside the VPN. The TUI blocks switching to `include` while kill-switch is on (and enabling kill-switch while `include` is active) with a message; disable one first. |
 | **DNS servers** (`Network → DNS`) | `Custom DNS must stay reachable with kill-switch armed` | Unreachable custom resolvers break name resolution when the kill-switch only permits allowlisted servers. |
 | **Fragment: enabled** (`Network → Anti-DPI masks`) | `Anti-DPI only if needed: fragment masks may add latency or break servers` | Anti-DPI fragment masking helps bypass DPI on some networks but can slow or break connections to servers that reject it. |
 | **Noise: enabled** (`Network → Anti-DPI masks`) | `Anti-DPI only if needed: noise adds traffic overhead` | Noise padding consumes extra bandwidth and is only needed where DPI filtering requires it. |
+| **Reset HWID** (`Subscription & HWID → HWID`) | `Generates a new device HWID; subscriptions may need a refresh` | Asks for confirmation before resetting; the new HWID is applied by the core immediately and subscriptions may need a refresh. |
 
 ---
 
@@ -164,7 +180,12 @@ Editable rows are marked with `✎`. Changes are saved immediately to
 `~/.config/whoisthat/config.json` (core options; WARP state instead lives in
 encrypted `db/warp.json`). The daemon is authoritative
 for core values: the screen follows its replies rather than applying changes
-optimistically.
+optimistically; failed IPC requests show an error message instead of being
+ignored. Empty TUN name or User-Agent edits keep the editor open with an error.
+**Reset HWID** and **Clear profile** (WARP) ask for confirmation before sending.
+If the running core rejects a change (for example kill-switch with `include`
+split-tunnel), the row stays at the core's authoritative value and the reason is
+shown as a warning.
 
 If the running core predates a group of settings, its rows show
 `unsupported (core)` and cannot be edited. Restart the core with the newer
