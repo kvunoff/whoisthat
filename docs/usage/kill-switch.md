@@ -82,10 +82,14 @@ Behavior with the switch armed:
 - **Fail-closed connect**: a corrupted `warp.json`, failed strict endpoint DNS
   lookup, or WARP carrier/preflight error aborts `connect` (`connect-failed`).
   The kill-switch block is not removed during connect, and remains in place.
-- **Unreachable WARP endpoint**: WireGuard handshakes lazily on first traffic,
-  so the session can report `connected` and `warp.active: true` while WARP
-  traffic fails inside the chain. No traffic leaks `direct` around the VPN or
-  falls back to VPN-without-WARP; the firewall allowlist stays unchanged.
+- **Unreachable WARP endpoint**: before publishing `connected`/`active: true`,
+  the core probes the handshake with an HTTPS `warp=on` trace through the
+  loopback `warp-probe-in` inbound forced to `warp-out`. On `connect`, a failed
+  candidate is stopped and the next ingress candidate is tried; if all fail,
+  `connect` fails closed (`connect-failed`) without `connected`/`active`. On a
+  live reload, all-fail disconnects the session. No traffic leaks `direct`
+  around the VPN or falls back to VPN-without-WARP; the firewall allowlist
+  stays unchanged.
 - **`include` incompatibility**: kill-switch remains incompatible with
   `split-tunnel: include` (see below) — WARP does not relax or change that rule.
   `exclude` apps continue to be allowed by their `fwmark 1`/direct exceptions
@@ -94,17 +98,20 @@ Behavior with the switch armed:
   *before* the Xray core swap (TUN setup or pre-reload validation), base Xray
   keeps running in proxy mode with WARP still active (`warp.active: true`) and
   the core broadcasts `enable-tun-failed`. If a reload already stopped the old
-  core and the new Xray fails to start, the session becomes `disconnected` with
-  `warp.active: false` (and the kill-switch block stays up as usual).
+  core and the new Xray fails to start or fails its handshake probe, the session
+  becomes `disconnected` with `warp.active: false` (and the kill-switch block
+  stays up as usual).
 
 Verification status: rule generation, `noKernelTun: true` config properties,
-production `Connect`/reload IP wiring and fail-closed code paths are covered by
+probe config validation/deadline/rotation/reload/port cleanup, production
+`Connect`/`reload` IP wiring and fail-closed code paths are covered by
 unit/config tests. Low-level TUN route and kill-switch allowlist isolation is
 covered by the privileged netns integration test
 (`TestNetnsWarpTunAndKillSwitchIsolation`).
 
-Live WARP traffic on a real carrier and packet-capture leak checks with an
-unreachable endpoint were manual verification, not automated CI checks — see
+Live handshake-probe rotation/reload/fail-closed runs and live WARP traffic on a
+real carrier were manual verification; packet-capture leak checks with an
+unreachable endpoint remain manual/future — see
 [Cloudflare WARP Overlay](/networking/warp#verification-status).
 
 ## Include-mode incompatibility

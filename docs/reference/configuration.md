@@ -187,7 +187,7 @@ Auto-generated and synchronized by the Go core daemon:
 * **`tun-mtu`**: MTU of the Xray native TUN inbound and the kernel `whoisthattun` interface. Default `1400`, allowed range `1280..1500` (1280 is the minimum IPv6 link MTU per RFC 8200; 1500 is Ethernet). Applies on the next connect; an active connection keeps its current MTU.
 * **`tcp-enabled`**: Opens the opt-in loopback TCP IPC listener (`127.0.0.1:4897` / `[::1]:4897`) in addition to the Unix socket. TCP requires the token from `ipc.token` and is intended for trusted local scenarios; it cannot distinguish local users, so a local process can occupy its connection slots without completing the handshake. TCP and UDS limits are independent, and the TUI/CLI on UDS are not affected by a TCP flood. See [Security & Cryptography](/architecture/security).
 * **`disable-transparent-huge-pages`**: When `true`, the daemon calls `prctl(PR_SET_THP_DISABLE)` at startup; the setting is inherited by Xray and other children. Default `false` means "do not touch", so an inherited THP setting is preserved. It is file-only: there is no IPC command or TUI row, and a change requires a daemon restart. The effect depends on the kernel THP mode; it does not change the system-wide policy. See [Memory Footprint](/reference/memory) for measured RAM impact.
-* **`test-port-range`**: Ephemeral port boundary leased dynamically for concurrent latency test instances.
+* **`test-port-range`**: Ephemeral port boundary leased dynamically for concurrent latency test instances, the stats API listener and the WARP loopback probe inbound (`warpProbePort`).
 * **`split-tunnel.mode`**: Can be `"off"`, `"exclude"`, or `"include"`.
 * **`anti-dpi`**: Global fragment/noise masks. `fragment.packets` is
   `tlshello` or any `N-M` range with `1 <= N <= M <= 2147483647`; the TUI only
@@ -326,9 +326,11 @@ Properties of `warp.json`:
   Command syntax, flags, exit codes and `--json` output are owned by
   [CLI Subcommands & Flags](/reference/cli#cloudflare-warp).
 - **Next-connect semantics**: `set-warp` writes only saved state; an active
-  session keeps its `connect`-time snapshot and reloads reuse it. New settings
-  apply on the next `connect` (`application-state.warp.pending` signals that
-  difference while connected).
+  session keeps its `connect`-time snapshot and reloads reuse it (re-probing the
+  handshake). New settings apply on the next `connect`
+  (`application-state.warp.pending` signals that difference while connected).
+  `application-state.warp.active` becomes true only after the connect/reload
+  handshake probe succeeds; all-failed `connect` stays closed and disconnected.
 
 Stage-1 limits (full rules and carrier/transport allowlists in
 [Cloudflare WARP Overlay](/networking/warp)): exactly one VPN proxy outbound
@@ -336,9 +338,12 @@ Stage-1 limits (full rules and carrier/transport allowlists in
 IPv6), full `AllowedIPs` coverage of both families, `MTU` fixed at `1280` (TUN
 MTU stays `tun-mtu`, default `1400`), TCP-based carrier protocol/transport
 allowlists, and no multi-proxy-outbound JSON, balancers selecting the carrier,
-`routing.script`, or foreign `dialerProxy` chains. `set-warp` validates the
-WireGuard profile itself; carrier and routing compatibility are checked at
-`connect`/preflight/TUN reload.
+`routing.script`, foreign `dialerProxy` chains, or a provider inbound/outbound or
+rule using the reserved `warp-probe-in` tag or probe port. `set-warp` validates
+the WireGuard profile itself; carrier, routing and probe compatibility are
+checked at `connect`/preflight/TUN reload. Successful `connect`/reload requires
+a passing handshake probe, and failed connect candidates are retried
+automatically within the probe budget.
 
 ### Corrupted `warp.json` blocks `connect`
 

@@ -356,9 +356,10 @@ for a reply timeout.
   private key) is never logged — only the IPC message name and id.
 - Neither human nor `--json` output ever prints `PrivateKey`, `PresharedKey`, `Reserved` bytes, or
   the raw WireGuard config; only the client-safe `WarpState` fields are shown.
-- `active: true` means the WARP outbound is applied in the current connected Xray session; because
-  WireGuard handshakes are lazy, `active: true` alone does **not** prove a completed handshake or
-  working WARP traffic.
+- `active: true` means the WARP outbound is applied in the current connected Xray session **and**
+  the connect/reload handshake probe succeeded (a TLS request through WARP returned `warp=on`).
+  It does not imply continuous monitoring; a mid-session path break is detected on the next reload
+  or reconnect.
 
 With `--json` (or global `-j`), `warp import`, `warp clear` and `warp status` print a single
 `WarpState` JSON object (not wrapped in `{"ok":true,...}`) with `enabled`, `configured` and, when

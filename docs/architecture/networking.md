@@ -105,6 +105,10 @@ stack instead of `proxy/wireguard/tun_linux.go`:
   bypassing TUN via `SO_MARK = 1` or the legacy uidrange rule). The kernel never
   opens a socket to the WARP endpoint IP, so `setupProxyIpRoutes`,
   `profileIPs` and the kill-switch allowlist gain no WARP endpoint exception.
+- The handshake probe adds only a loopback SOCKS inbound (`127.0.0.1`, no
+  kernel route) and a first routing rule to `warp-out`; it creates no `wg*`
+  interface and adds no allowlist entry. The probe port is released on
+  stop/failure/exit.
 
 The kernel TUN MTU stays at `tun-mtu` (default `1400`); the WARP interface MTU
 inside Xray is fixed at `1280` for the inner IP packets carried over WireGuard →
@@ -112,12 +116,12 @@ VPN. Legacy kernel DNS hijack is also unchanged: in legacy TUN mode application
 DNS still DNATs to `dns-servers` via the physical gateway rather than WARP (see
 [DNS & FakeDNS](/networking/dns#legacy-resolver-hijack)).
 
-Unit/config tests assert `noKernelTun: true`, the routing shape and production
-connect/reload IP wiring; the privileged netns test covers low-level TUN route
-and kill-switch allowlist isolation for WARP ingress IPs. Absence of `wg*` and
-unchanged sysctl/routes with a live Xray process was checked manually once in a
-kernel network namespace and is not automated in CI; live WARP traffic on real
-carriers remains manual — see
+Unit/config tests assert `noKernelTun: true`, the routing/probe shape and
+production connect/reload IP wiring; the privileged netns test covers low-level
+TUN route and kill-switch allowlist isolation for WARP ingress IPs. Live
+handshake-probe rotation/reload/fail-closed runs, absence of `wg*`, unchanged
+sysctl/routes with a live Xray process and real-carrier WARP traffic are manual
+verifications, not automated in CI — see
 [Cloudflare WARP Overlay](/networking/warp#verification-status). Overlay
 behavior is owned by [Cloudflare WARP Overlay](/networking/warp).
 

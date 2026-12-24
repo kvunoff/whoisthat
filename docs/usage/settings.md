@@ -86,11 +86,13 @@ live reloads (TUN toggle, routing reload, split-tunnel changes) keep using that
 snapshot. After you reconnect, `active` updates and the pending note clears.
 
 Think before enabling WARP: the overlay adds latency and overhead and is a poor
-fit for calls and games, shared Cloudflare CGNAT IPs can trigger CAPTCHAs and
-change content country, and a `connected` session does not guarantee the WARP
-handshake succeeded (fail-closed: traffic stalls instead of falling back). The
-selected WARP row shows a caution footnote in the bottom settings bar. Full costs,
-endpoint reachability findings and practical caveats live in
+fit for calls and games, and shared Cloudflare CGNAT IPs can trigger CAPTCHAs and
+change content country. `connect` now verifies the WARP handshake with a real
+probe before reporting `connected`/`active`, so a blackholed candidate is retried
+automatically and all-fail stays fail-closed (no direct fallback); there is no
+periodic in-session handshake monitor. The selected WARP row shows a caution
+footnote in the bottom settings bar. Full costs, endpoint reachability findings
+and practical caveats live in
 [Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). TUI
 profile latency tests measure the VPN profile only, not the WARP chain.
 
@@ -101,9 +103,10 @@ next connect)`. If the core rejects the change with `set-warp-failed` (for examp
 enabling before importing a profile, or in a read-only database), the row stays
 at the core's real value and a `Warning: ...` toast shows the reason.
 
-Like the rest of WARP, `● on` (and session `active`) is not a handshake health
-check: WireGuard handshakes happen lazily on first traffic, so `active` alone does
-not prove traffic is reaching Cloudflare.
+`● on` reflects saved intent, while session `active` additionally means the
+connect/reload handshake probe succeeded (real `warp=on` trace through WARP); it
+does not mean continuous monitoring — a mid-session path break is detected on
+the next reload or reconnect.
 
 `RUST_LOG` or `WHOISTHAT_LOG_LEVEL` overrides the TUI logging rows for one
 session without writing to `config.toml`.

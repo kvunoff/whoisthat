@@ -60,26 +60,35 @@ file-format enforcement:
   `endpoint` or `error` strings. (`WarpState` string fields are also plain
   `host:port`/IP/sanitized text, not raw INI bodies.)
 - **Fail-closed chaining**: when WARP is enabled (or its stored file fails to
-  load), a load error, endpoint DNS resolution error, `ApplyWarp` rejection or
-  `xray run -test` preflight failure aborts `connect` / fails reload. The core
-  never silently falls back to VPN-without-WARP or `direct`. When an enabled
-  session runs, `warp-out` dials Cloudflare exclusively via `dialerProxy` through
-  the VPN carrier: if the WARP endpoint is unreachable, the lazy WireGuard
-  handshake never completes and inner traffic fails, but no packet is emitted to
-  the WARP endpoint on the physical interface and no direct route bypasses the
-  VPN. Consequently the kill-switch needs no new allowlist entry for the WARP
+  load), a load error, endpoint DNS resolution error, `ApplyWarp`/
+  `ApplyWarpProbe` rejection, probe-port allocation failure or `xray run -test`
+  preflight failure aborts `connect` / fails reload. The core never silently
+  falls back to VPN-without-WARP or `direct`. When an enabled session starts or
+  reloads, `warp-out` dials Cloudflare exclusively via `dialerProxy` through the
+  VPN carrier, and the core publishes `connected`/`active: true` only after an
+  HTTPS probe (`GET https://1.1.1.1/cdn-cgi/trace` requiring `warp=on`) succeeds
+  through a loopback `warp-probe-in` inbound forced to `warp-out`. If every
+  candidate fails the probe, `connect` fails closed (`connected`/`active` are
+  not published; traffic fails closed rather than leaking) and reloads leave
+  the session `disconnected`. The probe uses system-CA TLS verification, emits
+  sanitized errors without WARP keys or response bodies, creates no kernel
+  route or kill-switch allowlist entry, and is not part of an allowlist; its
+  loopback port exists only while WARP is active. No direct route bypasses the
+  VPN; consequently the kill-switch needs no new allowlist entry for the WARP
   endpoint IP (and its `include` split incompatibility is unchanged).
 - **Trust-model scope**: this protects at-rest confidentiality and network
   fail-closure, not against same-UID compromise (see below). A process running as
-  your Unix user can already talk to `core.sock` (e.g. send `set-warp` `clear`) or
-  read `db.key` and decrypt `warp.json`. Also note that legacy TUN kernel DNS
-  hijack intentionally still reaches configured `dns-servers` via the physical
-  gateway outside WARP in stage 1.
+  your Unix user can already talk to `core.sock` (e.g. send `set-warp` `clear`),
+  connect to loopback inbounds, or read `db.key` and decrypt `warp.json`. Also
+  note that legacy TUN kernel DNS hijack intentionally still reaches configured
+  `dns-servers` via the physical gateway outside WARP in stage 1.
 
-Unit and netns tests cover config invariants, production connect/reload IP
-wiring and low-level TUN/kill-switch allowlist isolation; live WARP traffic on
-real carriers and packet-capture leak checks remain manual verification recorded
-in [Cloudflare WARP Overlay](/networking/warp#verification-status).
+Unit and netns tests cover config invariants, probe validation/deadline/
+rotation/reload and port cleanup, production connect/reload IP wiring and
+low-level TUN/kill-switch allowlist isolation; live handshake-probe rotation/
+reload/fail-closed runs, live WARP traffic on real carriers and packet-capture
+leak checks remain manual verification recorded in
+[Cloudflare WARP Overlay](/networking/warp#verification-status).
 
 ---
 

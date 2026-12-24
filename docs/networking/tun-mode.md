@@ -94,16 +94,21 @@ whoisthattun → tun-in → Xray routing → warp-out (wireguard, noKernelTun: t
   endpoint IP (outer UDP is encapsulated in VPN traffic to the VPN server IP),
   and `include` remains incompatible with kill-switch. Split `exclude` apps
   bypass both VPN and WARP; `include` apps travel VPN → WARP.
-- **Fail-closed and lazy handshake**: invalid or incompatible WARP/carrier
-  configs fail `connect` closed rather than falling back to plain VPN. An
-  unreachable WARP endpoint may still show `connected`/`active: true` initially
-  because WireGuard handshakes lazily on first traffic, but traffic fails inside
-  the chain without leaking direct. TUN activation errors before the Xray swap
-  leave WARP running in proxy mode (`enable-tun-failed`).
+- **Fail-closed and handshake probe**: invalid or incompatible WARP/carrier
+  configs fail `connect` closed rather than falling back to plain VPN. Before
+  publishing `connected`/`active: true`, the core probes the WARP handshake
+  through a loopback `warp-probe-in` inbound forced to `warp-out` (HTTPS trace
+  `warp=on`); on `connect`, failed candidates are retried automatically within
+  the probe budget, and if all fail `connect` fails closed without
+  `connected`/`active`. On a reload, all-fail disconnects the session. No
+  traffic leaks direct; there is no periodic in-session monitor. TUN activation
+  errors before the Xray swap leave WARP running in proxy mode
+  (`enable-tun-failed`).
 
-Unit/config tests cover the chain properties and production connect/reload IP
-wiring, and the privileged netns test covers low-level TUN/kill-switch route
-isolation; live real-carrier WARP and real end-to-end runs were manual
+Unit/config tests cover the chain properties, probe config/deadline/rotation/
+reload and production connect/reload IP wiring, and the privileged netns test
+covers low-level TUN/kill-switch route isolation; live handshake-probe rotation/
+reload/fail-closed runs and real-carrier WARP end-to-end runs were manual
 verification — see
 [Cloudflare WARP Overlay](/networking/warp#verification-status).
 
