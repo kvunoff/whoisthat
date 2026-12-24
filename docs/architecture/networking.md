@@ -112,10 +112,14 @@ VPN. Legacy kernel DNS hijack is also unchanged: in legacy TUN mode application
 DNS still DNATs to `dns-servers` via the physical gateway rather than WARP (see
 [DNS & FakeDNS](/networking/dns#legacy-resolver-hijack)).
 
-Unit and config tests assert `noKernelTun: true` and the routing shape; runtime
-absence of `wg*`, sysctl writes and route changes is planned for verification in
-network namespaces/containers/VMs in the hardening stage. Overlay behavior is
-owned by [Cloudflare WARP Overlay](/networking/warp).
+Unit/config tests assert `noKernelTun: true`, the routing shape and production
+connect/reload IP wiring; the privileged netns test covers low-level TUN route
+and kill-switch allowlist isolation for WARP ingress IPs. Absence of `wg*` and
+unchanged sysctl/routes with a live Xray process was checked manually once in a
+kernel network namespace and is not automated in CI; live WARP traffic on real
+carriers remains manual — see
+[Cloudflare WARP Overlay](/networking/warp#verification-status). Overlay
+behavior is owned by [Cloudflare WARP Overlay](/networking/warp).
 
 ## Kill-switch
 
