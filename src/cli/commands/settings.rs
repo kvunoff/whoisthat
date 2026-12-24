@@ -62,7 +62,46 @@ pub async fn dispatch(g: &GlobalArgs, args: SettingsArgs) -> Result<(), CliError
         Some(SettingsCmd::Get { key }) => get(g, &key).await,
         Some(SettingsCmd::Set { assignments, force }) => set_values(g, &assignments, force).await,
         Some(SettingsCmd::Toggle { key }) => toggle(g, &key).await,
+        Some(SettingsCmd::Reset { keys }) => reset_values(g, &keys).await,
     }
+}
+
+fn entry_json(key: &str, value: &Value, source: &str) -> Value {
+    let mut entry = json!({"key": key, "value": value, "source": source});
+    if let Some(def) = registry::by_cli_key(key) {
+        entry["description"] = json!(def.description);
+        entry["default"] = json!(def.default_value);
+        entry["kind"] = json!(def.kind.as_str());
+        entry["options"] = json!(def.options);
+    }
+    entry
+}
+
+fn reset_assignments(keys: &[String]) -> Result<Vec<String>, CliError> {
+    if keys.is_empty() {
+        return Err(CliError::Usage(
+            "expected at least one setting key to reset".into(),
+        ));
+    }
+    let mut assignments = Vec::with_capacity(keys.len());
+    for raw in keys {
+        let key = canonical_key(raw)?;
+        if READONLY_KEYS.contains(&key.as_str()) {
+            return Err(CliError::Usage(format!("'{key}' is read-only")));
+        }
+        let default = registry::by_cli_key(&key)
+            .and_then(|def| def.default_value)
+            .ok_or_else(|| {
+                CliError::Usage(format!("'{key}' has no static default; set it explicitly"))
+            })?;
+        assignments.push(format!("{key}={default}"));
+    }
+    Ok(assignments)
+}
+
+async fn reset_values(g: &GlobalArgs, keys: &[String]) -> Result<(), CliError> {
+    let assignments = reset_assignments(keys)?;
+    set_values(g, &assignments, false).await
 }
 
 async fn list(g: &GlobalArgs) -> Result<(), CliError> {
@@ -85,7 +124,7 @@ async fn list_with_handshake_timeout(
     if g.json {
         let list: Vec<Value> = entries
             .iter()
-            .map(|(k, v, s)| json!({"key": k, "value": v, "source": s}))
+            .map(|(k, v, s)| entry_json(k, v, s))
             .collect();
         out.json(&list);
         return Ok(());
@@ -1063,6 +1102,57 @@ mod tests {
         assert!(canonical_key("kill-switch").is_ok());
         assert!(canonical_key("killswitch").is_ok());
         assert!(canonical_key("kills witch").is_err());
+    }
+
+    #[test]
+    fn list_json_includes_setting_metadata() {
+        let v = entry_json("theme", &json!("dracula"), "local");
+        assert_eq!(v["key"], "theme");
+        assert_eq!(v["value"], "dracula");
+        assert_eq!(v["source"], "local");
+        assert_eq!(v["default"], "graphite-dark");
+        assert_eq!(v["kind"], "cycle");
+        assert!(
+            v["options"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("tokyo-night"))
+        );
+        assert!(
+            v["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("palette"))
+        );
+        // Extra keys without registry metadata keep the legacy shape.
+        let extra = entry_json("terminal", &json!(""), "local");
+        assert!(extra.get("description").is_none());
+        assert_eq!(extra["key"], "terminal");
+    }
+
+    #[test]
+    fn reset_assignments_uses_defaults_and_rejects_non_static_keys() {
+        let assignments = reset_assignments(&[
+            "theme".into(),
+            "tun-mtu".into(),
+            "warp".into(),
+            "anti-dpi.fragment.packets".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            assignments,
+            vec![
+                "theme=graphite-dark".to_string(),
+                "tun-mtu=1400".to_string(),
+                "warp=false".to_string(),
+                "anti-dpi.fragment.packets=tlshello".to_string(),
+            ]
+        );
+
+        assert!(reset_assignments(&[]).is_err());
+        assert!(reset_assignments(&["kill-switch-armed".into()]).is_err());
+        assert!(reset_assignments(&["user-agent".into()]).is_err());
+        assert!(reset_assignments(&["terminal".into()]).is_err());
+        assert!(reset_assignments(&["no-such-key".into()]).is_err());
     }
 
     #[test]

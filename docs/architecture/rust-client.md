@@ -238,14 +238,18 @@ rows total) has four rows:
 Caution/action footnotes for high-impact settings (WARP, Profile, Import/Clear
 profile, TUN MTU, Kill Switch, Split Tunnel, DNS servers, Reset HWID and
 anti-DPI enable toggles) live in `setting_note` in `src/ui/settings.rs` and are
-rendered by `render_footer` with `s_warn()` into the fixed two-line
-`SETTINGS_FOOTER_H` footer bar (with wrap) when the selected item has a note
-(wide/compact views pass `current_id`, search passes the selected match); when a
-`Cycle` row holds a value outside the TUI presets (set via CLI/config), the same
-footer shows a custom-value warning instead. Without a note or custom warning the
-default keybinding help renders there. `settings_layout`,
+rendered by `render_footer` with `s_warn()` into the fixed three-line
+`SETTINGS_FOOTER_H` footer bar (top row: registry description + `default: X`;
+bottom two rows wrapped note/custom-value warning or keybinding help) when the
+selected item has a note (wide/compact views pass `current_id`, search passes the
+selected match); when a `Cycle` row holds a value outside the TUI presets (set
+via CLI/config), the bottom rows show a custom-value warning instead. Modified
+rows carry a `•` marker before the value (`is_modified` compares
+`raw_value_for` with `SettingDef::default_value`). `settings_layout`,
 `settings_is_compact`, and `SETTINGS_FOOTER_H` are shared with the mouse handler
-so `item_rows` and click geometry never drift.
+so `item_rows` and click geometry never drift. `SettingsState::restore` loads
+`last_settings_section`/`last_settings_group`/`last_settings_expanded` from
+`config.toml` (all sections expand by default).
 
 **CLI path.** `Session::set_warp` in `src/cli/client.rs` sends `set-warp` and waits
 request-scoped for `warp-updated` via `Reply::Id { expect: ["warp-updated"],

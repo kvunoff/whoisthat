@@ -9,17 +9,24 @@ type: "reference"
 
 The Settings tab (<kbd>5</kbd> or <kbd>[</kbd> / <kbd>]</kbd>) shows a tree of
 sections on the left and the settings of the selected group on the right. Press
-<kbd>/</kbd> to search every setting by name, section, group or CLI key;
-<kbd>Enter</kbd> jumps to the match. On terminals narrower than 80 columns the
-two panels collapse into one list with section headers. Keybindings and mouse
-actions are owned by [Navigation & Keybindings](/usage/navigation).
+<kbd>/</kbd> to search every setting by name, description, section, group or CLI
+key; <kbd>Enter</kbd> jumps to the match. On terminals narrower than 80 columns
+the two panels collapse into one list with section headers. Keybindings and
+mouse actions are owned by [Navigation & Keybindings](/usage/navigation).
 
-The same values are available from the terminal:
+The selected row shows its description and default value in the footer; a `•`
+marker before a value means it differs from the default. The last visited
+section/group and expanded sections are remembered in `config.toml` service
+fields (`last_settings_section`, `last_settings_group`,
+`last_settings_expanded`); on a fresh config all sections start expanded. The
+same values are available from the terminal:
 
 ```bash
 whoisthat settings list
 whoisthat settings set split-tunnel=exclude kill-switch=true
 whoisthat settings set theme=tokyo-night log-level=debug
+whoisthat settings reset theme tun-mtu
+whoisthat settings reset --help
 ```
 
 Defaults, allowed values, ranges and config keys are owned by
@@ -151,10 +158,12 @@ fixed two-line bottom footer instead of the keybinding reminder; long notes wrap
 within the two lines. Selecting a row without a note restores the keybinding
 help (`j/k navigate  │  Tab panels  │  Enter change  │  / search`).
 
-Search matches labels, sections, groups and CLI keys ignoring case and
-separators (`killswitch` finds `Kill Switch`). Results show their
+Search matches labels, descriptions, sections, groups and CLI keys ignoring case
+and separators (`killswitch` finds `Kill Switch`). Results show their
 `Section / Group` path, an empty query result shows `No matches`, and clicking a
-result with the mouse selects it without touching the hidden panels.
+result with the mouse selects it without touching the hidden panels. The footer
+has three rows: the selected row's description and `default: ...` value, then a
+wrapped caution/custom-value note or the keybinding help.
 
 The caution footnotes are:
 

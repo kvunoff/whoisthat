@@ -75,6 +75,13 @@ pub struct AppConfig {
     /// Last release seen on GitHub (without the `v`), shown from cache offline.
     #[serde(default)]
     pub latest_version: String,
+    /// Last visited Settings section/group and expanded sections (service fields).
+    #[serde(default)]
+    pub last_settings_section: String,
+    #[serde(default)]
+    pub last_settings_group: String,
+    #[serde(default)]
+    pub last_settings_expanded: Vec<String>,
 }
 
 fn default_core_tcp_port() -> u16 {
@@ -140,6 +147,9 @@ impl Default for AppConfig {
             skipped_version: String::new(),
             last_update_check: 0,
             latest_version: String::new(),
+            last_settings_section: String::new(),
+            last_settings_group: String::new(),
+            last_settings_expanded: Vec::new(),
         }
     }
 }
