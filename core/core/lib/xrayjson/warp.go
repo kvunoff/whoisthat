@@ -10,11 +10,16 @@ import (
 	"whoisthat-core/structs"
 )
 
-const warpOutboundTag = "warp-out"
+const (
+	warpOutboundTag = "warp-out"
+	// WarpProbeInboundTag is the loopback SOCKS inbound used to confirm the
+	// WARP handshake before publishing connected/active.
+	WarpProbeInboundTag = "warp-probe-in"
+)
 
 var warpReservedTags = map[string]bool{
 	"direct": true, "block": true, "dns-out": true, "api": true,
-	"loopback": true, warpOutboundTag: true, "whoisthat-user-proxy": true,
+	"loopback": true, warpOutboundTag: true, WarpProbeInboundTag: true, "whoisthat-user-proxy": true,
 }
 
 var warpCarrierProtocols = map[string]bool{
@@ -223,6 +228,161 @@ func ApplyWarp(configJSON []byte, profile structs.WarpProfile, carrierTag string
 		return nil, fmt.Errorf("marshal xray config with WARP: %w", err)
 	}
 	return result, nil
+}
+
+// ApplyWarpProbe adds the loopback SOCKS probe inbound and prepends a routing
+// rule that sends probe traffic directly to warp-out. It must run after
+// ApplyWarp (the inbound and rule are not part of ApplyWarp's rewrite).
+func ApplyWarpProbe(configJSON []byte, probePort int) ([]byte, error) {
+	if probePort < 1 || probePort > 65535 {
+		return nil, fmt.Errorf("warp probe port %d is out of range", probePort)
+	}
+
+	var config map[string]interface{}
+	if err := json.Unmarshal(configJSON, &config); err != nil {
+		return nil, fmt.Errorf("parse xray config for WARP probe: %w", err)
+	}
+	if config == nil {
+		return nil, errors.New("xray config for WARP probe must be a JSON object")
+	}
+
+	if config["outbounds"] != nil {
+		if _, ok := config["outbounds"].([]interface{}); !ok {
+			return nil, errors.New("WARP probe requires outbounds to be a list")
+		}
+	}
+	outbounds := asSlice(config["outbounds"])
+	hasWarpOut := false
+	for i, raw := range outbounds {
+		ob, ok := raw.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("WARP probe: outbound %d is not an object", i)
+		}
+		tag, _ := ob["tag"].(string)
+		if tag == WarpProbeInboundTag {
+			return nil, fmt.Errorf("outbound tag %q is reserved for the WARP probe inbound", WarpProbeInboundTag)
+		}
+		if tag == warpOutboundTag {
+			hasWarpOut = true
+		}
+	}
+	if !hasWarpOut {
+		return nil, errors.New("WARP probe requires the warp-out outbound (apply WARP first)")
+	}
+
+	if config["inbounds"] != nil {
+		if _, ok := config["inbounds"].([]interface{}); !ok {
+			return nil, errors.New("WARP probe requires inbounds to be a list")
+		}
+	}
+	inbounds := asSlice(config["inbounds"])
+	for i, raw := range inbounds {
+		inbound, ok := raw.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("WARP probe: inbound %d is not an object", i)
+		}
+		if tag, _ := inbound["tag"].(string); tag == WarpProbeInboundTag {
+			return nil, fmt.Errorf("inbound tag %q already exists (WARP probe already applied)", WarpProbeInboundTag)
+		}
+		if port := inboundPortNumber(inbound["port"]); port == probePort {
+			return nil, fmt.Errorf("warp probe port %d collides with existing inbound %v", probePort, inbound["tag"])
+		}
+	}
+
+	if config["routing"] != nil {
+		if _, ok := config["routing"].(map[string]interface{}); !ok {
+			return nil, errors.New("WARP probe requires routing to be an object")
+		}
+	}
+	routing := asMap(config["routing"])
+	if routing == nil {
+		routing = map[string]interface{}{}
+	}
+	if routing["rules"] != nil {
+		if _, ok := routing["rules"].([]interface{}); !ok {
+			return nil, errors.New("WARP probe requires routing.rules to be a list")
+		}
+	}
+	rules := asSlice(routing["rules"])
+	for i, raw := range rules {
+		rule, ok := raw.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("WARP probe: routing rule %d is not an object", i)
+		}
+		refs, err := inboundTagReferences(rule["inboundTag"])
+		if err != nil {
+			return nil, fmt.Errorf("WARP probe: routing rule %d: %w", i, err)
+		}
+		for _, tag := range refs {
+			if tag == WarpProbeInboundTag {
+				return nil, fmt.Errorf("routing rule %d references reserved inbound tag %q", i, WarpProbeInboundTag)
+			}
+		}
+	}
+
+	probeInbound := map[string]interface{}{
+		"tag":      WarpProbeInboundTag,
+		"listen":   "127.0.0.1",
+		"port":     probePort,
+		"protocol": "socks",
+		"settings": map[string]interface{}{"udp": false},
+	}
+	inbounds = append(inbounds, probeInbound)
+	config["inbounds"] = inbounds
+
+	probeRule := map[string]interface{}{
+		"type":        "field",
+		"inboundTag":  []interface{}{WarpProbeInboundTag},
+		"outboundTag": warpOutboundTag,
+	}
+	rules = append([]interface{}{probeRule}, rules...)
+	routing["rules"] = rules
+	config["routing"] = routing
+
+	result, err := json.Marshal(config)
+	if err != nil {
+		return nil, fmt.Errorf("marshal xray config with WARP probe: %w", err)
+	}
+	return result, nil
+}
+
+func inboundPortNumber(value interface{}) int {
+	switch v := value.(type) {
+	case float64:
+		if v != float64(int(v)) || v < 1 || v > 65535 {
+			return 0
+		}
+		return int(v)
+	case int:
+		if v < 1 || v > 65535 {
+			return 0
+		}
+		return v
+	default:
+		return 0
+	}
+}
+
+func inboundTagReferences(value interface{}) ([]string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	switch v := value.(type) {
+	case string:
+		return []string{v}, nil
+	case []interface{}:
+		out := make([]string, 0, len(v))
+		for i, raw := range v {
+			s, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("inboundTag entry %d is not a string", i)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
+		return nil, errors.New("inboundTag must be a string or string list")
+	}
 }
 
 // isWarpServiceOutbound matches collectProxyTags/serviceProtocols so Prepare
