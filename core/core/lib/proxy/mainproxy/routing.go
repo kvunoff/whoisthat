@@ -340,6 +340,25 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 			portAllocatedNew = true
 		}
 	}
+	probePort := 0
+	probeAllocatedNew := false
+	if activeSnap != nil {
+		probePort = p.warpProbePort
+		if probePort == 0 {
+			if p.portPool == nil {
+				return fmt.Errorf("warp probe port unavailable: port pool not initialized")
+			}
+			allocated, probeErr := p.portPool.GetPort()
+			if probeErr != nil {
+				if portAllocatedNew && apiPort != 0 {
+					p.portPool.ReleasePort(apiPort)
+				}
+				return fmt.Errorf("warp probe port unavailable: %w", probeErr)
+			}
+			probePort = allocated
+			probeAllocatedNew = true
+		}
+	}
 	stoppedCore := false
 	keepPort := false
 	defer func() {
@@ -347,16 +366,27 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 			return
 		}
 		if stoppedCore {
-			// Old core is gone and the replacement failed to start: the stats
-			// port is no longer used by any live process.
+			// Old core is gone and the replacement did not take over: release
+			// both ports exactly once; keepPort stays false.
 			if apiPort != 0 && p.portPool != nil {
 				p.portPool.ReleasePort(apiPort)
 			}
 			p.statsApiPort = 0
-		} else if portAllocatedNew && apiPort != 0 && p.portPool != nil {
-			// Failed before Stop(): old core still uses p.statsApiPort; only
-			// release the port newly allocated by this reload.
+			if probePort != 0 && p.portPool != nil {
+				p.portPool.ReleasePort(probePort)
+			}
+			if activeSnap != nil {
+				p.warpProbePort = 0
+			}
+			return
+		}
+		// Failed before Stop(): old core still uses p.statsApiPort and its
+		// probe port; release only ports newly allocated by this reload.
+		if portAllocatedNew && apiPort != 0 && p.portPool != nil {
 			p.portPool.ReleasePort(apiPort)
+		}
+		if probeAllocatedNew && probePort != 0 && p.portPool != nil {
+			p.portPool.ReleasePort(probePort)
 		}
 	}()
 
@@ -423,10 +453,22 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 		}
 	}
 
-	if activeSnap != nil {
-		applied, warpErr := xrayjson.ApplyWarp(xray_config, snapResolved, carrierTag)
+	baseWarpConfig := xray_config
+	applyWarpConfig := func(pf structs.WarpProfile) ([]byte, error) {
+		applied, warpErr := xrayjson.ApplyWarp(baseWarpConfig, pf, carrierTag)
 		if warpErr != nil {
-			return fmt.Errorf("warp config: %w", warpErr)
+			return nil, fmt.Errorf("warp config: %w", warpErr)
+		}
+		applied, probeErr := xrayjson.ApplyWarpProbe(applied, probePort)
+		if probeErr != nil {
+			return nil, fmt.Errorf("warp probe config: %w", probeErr)
+		}
+		return applied, nil
+	}
+	if activeSnap != nil {
+		applied, warpErr := applyWarpConfig(snapResolved)
+		if warpErr != nil {
+			return warpErr
 		}
 		xray_config = applied
 	}
@@ -441,7 +483,7 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 		if profile.Managed && p.DB != nil {
 			rawConfig, _ = p.DB.LoadProfileXrayConfig(profile.GroupId, profile.Id)
 		}
-		if testBase, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, true, rawConfig, warpPreflightProf); buildErr != nil {
+		if testBase, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, true, rawConfig, warpPreflightProf, probePort); buildErr != nil {
 			if activeSnap != nil {
 				return fmt.Errorf("preflight build failed: %w", buildErr)
 			}
@@ -463,7 +505,8 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 	p.stopMeter()
 
 	// Keep the active snapshot across the swap so Pending is computed from
-	// saved intent; Active is gated by reloading until the replacement runs.
+	// saved intent; Active is gated by reloading until the replacement runs and
+	// passes the WARP handshake probe.
 	p.reloading.Store(true)
 	defer p.reloading.Store(false)
 
@@ -471,9 +514,7 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 	stoppedCore = true
 	time.Sleep(30 * time.Millisecond)
 
-	nc := newCore()
-	if err := nc.Start(xray_config, selection.GeoDir); err != nil {
-		p.core = nc
+	failAfterStop := func(err error) error {
 		p.clearActiveWarp()
 		p.setStatusLocked(structs.ProxyStatus{
 			Connection: "disconnected",
@@ -484,18 +525,98 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 			default:
 			}
 		}
-		return fmt.Errorf("failed to restart xray: %w", err)
+		// keepPort is still false and stoppedCore is true, so the deferred
+		// cleanup releases apiPort and the probe port exactly once.
+		return err
 	}
 
-	p.core = nc
-	keepPort = true
+	finalConfig := xray_config
 	if activeSnap != nil {
-		p.setActiveWarp(activeSnap)
+		endpoints := warpReloadEndpoints(activeSnap)
+		if len(endpoints) == 0 {
+			return failAfterStop(fmt.Errorf("failed to restart xray: warp reload has no endpoint candidates"))
+		}
+		attempts := len(endpoints)
+		if attempts > maxWarpProbeCandidates {
+			attempts = maxWarpProbeCandidates
+		}
+		probeDeadline := time.Now().Add(warpProbeReloadBudget)
+		var selectedConfig []byte
+		var selectedProfile structs.WarpProfile
+		var lastProbeErr error
+		selected := false
+		for j := 0; j < attempts; j++ {
+			if !time.Now().Before(probeDeadline) {
+				lastProbeErr = errWarpProbeTimeout
+				break
+			}
+			endpoint := endpoints[j]
+			var cfg []byte
+			var prof structs.WarpProfile
+			if j == 0 {
+				// Pinned endpoint config was built and validated before Stop.
+				cfg = xray_config
+				prof = snapResolved
+			} else {
+				prof = warpProfileWithEndpoint(snapResolved, endpoint)
+				var cfgErr error
+				cfg, cfgErr = applyWarpConfig(prof)
+				if cfgErr != nil {
+					return failAfterStop(cfgErr)
+				}
+			}
+			nc := newCore()
+			p.core = nc
+			if err := nc.Start(cfg, selection.GeoDir); err != nil {
+				return failAfterStop(fmt.Errorf("failed to restart xray: %w", err))
+			}
+			candidateDeadline := time.Now().Add(warpProbeReloadCandidateCap)
+			if candidateDeadline.After(probeDeadline) {
+				candidateDeadline = probeDeadline
+			}
+			if err := warpProbeFunc(nc, probePort, candidateDeadline); err != nil {
+				lastProbeErr = err
+				nc.Stop()
+				continue
+			}
+			selected = true
+			selectedProfile = prof
+			selectedConfig = cfg
+			break
+		}
+		if !selected {
+			if lastProbeErr != nil {
+				return failAfterStop(fmt.Errorf("failed to restart xray: warp handshake probe failed: %w", lastProbeErr))
+			}
+			return failAfterStop(fmt.Errorf("failed to restart xray: warp handshake probe failed"))
+		}
+		finalConfig = selectedConfig
+		// Publish a new immutable snapshot (never mutate the old one); record
+		// and candidates stay unchanged so Pending compares the original intent.
+		newSnap := &activeWarpSnapshot{
+			record:          activeSnap.record,
+			resolvedProfile: selectedProfile,
+			candidates:      append([]string(nil), activeSnap.candidates...),
+			bootstrapHosts:  activeSnap.bootstrapHosts,
+		}
+		p.setActiveWarp(newSnap)
+		activeSnap = newSnap
+	} else {
+		nc := newCore()
+		p.core = nc
+		if err := nc.Start(xray_config, selection.GeoDir); err != nil {
+			return failAfterStop(fmt.Errorf("failed to restart xray: %w", err))
+		}
+	}
+
+	keepPort = true
+	p.statsApiPort = apiPort
+	if activeSnap != nil {
+		p.warpProbePort = probePort
 	}
 
 	// Restart the traffic sampler for the new core generation.
-	p.statsApiPort = apiPort
-	p.startMeter(p.newTrafficSource(apiPort, xray_config, p.tunEnabled, activeSnap != nil))
+	p.startMeter(p.newTrafficSource(apiPort, finalConfig, p.tunEnabled, activeSnap != nil))
 
 	p.startExitWatcher()
 

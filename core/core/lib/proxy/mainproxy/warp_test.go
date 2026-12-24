@@ -137,11 +137,14 @@ func stubWarpSeams(t *testing.T, factory func() coreProc) {
 	t.Helper()
 	oldNew := newCore
 	oldValidate := validateXrayConfig
+	oldProbe := warpProbeFunc
 	newCore = factory
 	validateXrayConfig = func([]byte, string) error { return nil }
+	warpProbeFunc = func(coreProc, int, time.Time) error { return nil }
 	t.Cleanup(func() {
 		newCore = oldNew
 		validateXrayConfig = oldValidate
+		warpProbeFunc = oldProbe
 	})
 }
 
@@ -708,7 +711,7 @@ func TestWarpConnectFailClosed(t *testing.T) {
 		if err := d.SaveWarp(structs.WarpRecord{Enabled: true, Profile: warpTestProfile(t, "162.159.192.1:2408")}); err != nil {
 			t.Fatal(err)
 		}
-		pool := portpool.CreatePortPool(34620, 34621) // 1 port
+		pool := portpool.CreatePortPool(34620, 34622) // 2 ports: stats + probe
 		p := newWarpPM(t, d, pool)
 		fc := newWarpFakeCore()
 		stubWarpSeams(t, func() coreProc { return fc })
@@ -721,9 +724,14 @@ func TestWarpConnectFailClosed(t *testing.T) {
 		if fc.starts() != 0 || p.GetStatus().Connection != "disconnected" || p.GetWarpState().Active {
 			t.Errorf("starts=%d status=%q active=%v", fc.starts(), p.GetStatus().Connection, p.GetWarpState().Active)
 		}
-		if _, err := pool.GetPort(); err != nil {
-			t.Fatalf("apiPort leaked after preflight failure: %v", err)
+		// Both stats and probe ports must be released after preflight failure.
+		a, errA := pool.GetPort()
+		b, errB := pool.GetPort()
+		if errA != nil || errB != nil {
+			t.Fatalf("ports leaked after preflight failure: %v %v", errA, errB)
 		}
+		pool.ReleasePort(a)
+		pool.ReleasePort(b)
 	})
 
 	t.Run("preflight build failure is fatal for WARP and warn-skip for non-WARP", func(t *testing.T) {
@@ -736,7 +744,7 @@ func TestWarpConnectFailClosed(t *testing.T) {
 		fc := newWarpFakeCore()
 		stubWarpSeams(t, func() coreProc { return fc })
 		oldBuild := buildPreflightConfig
-		buildPreflightConfig = func(structs.Profile, int, int, int, structs.RoutingSelection, bool, bool, json.RawMessage, *structs.WarpProfile) ([]byte, error) {
+		buildPreflightConfig = func(structs.Profile, int, int, int, structs.RoutingSelection, bool, bool, json.RawMessage, *structs.WarpProfile, int) ([]byte, error) {
 			return nil, errors.New("synthetic preflight build failure")
 		}
 		t.Cleanup(func() { buildPreflightConfig = oldBuild })
@@ -978,10 +986,14 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 	}
 
 	t.Run("validate failure before Stop keeps old core and reused port", func(t *testing.T) {
-		pool := portpool.CreatePortPool(34650, 34651) // 1 port total
+		pool := portpool.CreatePortPool(34650, 34652) // 2 ports: stats + probe
 		fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
 		p := connectWithWarp(t, pool, []coreProc{fc1, fc2})
 		savedPort := p.statsApiPort
+		savedProbePort := p.warpProbePort
+		if savedPort == 0 || savedProbePort == 0 || savedPort == savedProbePort {
+			t.Fatalf("ports after connect = stats:%d probe:%d, want two distinct ports", savedPort, savedProbePort)
+		}
 		stubWarpValidate(t, func([]byte, string) error { return errors.New("bad config") })
 
 		if err := p.ReloadRouting(""); err == nil {
@@ -993,37 +1005,45 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		if !p.GetWarpState().Active {
 			t.Error("Active became false after pre-Stop reload failure")
 		}
-		if p.statsApiPort != savedPort {
-			t.Errorf("statsApiPort changed to %d, want %d", p.statsApiPort, savedPort)
+		if p.statsApiPort != savedPort || p.warpProbePort != savedProbePort {
+			t.Errorf("ports changed to stats:%d probe:%d, want %d/%d", p.statsApiPort, p.warpProbePort, savedPort, savedProbePort)
 		}
-		// Reused statsApiPort must NOT have been released into the 1-port pool.
+		// Both reused ports must NOT have been released into the 2-port pool.
 		if _, err := pool.GetPort(); err == nil {
-			t.Fatal("reused statsApiPort leaked into pool while old core still uses it")
+			t.Fatal("reused stats/probe port leaked into pool while old core still uses it")
 		}
 	})
 
 	t.Run("newly allocated port released on pre-Stop failure", func(t *testing.T) {
-		pool := portpool.CreatePortPool(34660, 34661) // 1 port
+		pool := portpool.CreatePortPool(34660, 34662) // 2 ports
 		fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
 		p := connectWithWarp(t, pool, []coreProc{fc1, fc2})
-		// Simulate a session with no stats port assigned (e.g. pool was exhausted at Connect).
+		// Simulate a session with no ports assigned (e.g. pool was exhausted at Connect).
 		oldPort := p.statsApiPort
+		oldProbe := p.warpProbePort
 		p.stopMeter()
 		pool.ReleasePort(oldPort)
+		pool.ReleasePort(oldProbe)
 		p.statsApiPort = 0
+		p.warpProbePort = 0
 
 		stubWarpValidate(t, func([]byte, string) error { return errors.New("bad config") })
 		if err := p.ReloadRouting(""); err == nil {
 			t.Fatal("ReloadRouting succeeded despite validation failure")
 		}
-		if fc1.stops() != 0 || p.statsApiPort != 0 {
-			t.Errorf("fc1 stops=%d statsApiPort=%d", fc1.stops(), p.statsApiPort)
+		if fc1.stops() != 0 || p.statsApiPort != 0 || p.warpProbePort != 0 {
+			t.Errorf("fc1 stops=%d statsApiPort=%d warpProbePort=%d", fc1.stops(), p.statsApiPort, p.warpProbePort)
 		}
-		port, err := pool.GetPort()
-		if err != nil {
-			t.Fatalf("freshly allocated reload port leaked: %v", err)
+		a, errA := pool.GetPort()
+		b, errB := pool.GetPort()
+		if errA != nil || errB != nil {
+			t.Fatalf("freshly allocated reload ports leaked: %v %v", errA, errB)
 		}
-		pool.ReleasePort(port)
+		if _, err := pool.GetPort(); err == nil {
+			t.Fatal("2-port pool yielded three ports: double release occurred")
+		}
+		pool.ReleasePort(a)
+		pool.ReleasePort(b)
 	})
 
 	t.Run("SetTunMode preflight build failure before swap keeps Active true", func(t *testing.T) {
@@ -1031,7 +1051,7 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		fc1 := newWarpFakeCore()
 		p := connectWithWarp(t, pool, []coreProc{fc1})
 		oldBuild := buildPreflightConfig
-		buildPreflightConfig = func(structs.Profile, int, int, int, structs.RoutingSelection, bool, bool, json.RawMessage, *structs.WarpProfile) ([]byte, error) {
+		buildPreflightConfig = func(structs.Profile, int, int, int, structs.RoutingSelection, bool, bool, json.RawMessage, *structs.WarpProfile, int) ([]byte, error) {
 			return nil, errors.New("tun preflight build failed")
 		}
 		t.Cleanup(func() { buildPreflightConfig = oldBuild })
@@ -1044,8 +1064,8 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		}
 	})
 
-	t.Run("Start failure after Stop clears Active and releases reused port once", func(t *testing.T) {
-		pool := portpool.CreatePortPool(34680, 34681) // 1 port
+	t.Run("Start failure after Stop clears Active and releases reused ports once", func(t *testing.T) {
+		pool := portpool.CreatePortPool(34680, 34682) // 2 ports: stats + probe
 		fc1 := newWarpFakeCore()
 		fcBad := newWarpFakeCore()
 		fcBad.startErr = errors.New("xray start failed")
@@ -1058,46 +1078,53 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 		if p.GetStatus().Connection != "disconnected" || st.Active || st.Pending {
 			t.Errorf("state after failed reload Start: status=%q active=%v pending=%v", p.GetStatus().Connection, st.Active, st.Pending)
 		}
-		if p.statsApiPort != 0 {
-			t.Errorf("statsApiPort = %d, want 0", p.statsApiPort)
+		if p.statsApiPort != 0 || p.warpProbePort != 0 {
+			t.Errorf("ports = stats:%d probe:%d, want both 0", p.statsApiPort, p.warpProbePort)
 		}
-		port, err := pool.GetPort()
-		if err != nil {
-			t.Fatalf("reused statsApiPort not released after failed Start: %v", err)
+		a, errA := pool.GetPort()
+		b, errB := pool.GetPort()
+		if errA != nil || errB != nil {
+			t.Fatalf("reused ports not released after failed Start: %v %v", errA, errB)
 		}
 		if _, err := pool.GetPort(); err == nil {
-			pool.ReleasePort(port)
-			t.Fatal("1-port pool yielded two ports: double release occurred")
+			t.Fatal("2-port pool yielded three ports: double release occurred")
 		}
-		pool.ReleasePort(port)
+		pool.ReleasePort(a)
+		pool.ReleasePort(b)
 	})
 
-	t.Run("Start failure after Stop releases freshly allocated port once", func(t *testing.T) {
-		pool := portpool.CreatePortPool(34690, 34691) // 1 port
+	t.Run("Start failure after Stop releases freshly allocated ports once", func(t *testing.T) {
+		pool := portpool.CreatePortPool(34690, 34692) // 2 ports
 		fc1 := newWarpFakeCore()
 		fcBad := newWarpFakeCore()
 		fcBad.startErr = errors.New("xray start failed")
 		p := connectWithWarp(t, pool, []coreProc{fc1, fcBad})
 		p.stopMeter()
 		pool.ReleasePort(p.statsApiPort)
+		pool.ReleasePort(p.warpProbePort)
 		p.statsApiPort = 0
+		p.warpProbePort = 0
 
 		if err := p.ReloadRouting(""); err == nil {
 			t.Fatal("ReloadRouting succeeded despite Start failure")
 		}
-		port, err := pool.GetPort()
-		if err != nil {
-			t.Fatalf("freshly allocated apiPort not released after failed Start: %v", err)
+		if p.statsApiPort != 0 || p.warpProbePort != 0 {
+			t.Errorf("ports = stats:%d probe:%d, want both 0", p.statsApiPort, p.warpProbePort)
+		}
+		a, errA := pool.GetPort()
+		b, errB := pool.GetPort()
+		if errA != nil || errB != nil {
+			t.Fatalf("freshly allocated ports not released after failed Start: %v %v", errA, errB)
 		}
 		if _, err := pool.GetPort(); err == nil {
-			pool.ReleasePort(port)
-			t.Fatal("double release into 1-port pool")
+			t.Fatal("double release into 2-port pool")
 		}
-		pool.ReleasePort(port)
+		pool.ReleasePort(a)
+		pool.ReleasePort(b)
 	})
 
 	t.Run("Active is false while reload swaps cores and restored after Start", func(t *testing.T) {
-		pool := portpool.CreatePortPool(34695, 34696)
+		pool := portpool.CreatePortPool(34695, 34697)
 		fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
 		fc2.startedCh = make(chan struct{}, 1)
 		fc2.blockCh = make(chan struct{})
@@ -1129,7 +1156,7 @@ func TestWarpReloadFailuresAndPortCleanup(t *testing.T) {
 	})
 
 	t.Run("changed saved record stays Pending during reload swap", func(t *testing.T) {
-		pool := portpool.CreatePortPool(34697, 34698)
+		pool := portpool.CreatePortPool(34697, 34699)
 		fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
 		fc2.startedCh = make(chan struct{}, 1)
 		fc2.blockCh = make(chan struct{})
@@ -1218,7 +1245,7 @@ func TestWarpBuildPreflightConfig(t *testing.T) {
 
 	t.Run("share link includes warp-out", func(t *testing.T) {
 		profile := structs.Profile{Id: 1, GroupId: 1, Uri: warpTestVPNURI}
-		raw, err := buildPreflightConfig(profile, 3090, 3091, 0, sel, true, false, nil, &prof)
+		raw, err := buildPreflightConfig(profile, 3090, 3091, 0, sel, true, false, nil, &prof, 31082)
 		if err != nil {
 			t.Fatalf("buildPreflightConfig: %v", err)
 		}
@@ -1233,7 +1260,7 @@ func TestWarpBuildPreflightConfig(t *testing.T) {
 				{"tag":"node-a","protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443}]}}
 			]
 		}`)
-		raw, err := buildPreflightConfig(structs.Profile{}, 3090, 3091, 0, sel, true, false, rawCfg, &prof)
+		raw, err := buildPreflightConfig(structs.Profile{}, 3090, 3091, 0, sel, true, false, rawCfg, &prof, 31082)
 		if err != nil {
 			t.Fatalf("buildPreflightConfig managed: %v", err)
 		}
@@ -1254,14 +1281,14 @@ func TestWarpBuildPreflightConfig(t *testing.T) {
 				{"tag":"node-b","protocol":"vless","settings":{"vnext":[{"address":"5.6.7.8","port":443}]}}
 			]
 		}`)
-		if _, err := buildPreflightConfig(structs.Profile{}, 3090, 3091, 0, sel, true, false, rawCfg, &prof); err == nil {
+		if _, err := buildPreflightConfig(structs.Profile{}, 3090, 3091, 0, sel, true, false, rawCfg, &prof, 31082); err == nil {
 			t.Fatal("expected error for multi-outbound provider with WARP")
 		}
 	})
 
 	t.Run("preflight warp-out tags helper", func(t *testing.T) {
 		profile := structs.Profile{Id: 1, GroupId: 1, Uri: warpTestVPNURI}
-		raw, err := buildPreflightConfig(profile, 3090, 3091, 0, sel, true, false, nil, nil)
+		raw, err := buildPreflightConfig(profile, 3090, 3091, 0, sel, true, false, nil, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1474,7 +1501,7 @@ func TestWarpOfficialIngressRotationKeepsEndpointOutOfVPNIPs(t *testing.T) {
 	assertOnlyVPNIPs(fc3.config(), "188.114.97.1:2408", 3)
 }
 
-func TestWarpOfficialIngressRotationPerConnect(t *testing.T) {
+func TestWarpOfficialIngressCandidates(t *testing.T) {
 	oldStrict := resolveDomainStrict
 	t.Cleanup(func() { resolveDomainStrict = oldStrict })
 	resolveDomainStrict = func(_ context.Context, domain string, _ []string) (*utils.ResolvedIPs, error) {
@@ -1484,71 +1511,69 @@ func TestWarpOfficialIngressRotationPerConnect(t *testing.T) {
 		return &utils.ResolvedIPs{IPv4: []string{"162.159.192.1"}}, nil
 	}
 
-	t.Run("official domain rotates distinct ingress IPs and keeps port and bootstrap hosts", func(t *testing.T) {
-		p := &ProxyManager{} // resolveWarpForConnect only touches warpConnectSeq
-		prof := warpTestProfile(t, "engage.cloudflareclient.com:2408")
-		var seen []string
-		for i := 0; i < 4; i++ {
-			got, hosts, err := p.resolveWarpForConnect(prof, []string{"1.1.1.1"})
-			if err != nil {
-				t.Fatalf("connect %d resolve: %v", i, err)
-			}
-			seen = append(seen, got.Endpoint)
-			if !strings.HasSuffix(got.Endpoint, ":2408") {
-				t.Fatalf("port changed: %s", got.Endpoint)
-			}
-			if len(hosts[officialWarpHost]) == 0 {
-				t.Fatalf("missing bootstrap hosts: %v", hosts)
-			}
+	t.Run("official domain yields ordered ingress candidates and bootstrap hosts", func(t *testing.T) {
+		p := &ProxyManager{}
+		prof := warpTestProfile(t, officialWarpHost+":2408")
+		cands, hosts, err := p.resolveWarpCandidates(prof, []string{"1.1.1.1"})
+		if err != nil {
+			t.Fatalf("resolveWarpCandidates: %v", err)
 		}
 		want := []string{"162.159.192.1:2408", "188.114.97.1:2408", "188.114.96.1:2408", "188.114.99.1:2408"}
-		if !reflect.DeepEqual(seen, want) {
-			t.Fatalf("rotated endpoints = %v, want %v", seen, want)
+		if !reflect.DeepEqual(cands, want) {
+			t.Fatalf("candidates = %v, want %v", cands, want)
 		}
-		// Port from profile is preserved on later rotations too.
-		prof4500 := warpTestProfile(t, "engage.cloudflareclient.com:4500")
-		got, _, err := p.resolveWarpForConnect(prof4500, []string{"1.1.1.1"})
-		if err != nil || !strings.HasSuffix(got.Endpoint, ":4500") {
-			t.Fatalf("rotation lost custom port: got=%s err=%v", got.Endpoint, err)
+		if len(hosts[officialWarpHost]) == 0 {
+			t.Fatalf("missing bootstrap hosts: %v", hosts)
+		}
+		// Port from profile is preserved on every candidate.
+		prof4500 := warpTestProfile(t, officialWarpHost+":4500")
+		cands, _, err = p.resolveWarpCandidates(prof4500, []string{"1.1.1.1"})
+		if err != nil || len(cands) != 4 {
+			t.Fatalf("resolveWarpCandidates custom port: %v err=%v", cands, err)
+		}
+		for _, ep := range cands {
+			if !strings.HasSuffix(ep, ":4500") {
+				t.Fatalf("rotation lost custom port: %v", cands)
+			}
 		}
 	})
 
-	t.Run("rotation does not trigger Pending and reload pins snapshot endpoint", func(t *testing.T) {
+	t.Run("snapshot rotation does not trigger Pending or change display endpoint", func(t *testing.T) {
 		d := newWarpTestDB(t)
 		rec := structs.WarpRecord{Enabled: true, Profile: warpTestProfile(t, officialWarpHost+":2408")}
 		if err := d.SaveWarp(rec); err != nil {
 			t.Fatal(err)
 		}
 		p := newWarpPM(t, d, nil)
-		p.warpConnectSeq = 1
-		prof, hosts, err := p.resolveWarpForConnect(rec.Profile, []string{"1.1.1.1"})
-		if err != nil || prof.Endpoint != "188.114.97.1:2408" {
-			t.Fatalf("resolved for session = %+v err=%v", prof, err)
+		cands, hosts, err := p.resolveWarpCandidates(rec.Profile, []string{"1.1.1.1"})
+		if err != nil || len(cands) < 2 {
+			t.Fatalf("candidates = %v err=%v", cands, err)
 		}
+		prof := warpProfileWithEndpoint(rec.Profile, cands[1])
 		p.setStatusLocked(structs.ProxyStatus{Connection: "connected"})
-		p.setActiveWarp(&activeWarpSnapshot{record: rec, resolvedProfile: prof, bootstrapHosts: hosts})
+		p.setActiveWarp(&activeWarpSnapshot{record: rec, resolvedProfile: prof, candidates: cands, bootstrapHosts: hosts})
 		st := p.GetWarpState()
 		if !st.Active || st.Pending || st.Endpoint != officialWarpHost+":2408" {
 			t.Fatalf("rotation marked Pending or changed display endpoint: %+v", st)
 		}
 	})
 
-	t.Run("literal IP and custom domain never rotate to Cloudflare IPs", func(t *testing.T) {
+	t.Run("literal IP and custom domain yield one candidate without rotation", func(t *testing.T) {
 		p := &ProxyManager{}
 		for _, ep := range []string{"162.159.192.1:2408", "[2001:db8::9]:2408"} {
 			prof := warpTestProfile(t, ep)
 			for i := 0; i < 6; i++ {
-				got, _, err := p.resolveWarpForConnect(prof, nil)
-				if err != nil || got.Endpoint != ep {
-					t.Fatalf("literal %s rotated or errored: got=%s err=%v", ep, got.Endpoint, err)
+				cands, _, err := p.resolveWarpCandidates(prof, nil)
+				if err != nil || len(cands) != 1 || cands[0] != ep {
+					t.Fatalf("literal %s: candidates=%v err=%v", ep, cands, err)
 				}
 			}
 		}
 		profCustom := warpTestProfile(t, "warp.custom.example:2408")
 		for i := 0; i < 6; i++ {
-			got, _, err := p.resolveWarpForConnect(profCustom, []string{"1.1.1.1"})
-			if err != nil || got.Endpoint != "203.0.113.7:2408" {
-				t.Fatalf("custom domain rotated: got=%s err=%v", got.Endpoint, err)
+			cands, _, err := p.resolveWarpCandidates(profCustom, []string{"1.1.1.1"})
+			if err != nil || len(cands) != 1 || cands[0] != "203.0.113.7:2408" {
+				t.Fatalf("custom domain rotated: candidates=%v err=%v", cands, err)
 			}
 		}
 	})
@@ -1559,7 +1584,7 @@ func TestWarpOfficialIngressRotationPerConnect(t *testing.T) {
 		}
 		p := &ProxyManager{}
 		prof := warpTestProfile(t, officialWarpHost+":2408")
-		if _, _, err := p.resolveWarpForConnect(prof, []string{"192.0.2.1"}); err == nil {
+		if _, _, err := p.resolveWarpCandidates(prof, []string{"192.0.2.1"}); err == nil {
 			t.Fatal("expected fail-closed error on strict DNS failure, not silent pool fallback")
 		}
 	})

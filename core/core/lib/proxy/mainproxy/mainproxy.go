@@ -53,6 +53,7 @@ type ProxyManager struct {
 	TestResultChannel chan TestResult
 	portPool          *portpool.PortPool
 	statsApiPort      int
+	warpProbePort     int
 	DB                *db.DB
 	proxyIPs          []string
 	profileIPs        []string
@@ -319,6 +320,18 @@ func (p *ProxyManager) watchExit(done chan struct{}, gen uint64, exited <-chan e
 				return
 			}
 			p.clearActiveWarp()
+			if p.warpProbePort != 0 {
+				if p.portPool != nil {
+					p.portPool.ReleasePort(p.warpProbePort)
+				}
+				p.warpProbePort = 0
+			}
+			if p.statsApiPort != 0 {
+				if p.portPool != nil {
+					p.portPool.ReleasePort(p.statsApiPort)
+				}
+				p.statsApiPort = 0
+			}
 			p.setStatusLocked(structs.ProxyStatus{
 				Connection: "disconnected",
 				Reason:     reason,
@@ -373,14 +386,20 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	}
 	p.clearActiveWarp()
 
-	// Retire the previous sampler and release its StatsService port up front,
-	// even when p.core was not running (e.g. after a failed reload).
+	// Retire the previous sampler and release its StatsService and WARP probe
+	// ports up front, even when p.core was not running (e.g. after a failed reload).
 	p.stopMeter()
 	if p.statsApiPort != 0 {
 		if p.portPool != nil {
 			p.portPool.ReleasePort(p.statsApiPort)
 		}
 		p.statsApiPort = 0
+	}
+	if p.warpProbePort != 0 {
+		if p.portPool != nil {
+			p.portPool.ReleasePort(p.warpProbePort)
+		}
+		p.warpProbePort = 0
 	}
 
 	app_config := appconfig.GetConfig()
@@ -389,7 +408,8 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	// warp.json or an unresolvable WARP endpoint fails closed (no Xray start).
 	warpEnabled := false
 	var origWarpRec structs.WarpRecord
-	var warpResolvedProf structs.WarpProfile
+	var warpCandidates []string
+	var warpStart int
 	var warpHosts map[string][]string
 	if p.DB != nil {
 		rec, found, err := p.DB.LoadWarp()
@@ -397,13 +417,17 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 			return fmt.Errorf("warp load failed: %w", err)
 		}
 		if found && rec.Enabled {
-			prof, hosts, err := p.resolveWarpForConnect(rec.Profile, app_config.DnsServers)
+			candidates, hosts, err := p.resolveWarpCandidates(rec.Profile, app_config.DnsServers)
 			if err != nil {
 				return fmt.Errorf("warp endpoint: %w", err)
 			}
+			if len(candidates) == 0 {
+				return errors.New("warp endpoint: no candidates resolved")
+			}
 			warpEnabled = true
 			origWarpRec = rec
-			warpResolvedProf = prof
+			warpCandidates = candidates
+			warpStart = int(p.warpConnectSeq % uint64(len(candidates)))
 			warpHosts = hosts
 		}
 	}
@@ -430,6 +454,26 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	defer func() {
 		if releaseAPIOnError && apiPort != 0 && p.portPool != nil {
 			p.portPool.ReleasePort(apiPort)
+		}
+	}()
+
+	// WARP requires a dedicated loopback probe port; allocation failure is
+	// fail-closed (no silent skip of handshake verification).
+	probePort := 0
+	if warpEnabled {
+		if p.portPool == nil {
+			return errors.New("warp probe port unavailable: port pool not initialized")
+		}
+		allocated, probeErr := p.portPool.GetPort()
+		if probeErr != nil {
+			return fmt.Errorf("warp probe port unavailable: %w", probeErr)
+		}
+		probePort = allocated
+	}
+	releaseProbeOnError := probePort != 0
+	defer func() {
+		if releaseProbeOnError && probePort != 0 && p.portPool != nil {
+			p.portPool.ReleasePort(probePort)
 		}
 	}()
 
@@ -514,14 +558,6 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 		}
 	}
 
-	if warpEnabled {
-		applied, warpErr := xrayjson.ApplyWarp(xray_config, warpResolvedProf, carrierTag)
-		if warpErr != nil {
-			return fmt.Errorf("warp config: %w", warpErr)
-		}
-		xray_config = applied
-	}
-
 	p.profileIPs = profileIPs
 
 	// Pre-flight: validate the generated config before spawning xray so a bad
@@ -529,21 +565,15 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 	// of a silent immediate disconnect. The TUN inbound is omitted from the test
 	// config (see buildPreflightConfig).
 	var warpPreflightProf *structs.WarpProfile
-	var pendingSnap *activeWarpSnapshot
 	if warpEnabled {
-		prof := warpResolvedProf
+		prof := warpProfileWithEndpoint(origWarpRec.Profile, warpCandidates[warpStart])
 		warpPreflightProf = &prof
-		pendingSnap = &activeWarpSnapshot{
-			record:          origWarpRec,
-			resolvedProfile: warpResolvedProf,
-			bootstrapHosts:  mergedHosts,
-		}
 	}
 	var rawConfig json.RawMessage
 	if profile.Managed && p.DB != nil {
 		rawConfig, _ = p.DB.LoadProfileXrayConfig(profile.GroupId, profile.Id)
 	}
-	if preflightCfg, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, tunEnabled, rawConfig, warpPreflightProf); buildErr != nil {
+	if preflightCfg, buildErr := buildPreflightConfig(profile, app_config.SocksPort, app_config.HttpPort, apiPort, selection, p.DB != nil, tunEnabled, rawConfig, warpPreflightProf, probePort); buildErr != nil {
 		if warpEnabled {
 			return fmt.Errorf("preflight build failed: %w", buildErr)
 		}
@@ -562,9 +592,82 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 		return err
 	}
 
-	p.core = newCore()
-	if err := p.core.Start(xray_config, selection.GeoDir); err != nil {
-		return err
+	var pendingSnap *activeWarpSnapshot
+	if warpEnabled {
+		applyWarpConfig := func(pf structs.WarpProfile) ([]byte, error) {
+			applied, warpErr := xrayjson.ApplyWarp(xray_config, pf, carrierTag)
+			if warpErr != nil {
+				return nil, fmt.Errorf("warp config: %w", warpErr)
+			}
+			applied, probeErr := xrayjson.ApplyWarpProbe(applied, probePort)
+			if probeErr != nil {
+				return nil, fmt.Errorf("warp probe config: %w", probeErr)
+			}
+			return applied, nil
+		}
+
+		probeDeadline := time.Now().Add(warpProbeConnectBudget)
+		attempts := len(warpCandidates)
+		if attempts > maxWarpProbeCandidates {
+			attempts = maxWarpProbeCandidates
+		}
+		var selectedConfig []byte
+		var selectedProfile structs.WarpProfile
+		var selectedIndex int
+		var lastProbeErr error
+		selected := false
+		for j := 0; j < attempts; j++ {
+			if !time.Now().Before(probeDeadline) {
+				lastProbeErr = errWarpProbeTimeout
+				break
+			}
+			i := (warpStart + j) % len(warpCandidates)
+			pf := warpProfileWithEndpoint(origWarpRec.Profile, warpCandidates[i])
+			cfg, cfgErr := applyWarpConfig(pf)
+			if cfgErr != nil {
+				return cfgErr
+			}
+			nc := newCore()
+			p.core = nc
+			if err := nc.Start(cfg, selection.GeoDir); err != nil {
+				// Config/local start failure is not path-specific: abort candidates.
+				return err
+			}
+			candidateDeadline := time.Now().Add(warpProbeConnectCandidateCap)
+			if candidateDeadline.After(probeDeadline) {
+				candidateDeadline = probeDeadline
+			}
+			if err := warpProbeFunc(nc, probePort, candidateDeadline); err != nil {
+				lastProbeErr = err
+				nc.Stop()
+				continue
+			}
+			selected = true
+			selectedIndex = i
+			selectedProfile = pf
+			selectedConfig = cfg
+			break
+		}
+		if !selected {
+			p.warpConnectSeq++
+			if lastProbeErr != nil {
+				return fmt.Errorf("warp handshake probe failed: %w", lastProbeErr)
+			}
+			return errors.New("warp handshake probe failed")
+		}
+		p.warpConnectSeq = uint64(selectedIndex + 1)
+		xray_config = selectedConfig
+		pendingSnap = &activeWarpSnapshot{
+			record:          origWarpRec,
+			resolvedProfile: selectedProfile,
+			candidates:      append([]string(nil), warpCandidates...),
+			bootstrapHosts:  mergedHosts,
+		}
+	} else {
+		p.core = newCore()
+		if err := p.core.Start(xray_config, selection.GeoDir); err != nil {
+			return err
+		}
 	}
 
 	p.proxyIPs = profileIPs
@@ -573,7 +676,11 @@ func (p *ProxyManager) Connect(profile structs.Profile, tunName string, tunEnabl
 		profile.Name, profile.Protocol, profile.Address)
 
 	p.statsApiPort = apiPort
+	if warpEnabled {
+		p.warpProbePort = probePort
+	}
 	releaseAPIOnError = false
+	releaseProbeOnError = false
 	p.startMeter(p.newTrafficSource(apiPort, xray_config, tunEnabled, warpEnabled))
 	if pendingSnap != nil {
 		p.setActiveWarp(pendingSnap)
@@ -639,6 +746,12 @@ func (p *ProxyManager) stopLocked() {
 			p.portPool.ReleasePort(p.statsApiPort)
 		}
 		p.statsApiPort = 0
+	}
+	if p.warpProbePort != 0 {
+		if p.portPool != nil {
+			p.portPool.ReleasePort(p.warpProbePort)
+		}
+		p.warpProbePort = 0
 	}
 	p.clearActiveWarp()
 	if p.core != nil {

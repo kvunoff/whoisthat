@@ -16,10 +16,64 @@ import (
 // activeWarpSnapshot is the immutable WARP state of a running session.
 // record is the saved DB record before endpoint resolution (so GetWarpState
 // compares user intent against DB state without DNS drift causing Pending).
+// candidates is the ordered list of resolved literal endpoints for this
+// session so reloads can rotate without fresh DNS lookups.
 type activeWarpSnapshot struct {
 	record          structs.WarpRecord
 	resolvedProfile structs.WarpProfile
+	candidates      []string
 	bootstrapHosts  map[string][]string
+}
+
+func warpProfileWithEndpoint(profile structs.WarpProfile, endpoint string) structs.WarpProfile {
+	p := profile
+	p.Endpoint = endpoint
+	p.Addresses = append([]string(nil), profile.Addresses...)
+	p.Reserved = append([]byte(nil), profile.Reserved...)
+	p.AllowedIPs = append([]string(nil), profile.AllowedIPs...)
+	return p
+}
+
+// warpReloadEndpoints orders the session's stored candidates for a reload:
+// the pinned endpoint first, then the remaining candidates in their stored
+// order (wrapping around from the pinned position when it is present).
+func warpReloadEndpoints(snap *activeWarpSnapshot) []string {
+	if snap == nil {
+		return nil
+	}
+	pinned := snap.resolvedProfile.Endpoint
+	if len(snap.candidates) == 0 {
+		if pinned == "" {
+			return nil
+		}
+		return []string{pinned}
+	}
+	out := make([]string, 0, len(snap.candidates))
+	seen := make(map[string]bool, len(snap.candidates))
+	add := func(ep string) {
+		if ep != "" && !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	add(pinned)
+	pinnedIdx := -1
+	for i, ep := range snap.candidates {
+		if ep == pinned {
+			pinnedIdx = i
+			break
+		}
+	}
+	if pinnedIdx >= 0 {
+		for k := 1; k < len(snap.candidates); k++ {
+			add(snap.candidates[(pinnedIdx+k)%len(snap.candidates)])
+		}
+	} else {
+		for _, ep := range snap.candidates {
+			add(ep)
+		}
+	}
+	return out
 }
 
 type warpSnapshotBox struct {
@@ -170,22 +224,26 @@ func pickWarpIP(res *utils.ResolvedIPs) string {
 	return res.IPv6[0]
 }
 
-// resolveWarpForConnect resolves the profile endpoint for a new Connect under
-// p.mu. Literal IPs and non-official domains never rotate. For the official
-// engage.cloudflareclient.com domain the strict DNS IPs come first, followed by
-// official Cloudflare ingress fallbacks (deduplicated), and consecutive connects
-// rotate round-robin through them so a user stuck on a blackholed path only has
-// to reconnect — without editing the imported file. The chosen literal endpoint
-// is pinned in the session snapshot, so reloads keep using it.
-func (p *ProxyManager) resolveWarpForConnect(profile structs.WarpProfile, dnsServers []string) (structs.WarpProfile, map[string][]string, error) {
+// resolveWarpCandidates resolves the saved profile endpoint into an ordered,
+// deduplicated list of literal host:port endpoints for a Connect attempt.
+// Literal IPs and non-official domains yield one candidate (no rotation); the
+// official engage.cloudflareclient.com domain yields strict DNS answers
+// followed by official Cloudflare ingress fallbacks. No fallback to the system
+// resolver happens here. The caller chooses the starting index and advances
+// warpConnectSeq only after a candidate passes the handshake probe.
+func (p *ProxyManager) resolveWarpCandidates(profile structs.WarpProfile, dnsServers []string) ([]string, map[string][]string, error) {
 	host, portStr, err := net.SplitHostPort(profile.Endpoint)
 	if err != nil {
-		return structs.WarpProfile{}, nil, fmt.Errorf("invalid warp endpoint: %w", err)
+		return nil, nil, fmt.Errorf("invalid warp endpoint: %w", err)
 	}
 	isOfficialDomain := net.ParseIP(host) == nil &&
 		strings.TrimSuffix(strings.ToLower(host), ".") == officialWarpHost
 	if !isOfficialDomain {
-		return resolveWarpProfileEndpoint(profile, dnsServers)
+		resolved, hosts, err := resolveWarpProfileEndpoint(profile, dnsServers)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []string{resolved.Endpoint}, hosts, nil
 	}
 
 	// Still run the strict resolver for official domains: DNS failure stays
@@ -194,22 +252,21 @@ func (p *ProxyManager) resolveWarpForConnect(profile structs.WarpProfile, dnsSer
 	defer cancel()
 	res, err := resolveDomainStrict(ctx, host, dnsServers)
 	if err != nil {
-		return structs.WarpProfile{}, nil, fmt.Errorf("warp endpoint resolve failed: %w", err)
+		return nil, nil, fmt.Errorf("warp endpoint resolve failed: %w", err)
 	}
 	if res == nil || (len(res.IPv4) == 0 && len(res.IPv6) == 0) {
-		return structs.WarpProfile{}, nil, fmt.Errorf("warp endpoint resolve failed: no addresses found for %s", host)
+		return nil, nil, fmt.Errorf("warp endpoint resolve failed: no addresses found for %s", host)
 	}
 
 	ordered := append([]string{}, res.IPv4...)
 	ordered = append(ordered, res.IPv6...)
 	ordered = dedupIPs(ordered)
 	ordered = dedupIPs(append(ordered, officialWarpIngressFallbacks...))
-
-	chosen := ordered[int(p.warpConnectSeq%uint64(len(ordered)))]
-	p.warpConnectSeq++
-
-	profile.Endpoint = net.JoinHostPort(chosen, portStr)
-	return profile, warpBootstrapForHost(host, res), nil
+	candidates := make([]string, 0, len(ordered))
+	for _, ip := range ordered {
+		candidates = append(candidates, net.JoinHostPort(ip, portStr))
+	}
+	return candidates, warpBootstrapForHost(host, res), nil
 }
 
 func warpBootstrapForHost(host string, res *utils.ResolvedIPs) map[string][]string {
