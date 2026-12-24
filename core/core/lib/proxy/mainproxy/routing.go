@@ -506,9 +506,17 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 
 	// Keep the active snapshot across the swap so Pending is computed from
 	// saved intent; Active is gated by reloading until the replacement runs and
-	// passes the WARP handshake probe.
+	// passes the WARP handshake probe. Clear reloading before rearmKillSwitch so
+	// clients see active:true as soon as the replacement is live.
 	p.reloading.Store(true)
-	defer p.reloading.Store(false)
+	reloadingCleared := false
+	clearReloading := func() {
+		if !reloadingCleared {
+			reloadingCleared = true
+			p.reloading.Store(false)
+		}
+	}
+	defer clearReloading()
 
 	p.core.Stop()
 	stoppedCore = true
@@ -621,5 +629,6 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 	p.startExitWatcher()
 
 	logger.Infof("core reloaded successfully for %s (tun=%v)", profile.Name, p.tunEnabled)
+	clearReloading()
 	return p.rearmKillSwitch(selection.Config.Rules)
 }

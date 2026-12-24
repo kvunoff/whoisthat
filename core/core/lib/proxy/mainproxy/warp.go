@@ -111,11 +111,15 @@ func (p *ProxyManager) clearActiveWarp() {
 // GetWarpState builds the client-safe WARP status without taking p.mu: it is
 // called from GetApplicationState, which must never wait on a running Connect.
 func (p *ProxyManager) GetWarpState() structs.WarpState {
+	// Load reloading first: a failed reload clears the snapshot and status
+	// before clearing reloading, so this order cannot observe a stale
+	// snapshot/connected pair with reloading already false.
+	reloading := p.reloading.Load()
 	connected := p.GetStatus().Connection == "connected"
 	snap := p.getActiveWarp()
 	// The snapshot survives a reload swap, but Active is only true while a
 	// replacement core is live (not mid-swap/reload-probe).
-	active := snap != nil && connected && !p.reloading.Load()
+	active := snap != nil && connected && !reloading
 
 	if p.DB == nil {
 		return structs.WarpState{Active: active}

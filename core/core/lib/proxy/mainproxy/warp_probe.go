@@ -2,6 +2,8 @@ package mainproxy
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -27,10 +29,15 @@ var (
 )
 
 const (
-	warpProbeURL              = "https://1.1.1.1/cdn-cgi/trace"
 	warpProbeReadyPoll        = 50 * time.Millisecond
 	warpProbeReadyDialTimeout = 150 * time.Millisecond
 	warpProbeBodyLimit        = 4 << 10
+)
+
+// Test seams; production uses the Cloudflare trace URL and system CA roots.
+var (
+	warpProbeURL     = "https://1.1.1.1/cdn-cgi/trace"
+	warpProbeRootCAs *x509.CertPool // nil means the system root store
 )
 
 var (
@@ -75,6 +82,7 @@ func probeWarpHandshake(core coreProc, probePort int, deadline time.Time) error 
 			}
 			return dialer.Dial(network, addr)
 		},
+		TLSClientConfig:       &tls.Config{RootCAs: warpProbeRootCAs},
 		TLSHandshakeTimeout:   remaining,
 		ResponseHeaderTimeout: remaining,
 		DisableKeepAlives:     true,

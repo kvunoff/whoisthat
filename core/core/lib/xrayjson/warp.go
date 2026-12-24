@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"whoisthat-core/lib/warp"
@@ -284,8 +285,14 @@ func ApplyWarpProbe(configJSON []byte, probePort int) ([]byte, error) {
 		if tag, _ := inbound["tag"].(string); tag == WarpProbeInboundTag {
 			return nil, fmt.Errorf("inbound tag %q already exists (WARP probe already applied)", WarpProbeInboundTag)
 		}
-		if port := inboundPortNumber(inbound["port"]); port == probePort {
-			return nil, fmt.Errorf("warp probe port %d collides with existing inbound %v", probePort, inbound["tag"])
+		portRanges, err := inboundPortRanges(inbound["port"])
+		if err != nil {
+			return nil, fmt.Errorf("WARP probe: inbound %v: %w", inbound["tag"], err)
+		}
+		for _, r := range portRanges {
+			if probePort >= r.from && probePort <= r.to {
+				return nil, fmt.Errorf("warp probe port %d collides with existing inbound %v", probePort, inbound["tag"])
+			}
 		}
 	}
 
@@ -346,21 +353,71 @@ func ApplyWarpProbe(configJSON []byte, probePort int) ([]byte, error) {
 	return result, nil
 }
 
-func inboundPortNumber(value interface{}) int {
+type inboundPortRange struct {
+	from int
+	to   int
+}
+
+// inboundPortRanges parses the Xray PortList forms accepted for inbound.port:
+// a JSON number, a single port string, comma-separated entries, and ranges
+// "from-to". Environment-based ports cannot be resolved deterministically, so
+// they are rejected rather than silently skipped.
+func inboundPortRanges(value interface{}) ([]inboundPortRange, error) {
+	if value == nil {
+		return nil, nil
+	}
 	switch v := value.(type) {
 	case float64:
-		if v != float64(int(v)) || v < 1 || v > 65535 {
-			return 0
+		port := int(v)
+		if float64(port) != v || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid inbound port %v", v)
 		}
-		return int(v)
+		return []inboundPortRange{{from: port, to: port}}, nil
 	case int:
 		if v < 1 || v > 65535 {
-			return 0
+			return nil, fmt.Errorf("invalid inbound port %d", v)
 		}
-		return v
+		return []inboundPortRange{{from: v, to: v}}, nil
+	case string:
+		if strings.Contains(v, "env:") {
+			return nil, errors.New("environment-based inbound ports are not supported with WARP probe validation")
+		}
+		var out []inboundPortRange
+		for _, raw := range strings.Split(v, ",") {
+			item := strings.TrimSpace(raw)
+			if item == "" {
+				continue
+			}
+			if strings.Contains(item, "env:") {
+				return nil, errors.New("environment-based inbound ports are not supported with WARP probe validation")
+			}
+			if dash := strings.IndexByte(item, '-'); dash >= 0 {
+				from, okFrom := parseInboundPort(strings.TrimSpace(item[:dash]))
+				to, okTo := parseInboundPort(strings.TrimSpace(item[dash+1:]))
+				if !okFrom || !okTo || from > to {
+					return nil, fmt.Errorf("invalid inbound port range %q", item)
+				}
+				out = append(out, inboundPortRange{from: from, to: to})
+				continue
+			}
+			port, ok := parseInboundPort(item)
+			if !ok {
+				return nil, fmt.Errorf("invalid inbound port %q", item)
+			}
+			out = append(out, inboundPortRange{from: port, to: port})
+		}
+		return out, nil
 	default:
-		return 0
+		return nil, fmt.Errorf("inbound port must be a number or Xray port string, got %T", value)
 	}
+}
+
+func parseInboundPort(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, false
+	}
+	return n, true
 }
 
 func inboundTagReferences(value interface{}) ([]string, error) {

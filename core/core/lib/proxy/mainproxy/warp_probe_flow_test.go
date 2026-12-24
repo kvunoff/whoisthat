@@ -1116,3 +1116,87 @@ func TestWarpConnectReleasesOldProbePortOnReconnect(t *testing.T) {
 	pool.ReleasePort(a)
 	pool.ReleasePort(b)
 }
+
+func TestWarpReloadEndpointsOrderAndDedup(t *testing.T) {
+	if got := warpReloadEndpoints(nil); got != nil {
+		t.Fatalf("nil snapshot endpoints = %v, want nil", got)
+	}
+	if got := warpReloadEndpoints(&activeWarpSnapshot{}); len(got) != 0 {
+		t.Fatalf("empty snapshot endpoints = %v, want none", got)
+	}
+	if got := warpReloadEndpoints(&activeWarpSnapshot{resolvedProfile: structs.WarpProfile{Endpoint: "pinned"}}); !reflect.DeepEqual(got, []string{"pinned"}) {
+		t.Fatalf("legacy snapshot endpoints = %v, want [pinned]", got)
+	}
+	snap := &activeWarpSnapshot{
+		resolvedProfile: structs.WarpProfile{Endpoint: "c"},
+		candidates:      []string{"a", "b", "c", "d"},
+	}
+	if got, want := warpReloadEndpoints(snap), []string{"c", "d", "a", "b"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrapped endpoints = %v, want %v", got, want)
+	}
+	dedup := &activeWarpSnapshot{
+		resolvedProfile: structs.WarpProfile{Endpoint: "b"},
+		candidates:      []string{"a", "b", "b", "c", "a", "b"},
+	}
+	if got, want := warpReloadEndpoints(dedup), []string{"b", "c", "a"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("dedup endpoints = %v, want %v", got, want)
+	}
+	missingPinned := &activeWarpSnapshot{
+		resolvedProfile: structs.WarpProfile{Endpoint: "x"},
+		candidates:      []string{"a", "b", "a"},
+	}
+	if got, want := warpReloadEndpoints(missingPinned), []string{"x", "a", "b"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("pinned-not-in-list endpoints = %v, want %v", got, want)
+	}
+}
+
+func TestWarpReloadProbePortAllocationFailureReleasesNewStatsPort(t *testing.T) {
+	d := newWarpTestDB(t)
+	if err := d.SaveWarp(structs.WarpRecord{Enabled: true, Profile: warpTestProfile(t, "162.159.192.1:2408")}); err != nil {
+		t.Fatal(err)
+	}
+	fc1, fc2 := newWarpFakeCore(), newWarpFakeCore()
+	stubWarpSeams(t, nextCoreFactory([]coreProc{fc1, fc2}))
+	stubWarpProbe(t, func(coreProc, int, time.Time) error { return nil })
+	pool := portpool.CreatePortPool(34738, 34740) // exactly 2 ports
+	p := newWarpPM(t, d, pool)
+	profile := structs.Profile{Id: 1, GroupId: 1, Name: "vpn", Protocol: "vless", Address: "203.0.113.10", Uri: warpTestVPNURI}
+	if err := p.Connect(profile, "", false); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	// Simulate an old session without recorded ports while only one pool port is
+	// free: reload allocates a new stats port first, then fails allocating the
+	// probe port and must release the newly allocated stats port.
+	p.stopMeter()
+	pool.ReleasePort(p.statsApiPort)
+	pool.ReleasePort(p.warpProbePort)
+	p.statsApiPort = 0
+	p.warpProbePort = 0
+	held, err := pool.GetPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.ReleasePort(held) })
+
+	err = p.ReloadRouting("")
+	if err == nil || !strings.Contains(err.Error(), "warp probe port unavailable") {
+		t.Fatalf("ReloadRouting err = %v, want probe port unavailable", err)
+	}
+	if fc1.stops() != 0 || !fc1.IsRunning() || fc2.starts() != 0 {
+		t.Errorf("old core disturbed: stops=%d running=%v new starts=%d", fc1.stops(), fc1.IsRunning(), fc2.starts())
+	}
+	if p.GetStatus().Connection != "connected" || !p.GetWarpState().Active {
+		t.Fatalf("old session lost on pre-Stop probe port failure: status=%q warp=%+v", p.GetStatus().Connection, p.GetWarpState())
+	}
+	if p.statsApiPort != 0 || p.warpProbePort != 0 {
+		t.Errorf("ports = stats:%d probe:%d, want 0/0", p.statsApiPort, p.warpProbePort)
+	}
+	released, err := pool.GetPort()
+	if err != nil {
+		t.Fatalf("newly allocated stats port leaked after probe allocation failure: %v", err)
+	}
+	if _, err := pool.GetPort(); err == nil {
+		t.Fatal("2-port pool yielded three ports after probe allocation failure")
+	}
+	pool.ReleasePort(released)
+}
