@@ -64,8 +64,11 @@ boundaries apply before the VPN → WARP chain:
   routing rules into the VPN → WARP chain (`direct`/`block` rules still win).
 
 WARP changes apply on the next `connect`, and split-mode changes while connected
-reload Xray using the active session's WARP snapshot. DNS for legacy TUN mode
-remains subject to the direct `dns-servers` hijack noted above (see
+reload Xray using the active session's WARP snapshot and re-probe the WARP
+handshake (the pinned endpoint first, then stored ingress candidates on failure).
+If every candidate fails the reload probe, the session becomes disconnected
+rather than keeping a broken WARP path. DNS for legacy TUN mode remains subject
+to the direct `dns-servers` hijack noted above (see
 [DNS & FakeDNS](/networking/dns#legacy-resolver-hijack)).
 
 ---

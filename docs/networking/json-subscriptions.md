@@ -134,12 +134,17 @@ preflight/TUN reload, **not** during WARP import or subscription refresh:
   check gives a clear stage-1 error first). Otherwise such an outbound (for
   example `dns-out` after `fixDanglingDialerProxy`) would dial the carrier
   directly and bypass WARP. Untagged non-service outbounds are also rejected.
-- **Reserved tag conflicts**: an existing outbound already tagged `warp-out`,
-  or rules/balancers already referencing `warp-out`, are rejected.
+- **Reserved tag/port conflicts**: an existing outbound already tagged `warp-out`,
+  or rules/balancers already referencing `warp-out`, are rejected. After
+  `ApplyWarp`, `ApplyWarpProbe` reserves `warp-probe-in` and a loopback probe
+  port; an existing inbound/outbound/rule using `warp-probe-in`, a duplicate
+  probe injection, or an inbound already bound to the probe port is rejected.
 
 `ApplyWarp` runs **after** `xrayjson.Prepare` provider adaptation (and after
-anti-DPI and stats), so `warp-out` is never added to provider balancers,
-`collectProxyTags` or `whoisthat-user-proxy` fallback candidates. On failure
+anti-DPI and stats), and `ApplyWarpProbe` runs after `ApplyWarp`, so `warp-out`
+is never added to provider balancers, `collectProxyTags` or
+`whoisthat-user-proxy` fallback candidates, and probe traffic is always routed
+to `warp-out` by the prepended first rule. On failure
 `connect` fails closed with `warn` key `connect-failed` (cause in `content`), or
 a pre-swap TUN reload failure surfaces `enable-tun-failed` while the previous
 Xray session keeps running; there is never a fallback to plain VPN routing.

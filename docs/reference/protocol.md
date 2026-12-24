@@ -261,12 +261,13 @@ Error `warn` keys used by WARP paths:
 - `set-warp-failed` — request-scoped warning for `set-warp` only.
 - `connect-failed` — existing `warn` key for failed `connect` when WARP fails to
   load (`warp.json` unreadable even if saved `enabled` was `false`), strict DNS
-  endpoint resolution, `ApplyWarp`, or fail-closed preflight fails; the human-readable
-  WARP cause is in `content`. With `want_result` on `connect`, the
-  `operation-result.error` key is likewise `connect-failed` (unchanged
-  `finishOperation` semantics). In TUN reload paths a pre-swap reload error can
-  surface through existing `enable-tun-failed` via `tunFailure` (see
-  `enable-tun` / TUN warnings).
+  endpoint resolution, `ApplyWarp`/`ApplyWarpProbe`, probe-port allocation,
+  fail-closed preflight, or every candidate failing the handshake probe; the
+  human-readable cause is in `content` (sanitized, never keys or response
+  bodies). With `want_result` on `connect`, the `operation-result.error` key is
+  likewise `connect-failed` (unchanged `finishOperation` semantics). In TUN
+  reload paths a pre-swap reload error can surface through existing
+  `enable-tun-failed` via `tunFailure` (see `enable-tun` / TUN warnings).
 
 Compatibility matrix (protocol version stays **`6`**):
 
@@ -464,7 +465,7 @@ WireGuard config.
 | Field | JSON type | Presence | Meaning |
 | :--- | :--- | :--- | :--- |
 | `enabled` | bool | Required | Saved intent stored in `warp.json` (`WarpRecord.Enabled`). |
-| `active` | bool | `omitempty` | WARP is applied in the current Xray session: lock-free runtime snapshot present, `connection-status.connection == "connected"`, and not mid core-swap reload. |
+| `active` | bool | `omitempty` | WARP is applied in the current Xray session: lock-free runtime snapshot present, `connection-status.connection == "connected"`, not mid core-swap reload, **and** the connect/reload handshake probe succeeded. |
 | `pending` | bool | `omitempty` | Saved config differs from the preserved session snapshot and needs a new `connect` to take effect. |
 | `configured` | bool | Required | A valid WARP profile is saved and loaded without error. |
 | `endpoint` | string | `omitempty` | Saved endpoint from the original profile (original `host:port`, for display — not the resolved IP). |
@@ -489,16 +490,23 @@ WireGuard config.
   present: a matching saved record keeps `pending: false`; a genuine saved
   change keeps `pending: true` during the swap.
 
-`active` and lazy handshake caveat: `active` is published after Xray `Start`
-succeeds (before status becomes `connected`) and is `false` during a core-swap
-reload (gated by the lock-free reload flag); the snapshot is kept across the
-swap. `active` is cleared on stop/disconnect, unexpected Xray exit, failed
-`connect` after the old core stopped, and failed reload `Start` after the core
-stopped. A TUN activation failure before the core swap leaves base Xray running
-in proxy mode with WARP `active: true`. WireGuard
-handshakes happen lazily on first traffic, so `active: true` and `connected` do
-**not** prove a completed WARP handshake or working WARP traffic (and there is
-no handshake health check in stage 1). Reads of `active` are lock-free:
+`active` and handshake probe: `active` is published only after Xray `Start`
+**and** the handshake probe succeed (before status becomes `connected`). The
+probe sends `GET https://1.1.1.1/cdn-cgi/trace` through a loopback
+`warp-probe-in` SOCKS inbound whose prepended routing rule targets `warp-out`,
+requires HTTP 2xx and `warp=on`, verifies TLS with the system CA store, and
+runs under a shared deadline (5 s total / 2.5 s per candidate on `connect`, 3 s
+/ 2 s on reload, including listener readiness). Failed connect candidates are
+stopped and the next candidate is tried; all-failed `connect` returns
+`connect-failed` without publishing `active`. During a reload, `active` is
+`false` while the replacement core runs the probe (gated by the lock-free
+reload flag); the snapshot is kept across the swap, and a failed reload
+`Start`/probe clears it and publishes `disconnected`. `active` is also cleared
+on stop/disconnect and unexpected Xray exit. A TUN activation failure before
+the core swap leaves base Xray running in proxy mode with WARP
+`active: true`. The probe runs only on `connect` and live reload — there is no
+periodic in-session handshake monitor, so a working path that breaks later is
+detected on the next reload or reconnect. Reads of `active` are lock-free:
 `get-application-state` does not block on `connect` holding the connection mutex.
 
 Error placeholder on `LoadWarp` failure: when reading or validating `warp.json`

@@ -134,6 +134,14 @@ rewrites proxy targets to a WireGuard outbound tagged `warp-out` and appends
   `outbounds` unchanged as the handler referenced by
   `warp-out.streamSettings.sockopt.dialerProxy`, and `warp-out` is never
   targeted by `dialerProxy` itself (no loop).
+- **Handshake probe rule comes first**: `xrayjson.ApplyWarpProbe` runs after
+  `ApplyWarp` and prepends
+  `{"type":"field","inboundTag":["warp-probe-in"],"outboundTag":"warp-out"}`
+  at index 0 of `routing.rules`, with a loopback SOCKS inbound
+  `warp-probe-in` (`127.0.0.1`, probe port from the core port pool). Because
+  Xray matches the first rule, probe traffic always bypasses user/provider/
+  catch-all rules and enters `warp-out`; existing rule order is otherwise
+  unchanged (the probe rule is inserted, not replacing anything).
 
 Multi-proxy-outbound configs, `balancerTag` rules, balancer selectors or
 `fallbackTag` that can select the carrier or `warp-out`, and non-empty
@@ -146,7 +154,7 @@ rewritten. See [Cloudflare WARP Overlay](/networking/warp) for the full limits.
 
 The final `domainStrategy` is `IPIfNonMatch` unless the profile or manual config sets another value. FakeDNS forces `IPIfNonMatch` even if the profile asked for `AsIs`, otherwise IP rules would see fake addresses.
 
-Changing rules, activating a Happ profile, or switching modes triggers a routing reload. The order above is rebuilt from scratch on every reload; the TUN device and system routes stay up. When WARP is enabled, live reloads rebuild and re-apply `ApplyWarp` from the active session's WARP snapshot (not from unapplied `set-warp` edits saved after `connect`).
+Changing rules, activating a Happ profile, or switching modes triggers a routing reload. The order above is rebuilt from scratch on every reload; the TUN device and system routes stay up. When WARP is enabled, live reloads rebuild and re-apply `ApplyWarp` + `ApplyWarpProbe` from the active session's WARP snapshot (not from unapplied `set-warp` edits saved after `connect`), then probe the pinned handshake endpoint first and fall back to the stored ingress candidates without fresh DNS if it fails. All-fail disconnects the session; a pre-Stop failure keeps the old session running.
 
 ## See also
 

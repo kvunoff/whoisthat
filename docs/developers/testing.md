@@ -145,27 +145,32 @@ fuzzing failure, PR CI (`ci.yml`) uploads the new failing corpus under
 ### Verification limits of WARP tests
 
 Unit and `xray run -test` checks prove config syntax, schema (including
-`noKernelTun: true` and absence of `domainStrategy`), rule rewriting and IPC
+`noKernelTun: true`, absence of `domainStrategy`, the loopback `warp-probe-in`
+inbound and prepended probe rule), rule rewriting, probe validation and IPC
 contracts. `xray run -test` does **not** prove that a live Xray process creates
 no `wg*` kernel interface or leaves sysctl/routes untouched at runtime, and it
-never contacts a real WARP server.
+never contacts a real WARP server. Probe handshake/rotation/reload/cleanup tests
+use a probe seam in `mainproxy`; the real probe readiness, hard deadline and
+TLS/SOCKS path are additionally covered by manual live verification.
 
 The committed privileged netns test
 (`TestNetnsWarpTunAndKillSwitchIsolation`, run by `make integration` and CI's
 netns job) drives the low-level TUN manager and kill-switch scripts with
 carrier-only inputs against real `ip`/`nftables` state, asserting WARP ingress
 IPs get no TUN bypass route and no allowlist entry. It does not start Xray or
-send packets; production `Connect`/`ReloadRouting` wiring is covered by
-mainproxy unit tests asserting that only VPN-server IPs reach the pre-start
-hook, `profileIPs` and `GetProxyIPs`, including on reload re-arm.
+send packets; production `Connect`/`ReloadRouting` wiring (including probe
+rotation, reload probe and probe-port release) is covered by mainproxy unit
+tests asserting that only VPN-server IPs reach the pre-start hook, `profileIPs`
+and `GetProxyIPs`, including on reload re-arm.
 
 A live Xray kernel netns check (no `wg*`, unchanged sysctl/routes), live
-proxy-mode WARP traffic, live ingress rotation, rootless podman full-stack CLI
-runs and real-host TUN/proxy testing were manual verification recorded in
+proxy-mode WARP traffic, live handshake-probe rotation/reload/fail-closed runs,
+rootless podman full-stack CLI runs and real-host TUN/proxy testing were manual
+verification recorded in
 [Cloudflare WARP Overlay](/networking/warp#verification-status), not automated
 CI checks. Split/FakeDNS with WARP, packet-capture leak checks, inner UDP for
-calls/games, throughput/PMTU behavior and a live interactive TUI session remain
-manual or future work.
+calls/games, throughput/PMTU behavior, periodic in-session handshake monitoring
+and a live interactive TUI session remain manual or future work.
 
 ---
 

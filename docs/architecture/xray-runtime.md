@@ -75,7 +75,7 @@ underlying message.
 - pipes the config to `xray run` over stdin;
 - reads stats and exposes latency-test results.
 
-When Cloudflare WARP is enabled, the generated config contains an additional
+When Cloudflare WARP is enabled, the generated config contains the
 `warp-out` outbound (`protocol: "wireguard"`, `noKernelTun: true`, MTU `1280`,
 peer `endpoint` as a literal `ip:port`, `remoteDNS` defaulting to Cloudflare DNS
 for the gVisor stack — no `domainStrategy` field in pinned Xray `v26.11.9`
@@ -85,15 +85,27 @@ handler by tag in Xray's outbound manager, so it must reference a concrete
 outbound tag — a balancer tag is never valid there. `ApplyWarp` emits no
 `domainStrategy` and performs no DNS resolution itself.
 
+`ApplyWarpProbe` then appends a loopback `warp-probe-in` SOCKS inbound
+(`127.0.0.1:<probePort>`, `udp: false`) and prepends a routing rule
+`inboundTag: ["warp-probe-in"] → warp-out`. This is the path used by
+`probeWarpHandshake` before publishing `connected`/`active`: it waits for the
+inbound to bind (Xray `Start` returns before config parsing), then performs one
+HTTPS `GET https://1.1.1.1/cdn-cgi/trace` through that loopback SOCKS port and
+requires `warp=on`, all under one hard deadline (5 s total / 2.5 s per candidate
+on connect, 3 s / 2 s on reload). The probe port comes from `lib/PortPool`
+alongside the stats port and is released on stop/failure/exit; it adds no
+kernel routes or kill-switch entries.
+
 Preflight (`validateXrayConfig`, i.e. `xray run -test` on the exact same chain
-including `warp-out` and the routing rewrite/catch-all) is **fail-closed** when
-WARP is enabled/active: a `buildPreflightConfig` or `xray run -test` failure is
-fatal and is never downgraded to "warning and skip validation". When no verified
-managed Xray binary is available yet, preflight is skipped and a malformed
-config still fails closed at Xray `Start`. `xray run -test` validates JSON
-schema and references only — it does not prove that Xray creates no kernel `wg*`
-interface at runtime (covered by the `noKernelTun: true` JSON assertion and a
-one-off live Xray kernel netns check recorded in
+including `warp-out`, `ApplyWarpProbe`, the routing rewrite/catch-all and any
+user/provider rules) is **fail-closed** when WARP is enabled/active: a
+`buildPreflightConfig` or `xray run -test` failure is fatal and is never
+downgraded to "warning and skip validation". When no verified managed Xray
+binary is available yet, preflight is skipped and a malformed config still fails
+closed at Xray `Start`. `xray run -test` validates JSON schema and references
+only — it does not prove that Xray creates no kernel `wg*` interface at runtime
+(covered by the `noKernelTun: true` JSON assertion and a one-off live Xray
+kernel netns check recorded in
 [Cloudflare WARP Overlay](/networking/warp#verification-status), not automated
 in CI).
 

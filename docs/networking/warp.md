@@ -21,14 +21,15 @@ packet flow is unchanged.
 WARP is experimental as of client `0.21.0`. You can manage it from the CLI
 (`whoisthat warp`, `whoisthat settings ... warp`) and the TUI
 (**Network → WARP → WARP**), or over IPC `set-warp`. Unit/contract tests cover
-the chain rewrites, lifecycle and production connect/reload IP wiring, and a
-privileged netns test covers low-level TUN/kill-switch IP isolation. Live
-proxy-mode WARP traffic through a UDP-capable `socks` carrier (up to
-`cdn-cgi/trace` returning `warp=on`), automatic ingress-IP rotation on reconnect
-and real-host proxy/TUN runs were verified manually during development, not in
-CI. Other live VPN server carriers, call/UDP quality, throughput and a live
-interactive TUI session still require manual verification — see
-[Verification status](#verification-status).
+the chain and loopback-probe rewrites, handshake-probe readiness/deadline,
+candidate rotation, port cleanup, lifecycle and production connect/reload IP
+wiring, and a privileged netns test covers low-level TUN/kill-switch IP
+isolation. Live verification on pinned Xray `v26.11.9` (manual, not CI)
+confirmed the HTTPS probe, rotation from a blackholed first candidate, a
+successful reload probe and fail-closed behaviour when every candidate fails;
+earlier live proxy/TUN runs were also manual. Other live VPN server carriers,
+call/UDP quality, throughput and a live interactive TUI session still require
+manual verification — see [Verification status](#verification-status).
 :::
 
 ## The VPN → WARP chain
@@ -52,6 +53,16 @@ tunnel. There are no packets from the kernel directly to the WARP endpoint.
 and anti-DPI masks have run. As a result, provider fallback/balancer selection
 never treats `warp-out` as a candidate, and anti-DPI `finalmask` fragment/noise
 masks never apply to `warp-out`.
+
+`xrayjson.ApplyWarpProbe` then adds a dedicated loopback SOCKS inbound
+`warp-probe-in` (`listen: "127.0.0.1"`, `udp: false`, port allocated from the
+core port pool) and **prepends** one routing rule
+`inboundTag: ["warp-probe-in"] → outboundTag: "warp-out"`. This guarantees probe
+traffic always enters `warp-out` regardless of user, provider or catch-all
+rules. The probe inbound exists only while WARP is active, is not listed in
+`profileIPs` or the kill-switch allowlist, and creates no kernel routes. Its
+port is released on `disconnect`, failed `connect`/reload and unexpected Xray
+exit.
 
 The Xray `wireguard` outbound settings contain `secretKey`, `address`, `peers`
 (`publicKey`, optional `preSharedKey`, literal IP `endpoint`, `keepAlive`,
@@ -152,86 +163,85 @@ not live.
   proxy chart — roughly 10–15% on average TCP traffic, more for chatty small-packet
   flows.
 
-### Lazy handshake and endpoint reachability (`connected` but no traffic)
+### Handshake probe and endpoint reachability
 
-Because the handshake is lazy, `connected` and `active: true` only prove the Xray
-chain was built and started — **never that the WARP handshake succeeded**. When
-the path from your VPN provider to a particular WARP endpoint IP blackholes the
-handshake, the session sits at `connected` with no internet and (where DNS goes
-through WARP) failing DNS lookups, with **no automatic fallback to VPN-only or
-direct** (fail-closed by design). For official `engage.cloudflareclient.com`
-profiles, a fresh reconnect now automatically tries the next official Cloudflare
-ingress candidate instead of reusing the failed one (see below).
+WireGuard handshakes lazily inside Xray, so starting Xray alone says nothing
+about whether the path to Cloudflare works. Before the core publishes
+`connected`/`active: true`, it performs a real probe through the new session:
+`GET https://1.1.1.1/cdn-cgi/trace` through the loopback `warp-probe-in` SOCKS
+inbound (which is forced to `warp-out`), requiring HTTP 2xx and a `warp=on`
+line. TLS certificate verification uses the system CA store (no
+`InsecureSkipVerify`); a host without trust for that certificate fails closed.
+The probe deadline covers listener readiness (Xray `Start` is asynchronous),
+the SOCKS handshake, TLS and the response body. Only a successful probe
+publishes the session snapshot and `connected`; `active: true` therefore means
+the handshake and a real Cloudflare WARP round trip succeeded.
 
-Observed in host testing on one real VLESS+WebSocket+TLS carrier profile (single
-proxy outbound, no balancers):
+- On `connect`, a failed probe stops that candidate's Xray and tries the next
+  ingress candidate within the probe budget; if every candidate fails, `connect`
+  returns `connect-failed` with no `connected`/`active` and no direct leak.
+- On a live reload (routing/TUN/split change), the replacement Xray is probed
+  too; the pinned endpoint is tried first and stored candidates are retried
+  without fresh DNS if needed. If all candidates fail, the session becomes
+  `disconnected`. A failure before the old core is replaced keeps the old
+  session running.
+- There is **no periodic in-session handshake monitor**: if a working path
+  breaks mid-session without a reload, reconnect to re-run the probe. Probe
+  budgets are 5 s total / 2.5 s per candidate on `connect` and 3 s / 2 s on
+  reload; a blackholed first candidate can therefore make `connect` take a few
+  seconds before the probe moves on.
 
-- Plain UDP relay through the VPN carrier to `1.1.1.1:53` worked 6/6 and bursts
-  worked, and outer WireGuard datagrams through `dialerProxy` reached a local test
-  server intact (10/10). So carrier and `dialerProxy` plumbing were sound.
-- Yet WARP endpoint `162.159.192.1:2408` (the only A record returned for
-  `engage.cloudflareclient.com`) answered only about half of fresh WireGuard UDP
-  sessions through that provider: failed sessions never received a handshake
-  response even after multiple 5-second retries over 13 seconds, and each failure
-  affected a whole session at once. In those failed sessions `curl` timed out
-  resolving names and `warp=on` never appeared.
-- Official alternate Cloudflare WARP endpoint IPs in `188.114.96.0/22` worked far
-  more reliably on that provider path: `188.114.96.1`, `188.114.97.1` and
-  `188.114.99.1` each succeeded 8/8 standalone trials (~0.95 s handshake). Setting
-  `Endpoint = 188.114.97.1:2408` in the imported file then gave **3/3 proxy-mode and
-  3/3 TUN-mode real `whoisthat` cycles with `warp=on`** (including system DNS in TUN
-  and no `wg*` interface).
+For context, real host testing on one VLESS+WebSocket+TLS carrier found that
+plain UDP relay worked, but the single strict-DNS address `162.159.192.1:2408`
+answered only about half of fresh WireGuard handshakes, while official alternates
+in `188.114.96.0/22` succeeded 8/8 trials. The probe and automatic candidate
+retry handle that case without manual endpoint editing or a blind first
+handshake.
 
-### Automatic ingress rotation on reconnect (no `.conf` editing)
+### Automatic ingress rotation on connect and reload (no `.conf` editing)
 
 You do **not** need to edit your `wgcf`/WireGuard file by hand. Import it exactly
 as produced by your tool. For endpoints using the official
 `engage.cloudflareclient.com` hostname, the core builds a deduplicated candidate
 list at `connect` time: strict-resolved A records first (via your configured
 `dns-servers`), then AAAA records, then the official Cloudflare WARP ingress
-fallback IPs `188.114.97.1`, `188.114.96.1` and `188.114.99.1`. Each fresh `connect`
-picks the next candidate **round-robin**:
+fallback IPs `188.114.97.1`, `188.114.96.1` and `188.114.99.1` (port preserved
+from your `Endpoint`). Consecutive `connect` attempts start at the next position
+(round-robin); within one `connect`, the probe tries candidates from that
+starting point (up to six) until one completes the handshake and returns
+`warp=on`. After success the sequence advances past the selected candidate; if
+all fail it advances by one.
 
-- `connect #1` uses the first strict-DNS address (typically `162.159.192.1:2408`);
-- `connect #2` uses `188.114.97.1:2408`, `connect #3` uses `188.114.96.1:2408`,
-  `connect #4` uses `188.114.99.1:2408` (then wraps around, keeping the port from
-  your `Endpoint`).
+- **Normal case:** `connect` just works; if the first DNS address blackholes the
+  handshake, the same `connect` automatically tries the next candidate after the
+  per-candidate probe timeout. No disconnect/reconnect or file edit is needed.
+- **Pinned session:** the chosen literal endpoint is stored in the session
+  snapshot (`candidates` list plus selected `resolvedProfile`). Routing/TUN
+  reloads probe the pinned endpoint first and fall back to the remaining stored
+  candidates without fresh DNS if it fails. A reload does not change the
+  round-robin position (`warpConnectSeq`), and `pending` is unaffected because
+  it compares your saved `WarpRecord`, not the resolved literal IP.
+- **All candidates fail:** `connect` fails closed (`connect-failed`, reason
+  `warp handshake probe failed: …`) without `connected`/`active`; if this
+  happens during a reload, the session becomes `disconnected`. Your VPN
+  provider's UDP relay/path to Cloudflare is likely the bottleneck — try
+  another VPN profile with working UDP relay.
+- **Scope and strict DNS:** rotation applies **only** to the
+  `engage.cloudflareclient.com` hostname. Literal IP `Endpoint` values and
+  custom domains yield a single candidate (still probed) and never rotate or
+  get redirected to Cloudflare IPs. Strict DNS for the official domain still
+  runs on every `connect` and fails closed if DNS fails — fallback IPs are
+  candidates *after* successful strict resolution, not a way around DNS
+  failure. Canonical details are in
+  [DNS & FakeDNS — Official WARP domain ingress rotation](/networking/dns#official-warp-domain-ingress-rotation-at-connect).
+- `188.114.97.1` (and peers in `188.114.96.0/22`) are official Cloudflare
+  fallback examples, not a permanent guarantee for every provider or country;
+  update the list if Cloudflare changes its ingress pools.
 
 Why this is safe: WireGuard authenticates the server cryptographically by peer
 `PublicKey`, not by IP address, so any official Cloudflare WARP ingress IP serves
-the same peer key.
-
-What to do as a user if your first `connect` lands on a blackholed path and you
-get no internet/DNS:
-
-1. Simply **disconnect and reconnect once** (`whoisthat disconnect` then
-   `whoisthat connect <profile>`, or disconnect/connect in the TUI). The next
-   `connect` automatically uses the next official ingress IP — no file editing,
-   no re-import. With the candidate order above and `162.159.192.1` first, the
-   very next `connect` switches to `188.114.97.1` (which passed reliably on the
-   tested provider path).
-2. Once a session works, the chosen literal endpoint IP is **pinned in that
-   session's snapshot**: TUN on/off and routing reloads keep that same endpoint
-   and do not jump to another IP. `application-state.warp.pending` stays `false`
-   on such reconnects and across reload swaps because `pending` compares your
-   saved record (original `Endpoint` hostname) and the preserved session
-   snapshot, not the resolved literal IP, and
-   `application-state.warp.endpoint` continues to display the saved endpoint.
-3. If rotation through all official candidates still leaves you with no traffic,
-   your VPN provider's UDP relay/path to Cloudflare is the bottleneck — try
-   another VPN profile with working UDP relay.
-
-Scope and strict-DNS rules: rotation applies **only** to the
-`engage.cloudflareclient.com` hostname. Literal IP `Endpoint` values (if you
-explicitly configure an IP) and custom domains **never** rotate or get redirected
-to Cloudflare IPs. Strict DNS resolution of `engage.cloudflareclient.com` through
-`dns-servers` still runs on every `connect` and still fails closed if DNS
-fails — fallback IPs are candidates *after* successful strict resolution, not a
-way around DNS failure. Canonical details are in
-[DNS & FakeDNS — Official WARP domain ingress rotation](/networking/dns#official-warp-domain-ingress-rotation-at-connect).
-Also note `188.114.97.1` (and peers in `188.114.96.0/22`) are examples that
-passed reliably on one provider's network, not a permanent guarantee for every
-provider or country.
+the same peer key; the probe rejects any candidate that cannot complete the
+handshake and TLS trace.
 
 ## Requirements and carrier support
 
@@ -294,9 +304,9 @@ wizard** — profile import is done with `whoisthat warp import <file>`.
 Check `whoisthat warp status` for `enabled`, `active`, `pending`, `configured`,
 `endpoint`, `addresses`, `mtu` and `error` (or `--json` for a `WarpState` object).
 `warp status` is read-only: it works against a running core and **never spawns**
-one when the core is offline. `active: true` only means the WARP outbound is in the
-connected Xray session — WireGuard handshakes are lazy, so it is not a handshake
-guarantee.
+one when the core is offline. `active: true` means the WARP outbound is applied
+in the running Xray session **and** the connect/reload handshake probe succeeded
+(real TLS request through WARP returned `warp=on`).
 
 To confirm externally visible WARP traffic manually, send a request **through the
 tunnel** (TUN mode, or via Xray's local SOCKS5/HTTP proxy port in proxy mode) and
@@ -346,12 +356,12 @@ Xray config and before starting Xray:
   system resolver or `/etc/resolv.conf` fallback. An empty `DnsServers` list is an
   immediate error. Queries to configured servers run in parallel under one
   shared **5-second** budget using context-aware exchanges (`ExchangeContext`).
-- IPv4 is preferred when any A record exists; otherwise an AAAA address is
-  formatted with `net.JoinHostPort` as `[ip]:port`. For the official
-  `engage.cloudflareclient.com` host only, each fresh `connect` rotates
-  round-robin over the strict-resolved addresses plus official Cloudflare
-  ingress fallbacks (see
-  [Automatic ingress rotation on reconnect](#automatic-ingress-rotation-on-reconnect-no-conf-editing)).
+- **Two-pass candidate list**: for `engage.cloudflareclient.com` the core
+  builds a deduplicated candidate list: strict-resolved A records first, then
+  AAAA records, then official Cloudflare ingress fallbacks `188.114.97.1`,
+  `188.114.96.1`, `188.114.99.1`. Literal IPs and custom domains yield a single
+  candidate. See
+  [Automatic ingress rotation on connect and reload](#automatic-ingress-rotation-on-connect-and-reload-no-conf-editing).
 - `peers[0].endpoint` in the Xray config is always a literal `ip:port`. The
   original endpoint hostname and the VPN server hostname are merged
   non-overwriting into bootstrap `dns.hosts` across legacy/share-link (where
@@ -444,27 +454,32 @@ Kill-switch specifics are in [Kill-Switch](/usage/kill-switch).
 
 `set-warp` updates only the **saved** profile and intent in the encrypted
 database. An active connection keeps the WARP snapshot captured at `connect`
-(original `WarpRecord`, `resolvedProfile` with literal endpoint, and
-`bootstrapHosts`); the snapshot stays published in memory during a reload core
-swap so `active` and `pending` stay accurate.
+(original `WarpRecord`, `resolvedProfile` with literal endpoint, ordered
+`candidates` list, and `bootstrapHosts`); the snapshot stays published in memory
+during a reload core swap so `active` and `pending` stay accurate.
 
 Live reloads (`reloadCoreLocked`: routing reload, enabling/disabling TUN, split
-changes) rebuild from that active snapshot and its bootstrap hosts. New `set-warp`
-values apply on your **next `connect`** (this is what `pending` signals).
+changes) rebuild from that active snapshot and its bootstrap hosts, then probe
+the pinned endpoint first and fall back to the stored candidates without fresh
+DNS if needed. A successful reload publishes a new immutable snapshot (same
+record/candidates, possibly rotated endpoint); it does not change the
+round-robin position. New `set-warp` values apply on your **next `connect`**
+(this is what `pending` signals).
 
 Three `application-state.warp` fields describe this (full schema in
 [IPC & Wire Protocol](/reference/protocol)):
 
 - `enabled` — saved intent in `warp.json`.
 - `active` — WARP is applied in the currently running Xray session (lock-free
-  runtime snapshot, `connection-status.connection == "connected"`, and not in a
-  core-swap reload). It is published after Xray `Start` succeeds before status
-  becomes `connected`, is `false` while a reload replaces the running core even
-  though the preserved session snapshot is still present, and is cleared on
-  `disconnect`/stop, unexpected Xray exit, failed `connect` after the old core
-  stopped, and failed reload `Start` after the core stopped. It is read without
-  the connection mutex, so `get-application-state` does not block behind an
-  in-flight `connect`.
+  runtime snapshot, `connection-status.connection == "connected"`, not in a
+  core-swap reload) **and** the handshake probe passed. It is published after
+  Xray `Start` and the probe succeed, before status becomes `connected`; it is
+  `false` while a reload replaces/probes the core even though the preserved
+  session snapshot is still present, and is cleared on `disconnect`/stop,
+  unexpected Xray exit, failed `connect` (including all candidates failing the
+  probe), and failed reload `Start`/probe after the core stopped. It is read
+  without the connection mutex, so `get-application-state` does not block behind
+  an in-flight `connect`.
 - `pending` — `false` whenever `connection != "connected"`; when connected:
   `saved.Enabled != hasSnapshot || (saved.Enabled && hasSnapshot &&
   savedRecord != snapshotRecord)` where `hasSnapshot` is whether the session
@@ -477,19 +492,16 @@ Three `application-state.warp` fields describe this (full schema in
   while connected with WARP → `pending: true`; domain endpoint resolved to a
   literal IP in the session → `pending: false`.
 
-## Lazy WireGuard handshake and health
+## Handshake health
 
-WireGuard handshakes are **lazy**: Xray initiates one on the first traffic, not
-when the outbound is constructed. Consequently `enabled: true`, `active: true`
-and `connection: "connected"` do **not** prove that the WARP handshake completed
-or that traffic reaches Cloudflare.
-
-There is no WARP handshake health check. If the WARP endpoint is unreachable from
-your VPN provider, `connect` can still succeed and report `connected` and
-`active: true`, while traffic through WARP fails — without leaking direct or
-falling back to VPN without WARP. For real-world endpoint-path examples and the
-`Endpoint` IP workaround see
-[Lazy handshake and endpoint reachability](#lazy-handshake-and-endpoint-reachability-connected-but-no-traffic).
+The connect/reload probe (`GET https://1.1.1.1/cdn-cgi/trace` requiring
+`warp=on` through `warp-probe-in` → `warp-out`) verifies the WireGuard handshake
+and a real round trip before `connected`/`active: true` are published. There is
+no periodic in-session monitor: once a session is running, a later network path
+failure is not detected until the next reload or reconnect, which re-runs the
+probe and rotates through the stored candidates if the pinned endpoint fails.
+For endpoint-path background and the probe/rotation behaviour see
+[Handshake probe and endpoint reachability](#handshake-probe-and-endpoint-reachability).
 Latency tests (`test-profile`, `test-group`, the internal tester and probes) do
 **not** use WARP; they measure the VPN profile directly.
 
@@ -512,10 +524,11 @@ WARP is fail-closed: there is never a silent fallback to VPN-without-WARP or to
 | Invalid `wireguard_config` passed to `set-warp` | Saved state unchanged; **only** a request-scoped `warn` `set-warp-failed` (no `warp.error`, no broadcast). |
 | Invalid `set-warp` combination, or `enabled: true` with no saved profile | Saved state unchanged; **only** a request-scoped `warn` `set-warp-failed` (no broadcast). |
 | Read/write failure of saved state (including `clear` deletion error) | Core broadcasts `application-state` (with `warp.error` for saved-file read errors) first, then sends the request-scoped `set-warp-failed` so it remains the terminal frame for that request id. |
-| Carrier, routing or `ApplyWarp` incompatibility on `connect` | `connect-failed` (`content` holds the reason; `operation-result` with key `connect-failed` when `want_result` is used). Old Xray was already stopped at the start of `connect`, new Xray never starts, session stays `disconnected`, `apiPort` (and old meter/`statsApiPort`) released, `active` not published. |
-| Preflight failure (`injectRoutingConfig`, `buildPreflightConfig` or `xray run -test` error) with WARP active | Fatal — never "warn and skip validation". Same cleanup as above for `connect`. |
-| `reloadCoreLocked` preflight/`ApplyWarp` error **before** `p.core.Stop()` | Old Xray keeps running with its old config, `active`/`activeWarp` intact; only the newly allocated `apiPort` is released. TUN activation errors surface as existing `enable-tun-failed`. |
-| Reload failure **after** `p.core.Stop()` (e.g. new `Start` fails) | Session becomes `disconnected`, `active: false`, `apiPort`/`statsApiPort` released and reset. |
+| Carrier, routing, `ApplyWarp`/`ApplyWarpProbe` or probe-port allocation failure on `connect` | `connect-failed` (`content` holds the reason; `operation-result` with key `connect-failed` when `want_result` is used). Old Xray was already stopped at the start of `connect`, new Xray never starts (or every candidate is stopped after a failed probe), session stays `disconnected`, `apiPort`, old meter/`statsApiPort` and `warpProbePort` are released, `active` not published. |
+| Preflight failure (`injectRoutingConfig`, `buildPreflightConfig`, `ApplyWarpProbe` or `xray run -test` error) with WARP active | Fatal — never "warn and skip validation". Same cleanup as above for `connect`. |
+| Every ingress candidate fails the handshake probe on `connect` | `connect-failed` with `warp handshake probe failed: <sanitized reason>`; no `connected`/`active`, ports released, kill-switch stays armed. |
+| `reloadCoreLocked` preflight/`ApplyWarp`/probe-port error **before** `p.core.Stop()` | Old Xray keeps running with its old config, `active`/active snapshot intact; only newly allocated ports are released. TUN activation errors surface as existing `enable-tun-failed`. |
+| Reload failure **after** `p.core.Stop()` (`Start` error or every candidate fails probe) | Session becomes `disconnected`, `active: false`, snapshot cleared, `apiPort`/`statsApiPort` and `warpProbePort` released and reset. TUN path surfaces as `enable-tun-failed`/`update-routing-failed`; direct `ReloadRouting` returns an error. |
 
 Preflight caveat: `xray run -test` preflight runs only when a verified managed
 Xray binary is available. While the runtime is still downloading (or after a
@@ -644,6 +657,9 @@ receives `warp-updated` unless it sends `set-warp` itself.
 - Pre-existing outbound tag `warp-out`, or pre-existing rules/balancers already
   referencing tag `warp-out` (`ApplyWarp` is not idempotent: a second call on the
   same config fails rather than renaming with suffixes).
+- Pre-existing inbound/outbound/rule using the reserved probe tag
+  `warp-probe-in`, or a provider inbound already bound to the probe port
+  (`ApplyWarpProbe` rejects collisions instead of replacing them).
 - WARP over **MASQUE** — pinned Xray v26.11.9 includes `masque` outbound/inbound,
   but WARP-over-MASQUE is not supported here. WARP+ licenses and the official
   `warp-cli` client are also out of scope (it conflicts with WhoisThat TUN and
@@ -656,43 +672,53 @@ receives `warp-updated` unless it sends `set-warp` itself.
   transports (`quic`, `kcp`, `hysteria`, etc.), `http`/`h2`, or xHTTP/SplitHTTP
   with H3 ALPN or `downloadSettings`.
 - Per-rule WARP routing (WARP applies to all traffic routed to the carrier).
-- Applying `set-warp` to a live session without reconnecting, and WARP handshake
-  health monitoring. Switching legacy TUN DNS hijack through Xray/WARP is also
-  deferred.
+- Applying `set-warp` to a live session without reconnecting, and periodic /
+  in-session WARP handshake health monitoring (the handshake probe runs on
+  `connect` and live reload only). Switching legacy TUN DNS hijack through
+  Xray/WARP is also deferred.
 
 ## Verification status
 
 ### Automated checks in this repository
 
-- Unit tests for INI parsing/validation, key/endpoint/MTU/dual-stack rules, strict
-  `ciphertext` storage, degraded DB vs `clear` behavior, snapshots/hardlinks,
-  routing rewrite/catch-all rules, `Pending`/`Active` lifecycle, fail-closed
-  preflight and traffic classification, plus IPC contract snapshot round-trips.
+- Unit tests for INI parsing/validation, key/endpoint/MTU/dual-stack rules,
+  strict `ciphertext` storage, in-memory WARP cache invalidation, degraded DB vs
+  `clear` behaviour, snapshots/hardlinks, routing rewrite/catch-all rules,
+  `ApplyWarpProbe` validation/reserved-tag/port-collision rules,
+  `Pending`/`Active` lifecycle (including reload swap and reload probe),
+  candidate ordering/budget/rotation, port cleanup on connect/reload/stop/exit,
+  fail-closed preflight, explicit WARP traffic classification and IPC contract
+  snapshot round-trips.
 - Rust client unit tests for WARP protocol types and dispatch, non-optimistic TUI
   toggles and `unsupported (core)` display on cores without `warp` (including a
   core that has `network_settings` but not `warp`), and CLI `warp`/`settings warp`
   prechecks (no `set-warp` sent to old cores, `warp status` never spawning a core,
-  `warp import -` stdin and size checks, `settings get warp` error handling).
-- `TestWarpConfigWithXray` runs the generated WARP chain through `xray run -test`
-  on the exact pinned Xray `v26.11.9` (`make test-xray` requires the exact pin with
-  `WHOISTHAT_XRAY_REQUIRE_PIN=1`). On that pin, `tcp`, `raw`, `ws`, `websocket`,
-  `grpc`, `httpupgrade`, `xhttp`, `splithttp`, `kcp` and `hysteria` transports pass
-  `xray run -test`, while `http`, `h2`, `h3` and `quic` fail (the WARP allowlist
-  rejects `kcp`/`hysteria` on policy grounds even though Xray still parses them).
-  JSON tests also assert `noKernelTun: true` and the absence of `domainStrategy`.
-- Production-wired unit test
-  `TestWarpOfficialIngressRotationKeepsEndpointOutOfVPNIPs` exercises `Connect`,
-  `ReloadRouting` and a second `Connect` with an official-domain WARP profile:
-  the pre-start/kill-switch hook, `profileIPs` and `GetProxyIPs` receive only the
-  VPN server IP, the generated config passed to `Start` carries the rotated
-  literal endpoint, and reload keeps the pinned endpoint.
+  `warp import -` stdin/size checks, `settings get warp` error handling).
+- `TestWarpConfigWithXray` runs the generated WARP chain **plus**
+  `warp-probe-in` and the prepended probe rule through `xray run -test` on the
+  exact pinned Xray `v26.11.9` (`make test-xray` requires the exact pin with
+  `WHOISTHAT_XRAY_REQUIRE_PIN=1`), for share-link and managed `Prepare` configs.
+  On that pin, `tcp`, `raw`, `ws`, `websocket`, `grpc`, `httpupgrade`, `xhttp`,
+  `splithttp`, `kcp` and `hysteria` transports pass `xray run -test`, while
+  `http`, `h2`, `h3` and `quic` fail (the WARP allowlist rejects
+  `kcp`/`hysteria` on policy grounds even though Xray still parses them). JSON
+  tests assert `noKernelTun: true`, no `domainStrategy`, loopback-only probe
+  inbound with `udp: false`, and the probe rule first.
+- Production-wired unit tests exercise the probe seam in `Connect`,
+  `ReloadRouting` and a second `Connect`: failed candidates are stopped and the
+  next candidate is tried within the shared probe budget, `Start` errors abort
+  candidate rotation, all-failed connect/reload fails closed and releases both
+  `statsApiPort` and `warpProbePort`, reload pins the selected endpoint and tries
+  stored candidates on pinned probe failure without fresh DNS, immutable
+  snapshots are replaced rather than mutated, and only VPN-server IPs reach the
+  pre-start hook/`profileIPs`/`GetProxyIPs`.
 - WARP TUN/kill-switch netns integration test
   (`TestNetnsWarpTunAndKillSwitchIsolation`, `make integration`; CI runs it in the
   privileged netns job) drives the low-level TUN manager and
   `SetupKillSwitchBlock` with carrier-only inputs against real `ip`/`nftables`
   state in a throwaway network namespace, asserting WARP ingress IPs get no TUN
   bypass route and no allowlist entry. It does not start Xray or send packets;
-  production `Connect`/reload wiring is covered by the unit test above:
+  production `Connect`/reload wiring is covered by the unit tests above:
   - with TUN and kill-switch armed, the carrier IP gets the physical `phys0`
     bypass route, while WARP ingress IPs `188.114.97.1` and `162.159.192.1` route
     via the TUN interface and have **no** `/32` physical bypass route;
@@ -707,6 +733,29 @@ receives `warp-updated` unless it sends `set-warp` itself.
 
 These checks were run by hand during development and are not automated in CI.
 
+- Live handshake-probe verification on pinned Xray `v26.11.9` in a rootless
+  podman container (real capless `whoisthat-core`, ephemeral `wgcf` 2.3.1
+  profile generated for the test and deleted afterwards, local strict DNS
+  answering a blackholed fake address `203.0.113.99` for
+  `engage.cloudflareclient.com`, and a local UDP-capable SOCKS5 carrier relay
+  that dropped traffic to that fake address):
+  - `connect`: the first strict-DNS candidate probe timed out after ~2.5 s; the
+    same `connect` automatically rotated to fallback `188.114.97.1:2408`, the
+    `https://1.1.1.1/cdn-cgi/trace` probe returned `warp=on` over system-CA TLS,
+    and the session became `connected` with `active: true`, `pending: false`,
+    `endpoint: engage.cloudflareclient.com:2408` after 3.33 s total. `curl` via
+    the core SOCKS port returned `warp=on`.
+  - Live reload (`update-routing` with unchanged config): the pinned endpoint
+    probe succeeded in 0.81 s, the session stayed `connected`/active, and the
+    SOCKS trace still returned `warp=on`.
+  - Reload with all carrier UDP dropped: the pinned and remaining stored
+    candidates failed the probe; `update-routing` reported
+    `update-routing-failed` with the sanitized `warp probe timed out` reason
+    after 3.04 s, the session became `disconnected` with `active: false`, and no
+    Xray process remained.
+  - `connect` with all carrier UDP dropped: fail-closed `connect-failed`
+    (`warp handshake probe failed: warp probe timed out`) after 5.04 s, session
+    `disconnected`, `active: false`, no Xray process remained.
 - Live WARP chain checks on pinned Xray `v26.11.9` (proxy mode, synthetic
   `wgcf` 2.3.1 profile — real tool format confirmed: single-line comma-separated
   `Address`, `MTU = 1280`, no `Reserved`, domain `Endpoint`): through `ApplyWarp`
@@ -723,16 +772,15 @@ These checks were run by hand during development and are not automated in CI.
   recovery via `warp clear`, and `warp status` not spawning an offline core
   (repeated in three consecutive runs). IPC `set-warp` smoke is also covered in
   `make test-e2e` and `make test-core-e2e`.
-- Live automatic ingress rotation check in an unprivileged rootless podman
-  container with the real `whoisthat-core` and pinned Xray `v26.11.9`, a local
-  strict-DNS server for `engage.cloudflareclient.com` (answering
-  `162.159.192.1`) and a local UDP-capable SOCKS5 carrier: five
-  `connect`/`disconnect` cycles observed WireGuard handshake datagrams
-  (`msg_type = 1`) at `162.159.192.1:2408 → 188.114.97.1:2408 →
-  188.114.96.1:2408 → 188.114.99.1:2408 → 162.159.192.1:2408`, with
-  `application-state.warp` reporting `endpoint: engage.cloudflareclient.com:2408`,
-  `active: true`, `pending: false` in every session, and a strict DNS query on
-  each `connect`.
+- Earlier live round-robin rotation check (before the handshake probe was added)
+  in an unprivileged rootless podman container with the real `whoisthat-core`
+  and pinned Xray `v26.11.9`, a local strict-DNS server for
+  `engage.cloudflareclient.com` (answering `162.159.192.1`) and a local
+  UDP-capable SOCKS5 carrier: five `connect`/`disconnect` cycles observed
+  WireGuard handshake datagrams (`msg_type = 1`) at
+  `162.159.192.1:2408 → 188.114.97.1:2408 → 188.114.96.1:2408 →
+  188.114.99.1:2408 → 162.159.192.1:2408`. The current probe-driven rotation
+  supersedes that blind round-robin behaviour.
 - One-off kernel netns check in an isolated container network namespace with the
   live pinned Xray binary and a generated `ApplyWarp` config: Xray ran with
   **no** `wg*` interface and unchanged IPv4/IPv6 route tables and `rp_filter`
@@ -763,12 +811,16 @@ These checks were run by hand during development and are not automated in CI.
   flows like STUN/RTP for real calls, UDP under load, double-tunnel throughput and
   MTU/PMTU behavior with large transfers.
 - Split `include`/`exclude` combinations with WARP, FakeDNS with WARP, explicit
-  unreachable-endpoint packet-leak checks via packet capture in a privileged
-  netns/VM, and a live interactive TUI session. Rules and routes for the armed
+  packet-capture leak checks with an unreachable endpoint in a privileged
+  netns/VM, live reload probe under TUN/privileged netns (covered by unit tests
+  only), and a live interactive TUI session. Rules and routes for the armed
   kill-switch with TUN and proxy mode are covered by the netns test above,
-  production reload re-arm input by the unit test, TUI unit/event tests
+  production reload re-arm input by the unit tests, TUI unit/event tests
   (including caution footnotes and row rendering) and IPC tests pass, and
-  lazy-handshake fail-closed behavior is verified in code.
+  probe/config fail-closed behavior is covered by unit tests and live connect/
+  reload checks.
+- Periodic in-session handshake monitoring is not implemented (probe runs on
+  connect and reload only).
 
 ## Source map
 
@@ -779,7 +831,8 @@ These checks were run by hand during development and are not automated in CI.
 | Encrypted storage | `core/core/db/warp.go` |
 | `set-warp` handler and state builder | `core/core/commands/warp.go`, `core/core/commands/application-state.go` |
 | Chain builder and strict resolver | `core/core/lib/xrayjson/warp.go`, `core/core/utils/resolve.go` |
-| Session snapshot and preflight | `core/core/lib/proxy/mainproxy/` |
+| Session snapshot, handshake probe and preflight | `core/core/lib/proxy/mainproxy/{warp,warp_probe,preflight,routing,mainproxy}.go` |
+| Probe config injection and validation | `core/core/lib/xrayjson/warp.go` |
 | Rust IPC types and commands | `src/core_client/protocol.rs`, `src/core_client/commands.rs`, `src/core_client/dispatch.rs` |
 | CLI commands and session correlation | `src/cli/commands/warp.rs`, `src/cli/commands/settings.rs`, `src/cli/client.rs`, `src/cli/args.rs` |
 | TUI state, row value, and toggle | `src/core_events.rs`, `src/ui/app/state/`, `src/ui/settings.rs`, `src/input/settings.rs`, `src/settings/registry.rs` |

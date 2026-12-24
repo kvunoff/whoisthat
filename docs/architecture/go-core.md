@@ -93,13 +93,22 @@ connection changes so two clients cannot race the Xray/TUN transition.
   starts/stops Xray and publishes stats. Global anti-DPI settings are compiled
   into `streamSettings.finalmask` for URI and managed JSON profiles; provider
   masks win and only missing directions are filled. When WARP is enabled,
-  `mainproxy` loads and strict-resolves the WARP endpoint before config assembly,
-  appends `warp-out` via `xrayjson.ApplyWarp`, and publishes an immutable active
-  session WARP snapshot in a lock-free field after Xray `Start` succeeds. A
-  core-swap reload preserves that snapshot and gates `active` with a separate
-  lock-free reloading flag so `pending` is still computed from the preserved
-  snapshot. Traffic classification takes an explicit per-session `warpApplied`
-  flag (`traffic.ClassifyOutboundsForSession`) rather than inferring WARP from
+  `mainproxy` loads the WARP record, strict-resolves ordered endpoint candidates
+  before config assembly, appends `warp-out` via `xrayjson.ApplyWarp`
+  (`xrayjson.ApplyWarpProbe` adds the loopback `warp-probe-in` inbound and first
+  routing rule), starts Xray per candidate, runs `probeWarpHandshake` (HTTPS
+  trace `warp=on` through that loopback inbound under a shared deadline), and
+  publishes an immutable active session WARP snapshot
+  (`record`, `resolvedProfile`, `candidates`, `bootstrapHosts`) in a lock-free
+  field only after `Start` and the probe succeed. Candidate retry on `connect`
+  and reload uses `p.statsApiPort` plus `p.warpProbePort` from the port pool;
+  both are released on failure/stop/exit, with reload's deferred cleanup as the
+  single owner. A core-swap reload preserves the snapshot, gates `active` with
+  a separate lock-free reloading flag so `pending` is still computed from the
+  preserved snapshot, probes the pinned endpoint first and retries stored
+  candidates without fresh DNS, replacing the snapshot only on success. Traffic
+  classification takes an explicit per-session `warpApplied` flag
+  (`traffic.ClassifyOutboundsForSession`) rather than inferring WARP from
   outbound tags in config JSON.
 - WARP overlay state (`core/core/structs/warp.go`): `lib/warp` parses and
   validates the WireGuard INI (`ValidateWarpProfile` is shared by the parser, DB

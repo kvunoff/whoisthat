@@ -149,26 +149,32 @@ For the official `engage.cloudflareclient.com` endpoint host, each new `connect`
 strictly resolves the domain through `dns-servers` first (unchanged fail-closed
 rules above) and builds an ordered candidate IP list: resolved IPv4 addresses
 followed by resolved IPv6 addresses, then the deduplicated official Cloudflare
-WARP ingress fallback IPs `188.114.97.1`, `188.114.96.1` and `188.114.99.1`.
-Consecutive `connect` calls pick from this list round-robin (`connect #1` uses
-the first strict-DNS IP, `connect #2` the next candidate, and so on).
+WARP ingress fallback IPs `188.114.97.1`, `188.114.96.1` and `188.114.99.1`
+(port preserved). The `connect` attempt starts at the next position
+(`warpConnectSeq % len`) and tries candidates in order until the WARP handshake
+probe succeeds; success advances the sequence past that candidate, all-fail
+advances by one.
 
 Why: the peer `PublicKey` in your WireGuard profile cryptographically
 authenticates the WARP server regardless of which official Cloudflare ingress IP
 receives the packets, while some provider networks have partially blackholed
 transit paths to a single anycast IP (`162.159.192.1`) where WireGuard
-handshakes get dropped per UDP flow. Because the handshake is lazy, such a
-failure shows up as `connected` with stalled traffic. Rotating on each fresh
-`connect` means a user who lands on a blackholed path only needs to **reconnect
-once or twice** (`whoisthat disconnect` then `connect`, or reconnect in TUI) —
-never editing `.conf` by hand.
+handshakes get dropped per UDP flow. Before publishing `connected`/`active:
+true`, the core sends an HTTPS `GET https://1.1.1.1/cdn-cgi/trace` probe through
+a dedicated loopback `warp-probe-in` inbound routed to `warp-out` (see
+[Cloudflare WARP Overlay — Handshake probe and endpoint reachability](/networking/warp#handshake-probe-and-endpoint-reachability)).
+A candidate that times out or fails the probe is stopped and the next candidate
+is tried automatically within the probe budget, so landing on a blackholed path
+does **not** require editing `.conf` or manually reconnecting.
 
-Once chosen, the literal IP endpoint is **pinned in the active session snapshot**:
-routing/TUN reloads and `enable-tun` keep using that exact endpoint and do not
-rotate mid-session. `pending` is unaffected by rotation because it compares the
-original saved `WarpRecord`, not the resolved literal endpoint. Literal IP
-`Endpoint` values and non-Cloudflare hostnames are never rotated or redirected to
-Cloudflare IPs.
+Once chosen, the literal IP endpoint is **pinned in the active session snapshot**
+(which also stores the ordered `candidates` list): routing/TUN reloads and
+`enable-tun` probe the pinned endpoint first and fall back to the stored
+candidates without fresh DNS if it fails. Reloads do not change the round-robin
+position; `pending` is unaffected by rotation because it compares the original
+saved `WarpRecord`, not the resolved literal endpoint. Literal IP `Endpoint`
+values and non-Cloudflare hostnames yield a single candidate (still probed) and
+are never rotated or redirected to Cloudflare IPs.
 
 The peer `Endpoint` in your WARP WireGuard config is resolved by the core
 **before** building Xray JSON, using a dedicated strict resolver
@@ -182,14 +188,15 @@ system DNS:
 - **Shared 5-second budget**: all server queries share one context deadline and
   run in parallel via `ExchangeContext`, so one black-holed DNS server does not
   serialize timeouts across the whole list.
-- **Address family and format**: IPv4 is preferred if any A record is returned;
-  otherwise an AAAA address is used and formatted with `net.JoinHostPort` as
-  `[ip]:port` (IPv6 brackets are handled correctly).
+- **Address family and format (single-candidate domains)**: IPv4 is preferred
+  if any A record is returned; otherwise an AAAA address is used and formatted
+  with `net.JoinHostPort` as `[ip]:port` (IPv6 brackets handled correctly). The
+  official domain uses every resolved candidate plus fallbacks as above.
 - **Literal endpoint in Xray**: `peers[0].endpoint` in `warp-out` is set to this
-  literal `ip:port`, fixing the endpoint address family and avoiding further
-  DNS lookups for the endpoint at dial time. The original hostname is still
-  recorded in `application-state.warp.endpoint` for display and merged into
-  `dns.hosts`.
+  literal `ip:port` for each probed candidate, fixing the endpoint address
+  family and avoiding further DNS lookups for the endpoint at dial time. The
+  original hostname is still recorded in `application-state.warp.endpoint` for
+  display and merged into `dns.hosts`.
 
 If resolution fails (or no configured DNS server answers within the 5-second
 budget, even when system DNS would answer), `connect` **fails closed** with

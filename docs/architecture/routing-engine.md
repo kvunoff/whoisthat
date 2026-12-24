@@ -35,21 +35,30 @@ lib/xrayjson                        build routing, DNS, outbounds, inbounds (sta
 xrayjson.ApplyWarp (if WARP on)     append warp-out, rewrite rules and catch-all
         │
         ▼
+xrayjson.ApplyWarpProbe            add loopback warp-probe-in + first rule to warp-out
+        │
+        ▼
 xray run -test                      preflight the generated config (fail-closed with WARP)
         │
         ▼
-mainproxy.ReloadRouting             stop old Xray, wait ~30 ms, start new one
+start Xray per candidate → probe    HTTPS trace warp=on; retry next candidate on failure
+        │
+        ▼
+mainproxy.ReloadRouting             stop old Xray, wait ~30 ms, start new one + probe
 ```
 
 The TUN device and system policy routing are not recreated for a routing-only
 change. The old Xray process is stopped, the generated config is validated, and
-a new process starts after a short gap. Without WARP, a failed preflight keeps
-the old session or surfaces a warning per the non-WARP path; **with WARP
-enabled/active, preflight and config-build failures are fail-closed** (never
-"warn and continue with an unvalidated config"). In `reloadCoreLocked` an error
-raised before `p.core.Stop()` leaves the old Xray running untouched; `connect`
-stops the old Xray at its start, so a failed WARP connect leaves the session
-`disconnected`.
+a new process starts after a short gap; with WARP active, the new process must
+also pass the handshake probe before the reload succeeds. Without WARP, a failed
+preflight keeps the old session or surfaces a warning per the non-WARP path;
+**with WARP enabled/active, preflight, config-build and probe failures are
+fail-closed** (never "warn and continue with an unvalidated config"). In
+`reloadCoreLocked` an error raised before `p.core.Stop()` leaves the old Xray
+running untouched; errors after `Stop` (Start/probe failure) publish
+`disconnected` and release both the stats and probe ports. `connect` stops the
+old Xray at its start, so a failed WARP connect (including every candidate
+failing the probe) leaves the session `disconnected`.
 
 ## Manual rules
 
@@ -109,15 +118,24 @@ balancer helpers (`proxyTagsWithoutDialerProxy`, `collectProxyTags`,
 `warp-out` is never selected as a provider fallback candidate and receives no
 anti-DPI masks (`antidpi.go` itself is unchanged).
 
-`ApplyWarp` is called from all three config-producing paths so preflight and the
-running config match:
+`ApplyWarp` and `ApplyWarpProbe` are called from all three config-producing
+paths so preflight and the running config match:
 
 - `mainproxy.Connect` (share-link and managed paths);
 - `mainproxy.reloadCoreLocked` (routing reload, TUN enable/disable, split changes);
 - `mainproxy.buildPreflightConfig` (so `xray run -test` validates the exact WARP
-  chain that will run). `buildPreflightConfig` and the managed path in
-  `Connect`/`reloadCoreLocked` pass `prepared.ProxyTags` from `xrayjson.Prepare`
-  through instead of discarding them.
+  chain and probe inbound/rule that will run). `buildPreflightConfig` and the
+  managed path in `Connect`/`reloadCoreLocked` pass `prepared.ProxyTags` from
+  `xrayjson.Prepare` through instead of discarding them.
+
+After preflight, `Connect`/`reloadCoreLocked` start Xray with a candidate
+endpoint and run `probeWarpHandshake` (loopback `warp-probe-in` →
+`warp-out`, HTTPS `1.1.1.1/cdn-cgi/trace` requiring `warp=on`) under the shared
+probe budget; a failed candidate is stopped and the next stored candidate is
+started. `ApplyWarpProbe` validates reserved tag/rule conflicts, malformed
+`inbounds`/`routing`/`rules`, port range and inbound port collisions. The probe
+port is allocated from the same port pool as `statsApiPort` and released on
+all failure/stop/exit paths (reload's defer is the single owner on reload).
 
 The `carrierTag` is derived from the single proxy tag: `"proxy"` for a share-link
 profile, or the single `ProxyTags` entry for a managed JSON config
@@ -138,14 +156,26 @@ Exact `outboundTag` rewrite and terminal catch-all rules
 `injectRoutingConfig` error is fatal rather than log-and-continue on the
 unmodified config.
 
-**Active snapshot vs saved settings**: `Connect` captures a pending WARP snapshot
-`{record, resolvedProfile (literal endpoint), bootstrapHosts}` and publishes it
-to the lock-free `activeWarp` field only after `Start` succeeds (before status
-becomes `connected`). `reloadCoreLocked` always rebuilds from that `activeWarp`
-snapshot and its saved bootstrap hosts — not from newer `set-warp` edits in
-`warp.json`. Saved WARP changes apply on the next `connect` (reported via
-`application-state.warp.pending`). WARP snapshot fields are never passed to
-tester/probe configs.
+**Active snapshot vs saved settings**: `Connect` resolves the ordered ingress
+candidates, builds the config per candidate, and on success captures the WARP
+snapshot
+`{record, resolvedProfile (literal endpoint), candidates, bootstrapHosts}` and
+publishes it to the lock-free `activeWarp` field only after Xray `Start` **and**
+the handshake probe (`probeWarpHandshake` through loopback `warp-probe-in` →
+`warp-out`, `GET https://1.1.1.1/cdn-cgi/trace` requiring `warp=on`) succeed
+before status becomes `connected`. A failed candidate is stopped and the next
+candidate is tried within the shared 5 s probe budget; if all fail, `connect`
+returns `connect-failed` without publishing a snapshot and releases both the
+stats port and the probe port. `reloadCoreLocked` always rebuilds from that
+`activeWarp` snapshot and its saved bootstrap hosts — not from newer `set-warp`
+edits in `warp.json` — and re-probes the pinned endpoint first (falling back to
+the stored candidates without fresh DNS) within a 3 s reload budget. On failure
+after the old core stopped, the snapshot is cleared and the session becomes
+`disconnected`; on success a new immutable snapshot with the same record/
+candidates is published. Saved WARP changes apply on the next `connect`
+(reported via `application-state.warp.pending`). WARP snapshot fields are never
+passed to tester/probe configs; the `warp-probe-in` tag and probe port are
+reserved from provider collisions.
 
 ## DNS assembly
 
@@ -162,7 +192,7 @@ side is in [Kernel Networking](/architecture/networking).
 ## Failure modes
 
 - Invalid provider payload: rejected before it reaches the database.
-- Failed `xray run -test` (without WARP): the old session is kept and a warning is emitted. With WARP enabled/active the failure is fatal: pre-core-stop reload errors keep the old Xray with `activeWarp` intact and release the new `apiPort`; `connect` errors leave `disconnected` and release ports.
+- Failed `xray run -test` (without WARP): the old session is kept and a warning is emitted. With WARP enabled/active the failure is fatal: pre-core-stop reload errors keep the old Xray with active snapshot intact and release only newly allocated stats/probe ports; `connect` errors leave `disconnected` and release its ports.
 - Failed database write: in-memory state must not diverge from disk.
 - Missing split cgroup: TUN start fails with an actionable error rather than
   running without the requested split.
