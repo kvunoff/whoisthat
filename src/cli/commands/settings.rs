@@ -14,13 +14,7 @@ use super::super::resolve;
 
 /// Keys with no row in the settings registry (CLI-only or read-only).
 const EXTRA_CORE_KEYS: &[&str] = &["autoconnect-profile"];
-const EXTRA_LOCAL_KEYS: &[&str] = &[
-    "terminal",
-    "core.host",
-    "core.port",
-    "core.use-tcp",
-    "core.socket",
-];
+const EXTRA_LOCAL_KEYS: &[&str] = &["core.host", "core.port", "core.use-tcp", "core.socket"];
 
 /// Reported by the core but not settable (the daemon owns the kernel state).
 const READONLY_KEYS: &[&str] = &["kill-switch-armed"];
@@ -710,6 +704,13 @@ fn apply_local(cfg: &mut config::AppConfig, key: &str, value: &str) -> Result<()
             }
             cfg.log_level = value.to_string();
         }
+        "core-log-level" => {
+            if !value.is_empty() && !matches!(value, "error" | "warn" | "info" | "debug" | "trace")
+            {
+                return Err(CliError::Usage(format!("invalid log level '{value}'")));
+            }
+            cfg.core_log_level = value.to_string();
+        }
         "terminal" => cfg.terminal = value.trim().to_string(),
         "check-updates" => cfg.check_updates = parse_bool(value)?,
         "test-method" => {
@@ -796,6 +797,12 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
         }
         "log-level" => {
             if !matches!(value, "error" | "warn" | "info" | "debug" | "trace") {
+                return Err(CliError::Usage(format!("invalid log level '{value}'")));
+            }
+        }
+        "core-log-level" => {
+            if !value.is_empty() && !matches!(value, "error" | "warn" | "info" | "debug" | "trace")
+            {
                 return Err(CliError::Usage(format!("invalid log level '{value}'")));
             }
         }
@@ -900,6 +907,7 @@ fn local_value(cfg: &config::AppConfig, key: &str) -> Option<Value> {
         "show-ip" => json!(cfg.show_ip),
         "log-enabled" => json!(cfg.log_enabled),
         "log-level" => json!(cfg.log_level),
+        "core-log-level" => json!(cfg.core_log_level),
         "terminal" => json!(cfg.terminal),
         "test-method" => json!(cfg.test_method),
         "check-updates" => json!(cfg.check_updates),
@@ -1124,9 +1132,9 @@ mod tests {
                 .is_some_and(|d| d.contains("palette"))
         );
         // Extra keys without registry metadata keep the legacy shape.
-        let extra = entry_json("terminal", &json!(""), "local");
+        let extra = entry_json("core.host", &json!("127.0.0.1"), "local");
         assert!(extra.get("description").is_none());
-        assert_eq!(extra["key"], "terminal");
+        assert_eq!(extra["key"], "core.host");
     }
 
     #[test]
@@ -1151,7 +1159,10 @@ mod tests {
         assert!(reset_assignments(&[]).is_err());
         assert!(reset_assignments(&["kill-switch-armed".into()]).is_err());
         assert!(reset_assignments(&["user-agent".into()]).is_err());
-        assert!(reset_assignments(&["terminal".into()]).is_err());
+        assert_eq!(
+            reset_assignments(&["terminal".into()]).unwrap(),
+            vec!["terminal=".to_string()]
+        );
         assert!(reset_assignments(&["no-such-key".into()]).is_err());
     }
 
@@ -1191,6 +1202,7 @@ mod tests {
             "show-ip",
             "log-enabled",
             "log-level",
+            "core-log-level",
             "terminal",
             "test-method",
             "check-updates",

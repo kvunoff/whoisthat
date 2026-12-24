@@ -50,8 +50,14 @@ log_enabled = false
 
 # Minimum log severity: error, warn, info, debug, trace.
 # Applied to the TUI immediately and to the running core over IPC.
-# RUST_LOG / WHOISTHAT_LOG_LEVEL override both log settings for one session.
+# Core log level can be set separately via core_log_level below; leave empty
+# to inherit log_level. RUST_LOG / WHOISTHAT_LOG_LEVEL override both for one
+# session.
 log_level = "warn"
+
+# Core-only log level; empty = inherit log_level. Applied over IPC immediately
+# (RUST_LOG / WHOISTHAT_LOG_LEVEL override both for one session).
+core_log_level = ""
 
 # Terminal emulator used when the desktop launcher starts the TUI.
 # Empty = auto-detect: $TERMINAL, then common emulators (alacritty, ghostty,
@@ -105,8 +111,8 @@ use_tcp = false
 ```
 
 `RUST_LOG` or `WHOISTHAT_LOG_LEVEL` (a bare level or `whoisthat=debug`) overrides
-`log_enabled`/`log_level` for the current session and applies the level to the
-core; nothing is written back to this file.
+`log_enabled`, `log_level` and `core_log_level` for the current session and
+applies the level to the core; nothing is written back to this file.
 
 ### Saving, backup and recovery
 
@@ -249,7 +255,7 @@ IPC; local keys are written to `config.toml`.
 | `test.concurrency`, `test.timeout`, `test.samples`, `test.endpoint`, `test.auto-on-subscribe` | core (`config.json` → `test-config`) | sanitized by the daemon; the CLI re-reads state afterwards |
 | `anti-dpi.fragment.enabled`, `anti-dpi.fragment.packets`, `anti-dpi.fragment.length`, `anti-dpi.fragment.interval`, `anti-dpi.noise.enabled`, `anti-dpi.noise.type`, `anti-dpi.noise.packet`, `anti-dpi.noise.delay` | core (`config.json` → `anti-dpi`) | applies on the next connect; `noise.packet` depends on `noise.type`; sanitized by the daemon |
 | `warp` | core (`application-state.warp` / `set-warp`, saved in encrypted `db/warp.json` — **not** in `config.json` or `config.toml`) | `CoreOptional` boolean (`true`/`false`, `on`/`off`); applies on the next connect. `set`/`toggle` fail with an `unsupported` error on a core without WARP while `get` prints `"unsupported"` (exit `0`); `get`/`toggle` fail when `warp.error` is non-empty. Profile import/deletion/status: `whoisthat warp` ([CLI Reference](/reference/cli#cloudflare-warp)). |
-| `theme`, `show-ip`, `log-enabled`, `log-level`, `terminal`, `test-method` | TUI (`config.toml`) | |
+| `theme`, `show-ip`, `log-enabled`, `log-level`, `core-log-level`, `terminal`, `test-method` | TUI (`config.toml`) | `core-log-level` empty inherits `log-level`; `terminal` empty auto-detects |
 | `core.host`, `core.port`, `core.use-tcp`, `core.socket` | TUI (`config.toml`) | affects the next CLI/TUI connection |
 
 ```bash

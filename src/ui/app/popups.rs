@@ -29,6 +29,8 @@ impl App {
             ),
             Popup::ConfirmClearWarp => self.render_warp_clear_popup(f, area),
             Popup::ConfirmResetHwid => self.render_reset_hwid_popup(f, area),
+            Popup::AutostartPicker { cursor } => self.render_autostart_picker(f, *cursor, area),
+            Popup::ConfirmForceKillSwitch => self.render_force_kill_switch_popup(f, area),
             Popup::EditSetting { id, input, .. } => {
                 let (title, hint) = match id {
                     SettingsId::TunName => (
@@ -36,6 +38,10 @@ impl App {
                         "Enter TUN interface name (1-15 chars, letters/digits/underscore/dash):",
                     ),
                     SettingsId::UserAgent => (" Edit User-Agent ", "Enter custom User-Agent:"),
+                    SettingsId::Terminal => (
+                        " Edit Terminal ",
+                        "Terminal command for desktop launcher (empty = auto-detect):",
+                    ),
                     SettingsId::FragmentLength => (
                         " Edit Fragment Length ",
                         "Enter N-M (1-65535), e.g. 100-200:",
@@ -465,6 +471,86 @@ impl App {
         );
         f.render_widget(
             Paragraph::new(" Enter reset | Esc cancel ")
+                .style(s_accent())
+                .alignment(Alignment::Center),
+            chunks[1],
+        );
+    }
+
+    fn render_autostart_picker(&self, f: &mut Frame, cursor: usize, area: Rect) {
+        let pa = responsive_rect(56, 11, 90, 60, area);
+        f.render_widget(Clear, pa);
+
+        let block = Block::default()
+            .title(" Autostart ")
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(accent()))
+            .style(s_surface());
+        let inner = block.inner(pa);
+        f.render_widget(block, pa);
+
+        let status = crate::autostart::status();
+        let active = if status.enabled { status.backend } else { None };
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let off_mark = if active.is_none() { " (active)" } else { "" };
+        for (i, (choice, label)) in std::iter::once((None, format!("off{off_mark}")))
+            .chain(status.available.iter().copied().map(|b| {
+                (
+                    Some(b),
+                    format!(
+                        "{}{}",
+                        b.name(),
+                        if active == Some(b) { " (active)" } else { "" }
+                    ),
+                )
+            }))
+            .enumerate()
+        {
+            let _ = choice;
+            let selected = i == cursor;
+            let text = format!(" {} {label}", if selected { ">" } else { " " });
+            lines.push(Line::from(Span::styled(
+                text,
+                if selected { s_accent_bold() } else { s_dim() },
+            )));
+        }
+        let chunks = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).split(inner);
+        f.render_widget(Paragraph::new(lines), chunks[0]);
+        f.render_widget(
+            Paragraph::new(" j/k move | Enter apply | Esc cancel ")
+                .style(s_dim())
+                .alignment(Alignment::Center),
+            chunks[1],
+        );
+    }
+
+    fn render_force_kill_switch_popup(&self, f: &mut Frame, area: Rect) {
+        let pa = responsive_rect(58, 8, 90, 40, area);
+        f.render_widget(Clear, pa);
+
+        let block = Block::default()
+            .title(" Force Remove Kill-Switch ")
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(error()))
+            .style(s_surface());
+
+        let inner = block.inner(pa);
+        f.render_widget(block, pa);
+
+        let msg = "Remove kill-switch firewall rules best-effort?\nUse this only when the firewall state cannot be inspected.\nTraffic may leave outside the VPN until rules are restored.";
+        let chunks =
+            Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).split(inner);
+        f.render_widget(
+            Paragraph::new(msg)
+                .style(s_text())
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            chunks[0],
+        );
+        f.render_widget(
+            Paragraph::new(" Enter remove | Esc cancel ")
                 .style(s_accent())
                 .alignment(Alignment::Center),
             chunks[1],

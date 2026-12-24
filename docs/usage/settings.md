@@ -40,23 +40,41 @@ the [CLI Reference](/reference/cli).
 | Section | Group | Settings |
 | :--- | :--- | :--- |
 | Connection | Autoconnect | Autoconnect, Autoconnect mode |
-| Appearance | Display | Theme, Show IP |
-| Logging | Levels | Verbose TUI log, Log level |
+| Appearance | Display | Theme, Show IP, Terminal |
+| Logging | Levels | Verbose TUI log, Log level, Core log level |
 | Profile tests | Engine | Test method, Test samples, Test concurrency, Test timeout, Test endpoint |
 | Profile tests | Automation | Auto-test on refresh |
 | Subscription & HWID | HWID | HWID enabled, HWID (read-only), Reset HWID (action) |
 | Subscription & HWID | Headers | User-Agent |
 | Startup & updates | Service | Autostart |
-| Startup & updates | Updates | Check for updates |
+| Startup & updates | Updates | Check for updates, Check for updates now, TUI version, Core version, Skipped version, Clear skipped version |
 | Network | Interface | TUN name, TUN MTU |
-| Network | Leak protection | Kill Switch, Split tunnel |
+| Network | Leak protection | Kill Switch, Force remove kill-switch rules, Split tunnel |
 | Network | DNS | DNS servers |
 | Network | Anti-DPI masks | Fragment and Noise rows |
 | Network | WARP | WARP, Profile, Import profile, Clear profile |
 
-Autostart cycles through the backends detected on the host; the available
-backends and their behavior are described in
+**Autostart** opens a picker with `off` and the backends detected on the host;
+the available backends and their behavior are described in
 [Platforms & Service Management](/guide/platforms).
+
+**Core log level** sets the core's minimum log severity independently from the
+TUI **Log level**; while it shows `... (inherit TUI)` it follows the TUI level
+(and the legacy behavior is preserved). `RUST_LOG`/`WHOISTHAT_LOG_LEVEL` still
+overrides both for one session; see [Log Viewer & Diagnostics](/usage/logs).
+**Terminal** sets the terminal command used by the desktop launcher (empty =
+auto-detect).
+
+**Updates** shows the TUI version, the running core version and the skipped
+version, allows an immediate **Check for updates now** (ignoring the four-hour
+throttle and respecting `WHOISTHAT_NO_UPDATE_CHECK` and dev-build rules), and
+clears the skipped version so its prompt can appear again.
+
+**Force remove kill-switch rules** asks for confirmation and sends a
+best-effort `set-kill-switch` with `force` for the rare case where firewall state
+cannot be inspected (the CLI equivalent is
+`whoisthat settings set kill-switch=false --force`). It shows `none` when the
+kill-switch is off and not armed.
 
 Several rows cycle through fixed TUI presets: **Test samples** (`1`, `3`, `5`,
 `10`), **Test concurrency** (`4`, `8`, `16`, `32`, `64`), **Test timeout**

@@ -37,10 +37,11 @@ desktop entry. The legacy `whoisthat systemd …` command still forces this
 backend.
 
 **Autostart** in Settings → Startup & updates → Service starts `off`. The row
-cycles through the backends detected on the host and then back to `off`:
-`systemd` (user unit with lingering), `init` (per-user marker for the init
-service), and `desktop` (`~/.config/autostart/whoisthat-core.desktop`). A host
-with no detected backend shows `unavailable`.
+opens a picker with `off` and the backends detected on the host; mark the
+current one with `(active)`: `systemd` (user unit with lingering), `init`
+(per-user marker for the init service), and `desktop`
+(`~/.config/autostart/whoisthat-core.desktop`). A host with no detected backend
+shows `unavailable`.
 
 ### Unit file
 

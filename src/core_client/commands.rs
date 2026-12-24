@@ -464,6 +464,10 @@ impl CoreClient {
     }
 
     pub async fn set_kill_switch(&self, enabled: bool) -> std::io::Result<()> {
+        self.set_kill_switch_force(enabled, false).await
+    }
+
+    pub async fn set_kill_switch_force(&self, enabled: bool, force: bool) -> std::io::Result<()> {
         self.writer
             .lock()
             .await
@@ -471,7 +475,7 @@ impl CoreClient {
                 "set-kill-switch",
                 &SetKillSwitchData {
                     enabled,
-                    force: false,
+                    force,
                     armed: false,
                 },
             )

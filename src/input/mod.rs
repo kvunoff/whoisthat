@@ -15,7 +15,7 @@ mod mouse;
 mod navigation;
 mod profiles;
 mod routing;
-mod settings;
+pub(crate) mod settings;
 
 use mouse::handle_mouse_input;
 
@@ -56,6 +56,21 @@ pub(crate) async fn handle_input(
             }
             app.pending_update = Some(info);
         }
+        AppEvent::UpdateCheckFinished(result) => match result {
+            Ok(Some(info)) => {
+                if cfg.latest_version != info.latest {
+                    let latest = info.latest.clone();
+                    match config::update_config(|c| c.latest_version = latest) {
+                        Ok(updated) => *cfg = updated,
+                        Err(e) => log::warn!("failed to save latest version: {e}"),
+                    }
+                }
+                app.pending_update = Some(info);
+                app.promote_pending_update();
+            }
+            Ok(None) => app.msg("No newer release found"),
+            Err(e) => app.msg(format!("Update check failed: {e}")),
+        },
         AppEvent::Input(input) => match input {
             Event::Key(key) => {
                 if key.kind == KeyEventKind::Release {

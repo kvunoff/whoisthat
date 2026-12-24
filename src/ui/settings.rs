@@ -400,6 +400,8 @@ pub fn raw_value_for(id: SettingsId, app: &App) -> Option<String> {
         SettingsId::HwidEnabled => app.hwid_info.as_ref().map(|h| b(h.enabled))?,
         SettingsId::UserAgent => app.hwid_info.as_ref().map(|h| h.user_agent.clone())?,
         SettingsId::CheckUpdates => b(app.check_updates),
+        SettingsId::Terminal => app.terminal.clone(),
+        SettingsId::CoreLogLevel => app.core_log_level.clone(),
         SettingsId::FragmentEnabled => b(app.anti_dpi.as_ref()?.fragment.enabled),
         SettingsId::FragmentPackets => app.anti_dpi.as_ref()?.fragment.packets.clone(),
         SettingsId::FragmentLength => app.anti_dpi.as_ref()?.fragment.length.clone(),
@@ -537,6 +539,44 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
             .map(|h| h.user_agent.clone())
             .unwrap_or_default(),
         SettingsId::CheckUpdates => on_off(app.check_updates),
+        SettingsId::CheckUpdatesNow => "⏎".into(),
+        SettingsId::TuiVersion => env!("CARGO_PKG_VERSION").to_string(),
+        SettingsId::CoreVersion => {
+            if app.core_version.is_empty() {
+                "not reported".into()
+            } else {
+                app.core_version.clone()
+            }
+        }
+        SettingsId::SkippedVersion => {
+            if app.skipped_version.is_empty() {
+                "none".into()
+            } else {
+                app.skipped_version.clone()
+            }
+        }
+        SettingsId::ClearSkippedVersion => {
+            if app.skipped_version.is_empty() {
+                "none".into()
+            } else {
+                "⏎".into()
+            }
+        }
+        SettingsId::Terminal => app.terminal.clone(),
+        SettingsId::CoreLogLevel => {
+            if app.core_log_level.is_empty() {
+                format!("{} (inherit TUI)", app.log_level)
+            } else {
+                app.core_log_level.clone()
+            }
+        }
+        SettingsId::ForceKillSwitch => {
+            if app.kill_switch_enabled || app.kill_switch_armed {
+                "⏎".into()
+            } else {
+                "none".into()
+            }
+        }
         SettingsId::FragmentEnabled => app
             .anti_dpi
             .as_ref()
@@ -659,6 +699,9 @@ fn setting_note(id: SettingsId) -> Option<&'static str> {
             Some("Change only if you know why: wrong MTU stalls downloads (next connect)")
         }
         SettingsId::KillSwitch => Some("Blocks non-VPN traffic and stays armed after disconnect"),
+        SettingsId::ForceKillSwitch => {
+            Some("Removes firewall rules even when their state cannot be verified")
+        }
         SettingsId::SplitTunnel => Some("include conflicts with kill-switch; exclude bypasses VPN"),
         SettingsId::ResetHwid => {
             Some("Generates a new device HWID; subscriptions may need a refresh")

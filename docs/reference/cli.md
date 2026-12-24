@@ -244,15 +244,16 @@ whoisthat settings reset theme tun-mtu
 `settings list --json` keeps the existing `key`/`value`/`source` fields and
 adds registry metadata when available: `description`, `default`, `kind`
 (`toggle`, `cycle`, `editable`, `action`, `display`) and `options` (the TUI
-cycle presets). Extra local/legacy keys such as `terminal` and `core.*` keep the
-legacy shape until they have registry metadata.
+cycle presets). Extra local/legacy keys such as `core.*` and
+`autoconnect-profile` keep the legacy shape.
 
 `settings reset KEY...` writes each key's documented static default through the
 same local/core paths as `settings set` (`settings reset theme tun-mtu`,
 `settings reset warp` sets the saved WARP intent off without deleting the
 profile). Read-only, action, display and dynamic-default keys (for example
-`kill-switch-armed`, `user-agent`, `reset-hwid`, `autostart`, `terminal` and
-`core.*`) are rejected with a usage error — set those explicitly.
+`kill-switch-armed`, `user-agent`, `reset-hwid`, `autostart`, `core-log-level`
+and `core.*`) are rejected with a usage error — set those explicitly.
+`settings reset terminal` restores auto-detection (empty value).
 
 `kill-switch-armed` is read-only: it reports whether the kernel rules are
 actually installed. `--force` is only valid for `kill-switch=false` and removes
@@ -296,6 +297,7 @@ Local keys (`config.toml`):
 | `show-ip` | `true`/`false` |
 | `log-enabled` | `true`/`false` |
 | `log-level` | `error`/`warn`/`info`/`debug`/`trace` |
+| `core-log-level` | empty (inherit) or `error`/`warn`/`info`/`debug`/`trace` |
 | `terminal` | terminal command for the desktop launcher (empty = auto) |
 | `test-method` | `tcp`/`http-get`/`http-head` |
 | `check-updates` | `true`/`false` |

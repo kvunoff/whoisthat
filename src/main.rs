@@ -110,6 +110,11 @@ async fn main() -> io::Result<()> {
         log_enabled = true;
         log_level = filter_name(level).to_string();
     }
+    let core_log_level = if env_override.is_some() || cfg.core_log_level.is_empty() {
+        log_level.clone()
+    } else {
+        cfg.core_log_level.clone()
+    };
     if !ui::theme::set_theme(&cfg.theme) {
         let fallback = ui::theme::current_theme().id.to_string();
         log::warn!(
@@ -211,7 +216,7 @@ async fn main() -> io::Result<()> {
 
     if !core_alive {
         log::info!("Spawning fresh core for tui v{tui_version}");
-        core_spawn::spawn_core(&log_level)?;
+        core_spawn::spawn_core(&core_log_level)?;
         let mut retries = 0u32;
         loop {
             if CoreConnection::connect_endpoint(&endpoint).await.is_ok() {
@@ -269,13 +274,13 @@ async fn main() -> io::Result<()> {
     let client = CoreClient::new(attach.write);
     // Best effort: an older core ignores the unknown message, and the level
     // still comes from WHOISTHAT_LOG_LEVEL at spawn time.
-    let _ = client.set_log_level(&log_level).await;
+    let _ = client.set_log_level(&core_log_level).await;
 
     let mut core_rx = core_client::spawn_read_loop(
         attach.read,
         client.clone_ref(),
         endpoint.clone(),
-        log_level.clone(),
+        core_log_level,
         attach.events,
     );
     let _ = client.get_routing(0).await;
@@ -306,6 +311,9 @@ async fn main() -> io::Result<()> {
     app.autostart_enabled = autostart.enabled;
     app.autostart_available = !autostart.available.is_empty();
     app.check_updates = cfg.check_updates;
+    app.core_log_level = cfg.core_log_level.clone();
+    app.terminal = cfg.terminal.clone();
+    app.skipped_version = cfg.skipped_version.clone();
     app.settings_state.restore(
         &cfg.last_settings_section,
         &cfg.last_settings_group,

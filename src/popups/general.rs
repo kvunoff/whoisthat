@@ -24,6 +24,9 @@ fn apply_restored_config(
     app.check_updates = cfg.check_updates;
     app.log_enabled = cfg.log_enabled;
     app.log_level = cfg.log_level.clone();
+    app.core_log_level = cfg.core_log_level.clone();
+    app.terminal = cfg.terminal.clone();
+    app.skipped_version = cfg.skipped_version.clone();
     app.test_method = cfg.test_method.clone();
     app.tun_name = cfg.tun_name.clone();
     app.kill_switch_enabled = cfg.kill_switch_enabled;
@@ -171,6 +174,7 @@ pub(crate) async fn handle_popup_input(
                 match config::update_config(|c| c.skipped_version = skipped) {
                     Ok(updated) => {
                         *cfg = updated;
+                        app.skipped_version = info.latest.clone();
                         app.msg(format!("Version {} skipped", info.latest));
                         app.focus = Focus::LeftPanel;
                     }
@@ -240,6 +244,25 @@ pub(crate) async fn handle_popup_input(
             KeyCode::Enter => {
                 let value = input.trim().to_string();
                 let keep_popup = match id {
+                    SettingsId::Terminal => {
+                        if value.chars().any(char::is_control) {
+                            app.msg("Terminal command must not contain control characters");
+                            true
+                        } else {
+                            let terminal = value.trim().to_string();
+                            match config::update_config(|c| c.terminal = terminal.clone()) {
+                                Ok(updated) => {
+                                    *cfg = updated;
+                                    app.terminal = terminal;
+                                    false
+                                }
+                                Err(e) => {
+                                    app.msg(format!("Error: {e}"));
+                                    true
+                                }
+                            }
+                        }
+                    }
                     SettingsId::TunName => {
                         if value.is_empty() {
                             app.msg("TUN name cannot be empty");
@@ -423,6 +446,56 @@ pub(crate) async fn handle_popup_input(
             }
             _ => {
                 app.popup = Some(Popup::ConfirmClearWarp);
+                return false;
+            }
+        },
+        Some(Popup::AutostartPicker { mut cursor }) => {
+            let available = crate::autostart::status().available;
+            let len = available.len() + 1;
+            cursor = cursor.min(len - 1);
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    app.focus = Focus::RightPanel;
+                }
+                KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+                    cursor = if cursor == 0 { len - 1 } else { cursor - 1 };
+                    app.popup = Some(Popup::AutostartPicker { cursor });
+                }
+                KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+                    cursor = (cursor + 1) % len;
+                    app.popup = Some(Popup::AutostartPicker { cursor });
+                }
+                KeyCode::Enter => {
+                    let next = if cursor == 0 {
+                        None
+                    } else {
+                        available.get(cursor - 1).copied().map(Some).unwrap_or(None)
+                    };
+                    app.focus = Focus::RightPanel;
+                    crate::input::settings::apply_autostart_choice(app, next).await;
+                }
+                _ => {
+                    app.popup = Some(Popup::AutostartPicker { cursor });
+                }
+            }
+        }
+        Some(Popup::ConfirmForceKillSwitch) => match key.code {
+            KeyCode::Enter => match client.set_kill_switch_force(false, true).await {
+                Ok(()) => {
+                    app.msg("Removing kill-switch rules...");
+                    app.focus = Focus::RightPanel;
+                }
+                Err(e) => {
+                    app.msg(format!("Error: {e}"));
+                    app.popup = Some(Popup::ConfirmForceKillSwitch);
+                    app.focus = Focus::Popup;
+                }
+            },
+            KeyCode::Esc => {
+                app.focus = Focus::RightPanel;
+            }
+            _ => {
+                app.popup = Some(Popup::ConfirmForceKillSwitch);
                 return false;
             }
         },
@@ -755,6 +828,57 @@ mod tests {
             Some("Clearing WARP profile...")
         );
 
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn force_kill_switch_popup_confirms_and_cancels_without_sending_on_esc() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("force-kill-switch-popup");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+
+        app.popup = Some(Popup::ConfirmForceKillSwitch);
+        handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+
+        app.popup = Some(Popup::ConfirmForceKillSwitch);
+        app.focus = Focus::Popup;
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for force remove")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-kill-switch");
+        assert_eq!(msg.data["enabled"], false);
+        assert_eq!(msg.data["force"], true);
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn autostart_picker_escape_cancels_without_changes() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("autostart-picker");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+        app.popup = Some(Popup::AutostartPicker { cursor: 0 });
+        app.focus = Focus::Popup;
+        let before = (app.autostart_enabled, app.autostart_backend.clone());
+        handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert_eq!(
+            (app.autostart_enabled, app.autostart_backend.clone()),
+            before
+        );
         std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
     }
 

@@ -317,6 +317,35 @@ fn fetch_latest_tag() -> Option<String> {
 
 /// Run a release check in the background. `fetch = false` only re-uses the
 /// cached version and detects the install source (for the every-launch popup).
+/// User-triggered check from Settings: ignores the 4h throttle and always
+/// reports a result ("no newer release" or an error) back to the UI.
+pub fn spawn_manual(skipped: String, tx: mpsc::UnboundedSender<AppEvent>) {
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || -> Result<Option<UpdateInfo>, String> {
+            let source = detect_install_source();
+            if matches!(source, InstallSource::DevBuild) {
+                return Err("development build: update checks are disabled".into());
+            }
+            let latest = fetch_latest_tag()
+                .ok_or_else(|| "could not fetch the latest release from GitHub".to_string())?;
+            let current = env!("CARGO_PKG_VERSION").to_string();
+            if !should_prompt(&latest, &current, &skipped) {
+                return Ok(None);
+            }
+            Ok(Some(UpdateInfo {
+                release_url: release_url(&latest),
+                command: update_command(&source, &latest, std::env::consts::ARCH, &detect_tools()),
+                current,
+                latest,
+                source,
+            }))
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("update check task failed: {e}")));
+        let _ = tx.send(AppEvent::UpdateCheckFinished(result));
+    });
+}
+
 pub fn spawn(
     fetch: bool,
     cached_latest: String,
