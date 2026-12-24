@@ -45,7 +45,7 @@ the [CLI Reference](/reference/cli).
 | Network | Leak protection | Kill Switch, Split tunnel |
 | Network | DNS | DNS servers |
 | Network | Anti-DPI masks | Fragment and Noise rows |
-| Network | WARP | WARP |
+| Network | WARP | WARP, Profile, Import profile, Clear profile |
 
 Autostart cycles through the backends detected on the host; the available
 backends and their behavior are described in
@@ -71,7 +71,7 @@ The **WARP** group in **Network** contains everything for the optional
 | :--- | :--- | :--- |
 | **WARP** (CLI key `warp`) | toggle | Saved enable intent. Toggle with <kbd>Enter</kbd>/<kbd>Space</kbd>; it is not optimistic and updates from the core reply (`saved, applies on next connect` when pending). With no saved profile, toggling opens the import popup instead of sending a doomed request. |
 | **Profile** | display | Saved endpoint and MTU (`engage.cloudflareclient.com:2408 · MTU 1280`), `not configured`, or `error`. |
-| **Import profile** | action | Opens a path-entry popup for a local WireGuard `.conf` (`wgcf`/`wg-quick`, max 16 KiB). The path is validated locally (UTF-8, non-empty, size) before sending `set-warp`; invalid files keep the popup open for correction. Private keys are never displayed or logged. A first import starts WARP **off**; re-importing keeps the saved on/off intent. |
+| **Import profile** | action | Opens a path-entry popup for a local WireGuard `.conf` (`wgcf`/`wg-quick`, max 16 KiB). The path is validated locally (UTF-8, non-empty, size) before sending `set-warp`; files failing local validation keep the popup open for correction. A file that passes local checks but is rejected by the core closes the popup and surfaces the core's `Warning: ...` (`set-warp-failed`) toast, so reopen Import to correct it. Import is blocked (`error`) while the core reports a damaged profile; clear or restore first. Private keys are never displayed or logged. A first import starts WARP **off**; re-importing keeps the saved on/off intent. |
 | **Clear profile** | action | Asks for confirmation, then sends `set-warp` `clear: true`: deletes `warp.json` and disables WARP on the next connect. Also works for a corrupted/undecryptable profile (where import is blocked until cleared or restored). The current session keeps WARP until reconnect. |
 
 You can still import from the CLI with `whoisthat warp import <file>` first,
@@ -83,12 +83,13 @@ The WARP row shows these values, in priority order:
 | WARP row value | Meaning |
 | :--- | :--- |
 | `unsupported (core)` | The running core predates WARP (`application-state.warp` is absent), even if it already supports TUN/DNS network settings. WARP/profile/import/clear rows cannot be used and never send `set-warp` to that core. Restart the core with a newer binary. |
-| `error: <message>` | The saved `warp.json` could not be read, decrypted or validated. Shown ahead of `on`/`off` or `not configured`. Recover with **Clear profile** or `whoisthat warp clear` (see [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson)). |
+| `error: <message>` | The saved `warp.json` could not be read, decrypted or validated. Shown ahead of `on`/`off` or `not configured`; the Profile and Import rows show `error`, while **Clear profile** stays available for recovery. Recover with **Clear profile** or `whoisthat warp clear` (see [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson)). |
 | `not configured` | Supported core, but no WARP profile is saved. Use **Import profile** (or `whoisthat warp import <file>`). |
 | `○ off` / `● on` | Saved enable intent (`off` or `on`). You can toggle `on` only after importing a profile. |
 | `● on · active` / `○ off · active` | The running session has WARP applied and the connect/reload handshake probe succeeded (`active` is true). |
 | `... (saved, applies on next connect)` | Saved setting differs from the running session and will apply on the next `connect`. |
 | `○ off · active · off after reconnect` | WARP was disabled in saved settings while the current session still uses WARP; reconnect to turn it off. |
+| `not configured · active · off after reconnect` | The saved profile was cleared while the current session still uses WARP; reconnect to release the old session.
 
 When connected and the saved setting or profile differs from the active session,
 the row appends `(saved, applies on next connect)`. Changes apply on your **next

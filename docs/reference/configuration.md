@@ -389,6 +389,7 @@ only `warp.json` via `clear`.
    `db_status` returns to `ok`. Then verify
    `db_status` before importing.
 3. **Import a valid WireGuard profile again**: run `whoisthat warp import <file>`
+   (or use the TUI **Network → WARP → Import profile** action)
    and enable it with `whoisthat settings set warp on` (or over IPC `set-warp` with
    `wireguard_config` plus `enabled: true`). Alternatively, if you prefer a
    known-good backup over deleting, restore the database snapshot first (see
