@@ -235,8 +235,12 @@ pub(crate) async fn handle_core_event(
 
         // `set-warp-failed` also arrives here: the core replies with a
         // request-scoped `warn` frame, which dispatch maps to `Warning`.
-        CoreEvent::Warning { content, .. } => {
-            log::warn!("core warning: {content}");
+        CoreEvent::Warning { key, content } => {
+            // The synthetic disconnect notice is already logged by the read
+            // loop; avoid a second copy in the TUI log.
+            if key != "core-disconnect" {
+                log::info!("core warning: {content}");
+            }
             if content
                 .to_ascii_lowercase()
                 .contains("warp handshake probe failed")

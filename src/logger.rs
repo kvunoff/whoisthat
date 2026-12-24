@@ -31,7 +31,9 @@ pub(crate) struct FileLogger {
 
 impl Log for FileLogger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        level_rank(metadata.level()) <= self.level.load(Ordering::Relaxed)
+        let target = metadata.target();
+        (target == "whoisthat" || target.starts_with("whoisthat::"))
+            && level_rank(metadata.level()) <= self.level.load(Ordering::Relaxed)
     }
 
     fn log(&self, record: &Record) {
@@ -417,6 +419,29 @@ pub(crate) fn tmp_logger(name: &str) -> (&'static FileLogger, PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn meta(level: Level, target: &'static str) -> log::Metadata<'static> {
+        log::MetadataBuilder::new()
+            .level(level)
+            .target(target)
+            .build()
+    }
+
+    #[test]
+    fn filters_records_by_target_and_level() {
+        let (logger, path) = tmp_logger("targets");
+        logger
+            .level
+            .store(filter_rank(LevelFilter::Warn), Ordering::Relaxed);
+
+        assert!(logger.enabled(&meta(Level::Warn, "whoisthat")));
+        assert!(logger.enabled(&meta(Level::Error, "whoisthat::core_events")));
+        assert!(!logger.enabled(&meta(Level::Info, "whoisthat::core_events")));
+        assert!(!logger.enabled(&meta(Level::Error, "arboard")));
+        assert!(!logger.enabled(&meta(Level::Warn, "whoisthat_other")));
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
 
     #[test]
     fn writes_the_shared_format_and_tightens_permissions() {

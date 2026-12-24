@@ -29,7 +29,6 @@ pub enum CoreEvent {
     TunStatusChanged(bool),
     IsRootAnswer(bool),
     Warning {
-        #[allow(dead_code)]
         key: String,
         content: String,
     },
@@ -116,7 +115,7 @@ pub fn spawn_read_loop(
                         }
                     }
                     Err(e) => {
-                        warn!("Read error: {}", e);
+                        log::debug!("Core read error: {e}");
                         break;
                     }
                 }
@@ -127,7 +126,7 @@ pub fn spawn_read_loop(
                 key: "core-disconnect".into(),
                 content: "Core disconnected. Reconnecting...".into(),
             });
-            log::warn!("Read loop disconnected; attempting recovery");
+            log::info!("Core read loop disconnected; attempting recovery");
 
             let mut recovered = false;
 
@@ -144,7 +143,7 @@ pub fn spawn_read_loop(
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let Ok((read_half, write_half)) = CoreConnection::connect_split(&endpoint).await
                 else {
-                    log::info!("reconnect attempt {attempt}/{attempts} failed (core connect)");
+                    log::debug!("reconnect attempt {attempt}/{attempts} failed (core connect)");
                     continue;
                 };
                 client.replace_writer(write_half).await;
