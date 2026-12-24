@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -326,7 +325,9 @@ func (s *Server) handleConnection(cc *clientConn, clientID string, requireAuth b
 	for {
 		raw_tcp_message, err := readTCPMessage(reader)
 		if err != nil {
-			if err != io.EOF {
+			if isExpectedDisconnect(err) {
+				logger.Debug("IPC client disconnected:", err)
+			} else {
 				logger.Warn("Failed to read message:", err)
 			}
 			return

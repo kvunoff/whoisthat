@@ -24,7 +24,11 @@ func (s *Server) authenticateTCP(cc *clientConn, reader *bufio.Reader) bool {
 
 	msg, err := readTCPMessageLimit(reader, MaxHelloSize)
 	if err != nil {
-		logger.Warn("TCP IPC: failed to read hello:", err)
+		if isExpectedDisconnect(err) {
+			logger.Debug("TCP IPC: client disconnected before hello:", err)
+		} else {
+			logger.Warn("TCP IPC: failed to read hello:", err)
+		}
 		return false
 	}
 	if msg.Msg != "hello" {
