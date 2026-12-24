@@ -31,6 +31,8 @@ Normal IPC client disconnects (`EOF`, connection reset, or a closed socket, incl
 
 The TUI reads its level from `config.toml` (`log_level`). When `log_enabled = false` the level is capped at `warn` (errors always, warnings unless `log_level = "error"`); enabling **Verbose TUI log** removes the cap and writes the configured level. `RUST_LOG` or `WHOISTHAT_LOG_LEVEL` (a bare level, or `whoisthat=debug`) overrides both values for the session and applies the same level to the core; the override is not saved to `config.toml`. The TUI also passes the configured level when spawning the core and applies it to a running core over IPC (`set-log-level`).
 
+`tui.log` excludes records from third-party crates. Core warnings received over IPC are mirrored into the TUI log at `info`, so they appear only when the TUI log level is `info` or `debug` (or an environment override is set).
+
 For a standalone daemon with debug logging:
 
 ```bash
