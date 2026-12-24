@@ -666,20 +666,29 @@ func TestSetWarpLogsDoNotContainKeyMaterial(t *testing.T) {
 
 	env := newWarpCmdEnv(t, nil)
 	prof := warpEnvProfile(t, "162.159.192.1:2408")
-	env.cmd.SetWarp(structs.SetWarpData{WireGuardConfig: warpEnvINI(prof)}, env.pm, env.tm)
+	psk := base64.StdEncoding.EncodeToString([]byte("preshared-key-32-bytes-sentinel!"))
+	ini := "[Interface]\nPrivateKey = " + prof.PrivateKey +
+		"\nAddress = 172.16.0.2/32, 2606:4700:110:8000::2/128\nReserved = 7, 8, 9\nMTU = 1280\n" +
+		"[Peer]\nPublicKey = " + prof.PeerPublicKey +
+		"\nPresharedKey = " + psk +
+		"\nEndpoint = 162.159.192.1:2408\nAllowedIPs = 0.0.0.0/0, ::/0\n"
+	env.cmd.SetWarp(structs.SetWarpData{WireGuardConfig: ini}, env.pm, env.tm)
 	env.cmd.SetWarp(structs.SetWarpData{Enabled: warpBoolPtr(true)}, env.pm, env.tm)
 	env.cmd.SetWarp(structs.SetWarpData{Clear: true}, env.pm, env.tm)
 	sentinel := "SENTINEL-PRIVATE-KEY-MATERIAL"
 	env.cmd.SetWarp(structs.SetWarpData{WireGuardConfig: "[Interface]\nPrivateKey = " + sentinel + "\n"}, env.pm, env.tm)
 
 	logs := buf.String()
-	if !strings.Contains(logs, "warp: import") || !strings.Contains(logs, "warp: clear") {
+	if !strings.Contains(logs, "[INFO] warp: import") || !strings.Contains(logs, "[INFO] warp: clear") {
 		t.Fatalf("expected import/clear INFO logs, got %q", logs)
 	}
-	if !strings.Contains(logs, "warp: toggle") {
+	if !strings.Contains(logs, "[DEBU] warp: toggle") {
 		t.Fatalf("expected toggle DEBUG log, got %q", logs)
 	}
-	for _, secret := range []string{prof.PrivateKey, prof.PeerPublicKey, sentinel} {
+	if strings.Contains(logs, "[INFO] warp: toggle") || strings.Contains(logs, "[DEBU] warp: import") {
+		t.Fatalf("warp actions logged at wrong levels: %q", logs)
+	}
+	for _, secret := range []string{prof.PrivateKey, prof.PeerPublicKey, psk, sentinel} {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("warp log leaked %q: %s", secret, logs)
 		}

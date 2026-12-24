@@ -371,7 +371,7 @@ func verifyGeoIP(path string) error {
 		}
 		errOutput := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), "\n", " | ")
 		if errOutput != "" {
-			return fmt.Errorf("xray verification failed: %v (%s)", err, errOutput)
+			return fmt.Errorf("xray verification failed: %w (%s)", err, errOutput)
 		}
 		return fmt.Errorf("xray verification failed: %w", err)
 	}

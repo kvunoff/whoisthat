@@ -72,13 +72,17 @@ func (p *ProxyManager) GetTestConfig() structs.TestConfig {
 // skipped by listenForTests, which checks epoch on dequeue.
 func (p *ProxyManager) CancelTests() {
 	testEpoch.Add(1)
+	p.progressMu.Lock()
+	clear(p.progressGroups)
+	p.progressMu.Unlock()
 }
 
 // SeedTestProgress initializes the per-group (tested, total) progress
-
-// tracker. Called by commands.TestGroup when enqueuing a batch.
+// tracker. Called by commands.TestGroup when enqueuing a batch. A zero total
+// (e.g. every profile was already in flight) must not replace an active batch
+// with an empty tracker.
 func (p *ProxyManager) SeedTestProgress(groupId, total int) {
-	if groupId == 0 {
+	if groupId == 0 || total <= 0 {
 		return
 	}
 	p.progressMu.Lock()

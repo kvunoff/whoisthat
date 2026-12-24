@@ -29,7 +29,7 @@ func (cmd *Cmd) Disconnect(data structs.DisconnectData, proxy_manager *proxy.Pro
 func (cmd *Cmd) Connect(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) error {
 	ConnectionMutex.Lock()
 	defer ConnectionMutex.Unlock()
-	return cmd.connectLocked(data, proxy_manager, tun_manager)
+	return cmd.connectLocked(data, proxy_manager, tun_manager, false)
 }
 
 // proxyStatus is a test seam: command tests need a connected snapshot without
@@ -40,23 +40,28 @@ var proxyStatus = func(p *proxy.ProxyManager) structs.ProxyStatus {
 
 // ConnectIfIdle connects only when no session is active. skipped=true means an
 // existing connection was left untouched; a failure returns skipped=false and
-// the connect error.
+// the connect error. It is the boot-autoconnect path, so per-attempt core
+// logging is quiet; the caller reports the final failure once.
 func (cmd *Cmd) ConnectIfIdle(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (skipped bool, err error) {
 	ConnectionMutex.Lock()
 	defer ConnectionMutex.Unlock()
 	if proxyStatus(proxy_manager).Connection == "connected" {
 		return true, nil
 	}
-	return false, cmd.connectLocked(data, proxy_manager, tun_manager)
+	return false, cmd.connectLocked(data, proxy_manager, tun_manager, true)
 }
 
 // connectLocked runs the connect body. The caller must hold ConnectionMutex.
-func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (err error) {
+// quiet suppresses per-attempt WARN logs for the boot retry loop while keeping
+// user-facing warnings and manual Connect diagnostics.
+func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager, quiet bool) (err error) {
 	defer func() { cmd.finishOperation("connect", err, proxy_manager, tun_manager) }()
 
 	profile, err := cmd.DB.GetProfile(data.Profile.GroupId, data.Profile.Id)
 	if err != nil {
-		logger.Warn("connect: failed to get profile:", err)
+		if !quiet {
+			logger.Warn("connect: failed to get profile:", err)
+		}
 		cmd.warn("connect-failed", fmt.Sprintf("profile lookup failed: %v", err))
 		return err
 	}
@@ -68,7 +73,9 @@ func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.Pro
 		proxy_manager.Stop()
 	}
 	if err := tun_manager.StopIfActive(); err != nil {
-		logger.Warn("connect: failed to stop TUN:", err)
+		if !quiet {
+			logger.Warn("connect: failed to stop TUN:", err)
+		}
 		cmd.warn("connect-failed", err.Error())
 		return err
 	}
@@ -84,7 +91,9 @@ func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.Pro
 	// the pre-start hook (main.go) installs the new server's allowlist right
 	// before Xray starts.
 	if err := proxy_manager.Connect(profile, tunName, false); err != nil {
-		logger.Warn("connect failed:", err)
+		if !quiet {
+			logger.Warn("connect failed:", err)
+		}
 		cmd.warn("connect-failed", err.Error())
 		if errors.Is(err, proxy.ErrKillSwitchNotArmed) {
 			cmd.warn("set-kill-switch-failed", "kill-switch is enabled but could not be armed; connect aborted")
@@ -94,7 +103,7 @@ func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.Pro
 
 	if was_tun_enabled {
 		err := cmd.enableTun(profile, proxy_manager, tun_manager)
-		if err != nil {
+		if err != nil && !quiet {
 			logger.Warn("connect: failed to enable TUN:", err)
 		}
 		return err

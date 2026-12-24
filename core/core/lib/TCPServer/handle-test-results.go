@@ -50,7 +50,13 @@ func newTestBatchCounts() *testBatchCounts {
 }
 
 // record adds one result and returns the totals when the batch is complete.
+// tested == 1 starts a new batch for the group, discarding counters left by a
+// cancelled or interrupted earlier batch.
 func (c *testBatchCounts) record(groupID int, success bool, tested, total int) (passed, failed int, complete bool) {
+	if tested <= 1 {
+		delete(c.passed, groupID)
+		delete(c.failed, groupID)
+	}
 	if success {
 		c.passed[groupID]++
 	} else {
@@ -126,7 +132,7 @@ func (s *Server) handleTestResults() {
 				Total:   total,
 			}))
 			passed, failed, complete := batches.record(result.Profile.GroupId, result.Success, n, total)
-			if complete {
+			if complete && total > 0 {
 				logger.Infof("test group %d: %d/%d passed, %d failed",
 					result.Profile.GroupId, passed, total, failed)
 			}

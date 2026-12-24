@@ -186,7 +186,7 @@ func TestBootAutoconnectTunRetriesLogFinalErrorOnce(t *testing.T) {
 		t.Fatalf("sleeps = %d, want 6 (startup delay + 5 TUN retries)", sleeps)
 	}
 	logs := buf.String()
-	if strings.Count(logs, "[WARN] boot-autoconnect: all tun attempts failed") != 1 {
+	if strings.Count(logs, "[WARN] boot-autoconnect: all 5 tun attempts failed") != 1 {
 		t.Fatalf("want exactly one final TUN WARN, got %q", logs)
 	}
 	if !strings.Contains(logs, "tun start boom") {

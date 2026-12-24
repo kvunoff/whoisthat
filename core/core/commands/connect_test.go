@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,7 @@ func TestConnectIfIdleConnectedSkipsWithoutOperationResult(t *testing.T) {
 }
 
 func TestConnectIfIdleDisconnectedRunsConnect(t *testing.T) {
+	buf := captureCmdLogs(t)
 	cmd, pm, msgChan := newTestCmd(t)
 	tm := &tunmode.TunModeManager{}
 	tm.Init()
@@ -88,5 +90,25 @@ func TestConnectIfIdleDisconnectedRunsConnect(t *testing.T) {
 	}
 	if warning.Data.Key != "connect-failed" {
 		t.Fatalf("warning key = %q, want connect-failed", warning.Data.Key)
+	}
+	if strings.Contains(buf.String(), "[WARN]") {
+		t.Fatalf("ConnectIfIdle is the quiet boot path and must not log WARN, got %q", buf.String())
+	}
+}
+
+func TestConnectManualFailureLogsWarn(t *testing.T) {
+	buf := captureCmdLogs(t)
+	cmd, pm, _ := newTestCmd(t)
+	tm := &tunmode.TunModeManager{}
+	tm.Init()
+
+	err := cmd.Connect(structs.ConnectData{
+		Profile: structs.ProfileID{Id: 99, GroupId: 100},
+	}, pm, tm)
+	if err == nil {
+		t.Fatal("Connect with a missing profile should fail")
+	}
+	if !strings.Contains(buf.String(), "[WARN] connect: failed to get profile:") {
+		t.Fatalf("manual Connect failure must log WARN, got %q", buf.String())
 	}
 }
