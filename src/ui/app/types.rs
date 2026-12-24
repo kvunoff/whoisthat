@@ -81,6 +81,8 @@ pub enum Popup {
     },
     /// Destructive action: delete saved WARP profile and disable WARP.
     ConfirmClearWarp,
+    /// Destructive action: rotate the device HWID.
+    ConfirmResetHwid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

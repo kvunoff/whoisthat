@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::settings::registry::{self, GroupId, Kind, SectionId, SettingsId};
@@ -13,6 +13,9 @@ use crate::ui::App;
 use crate::ui::layout::WidthTier;
 
 use super::theme::*;
+
+/// Fixed settings footer height so notes can wrap and mouse geometry stays shared.
+pub const SETTINGS_FOOTER_H: u16 = 2;
 
 /// Geometry shared by the renderer and the mouse handler. A local calculation
 /// in either place would make clicks land on the wrong row.
@@ -25,14 +28,21 @@ pub struct SettingsLayout {
 
 pub struct SettingsView<'a> {
     pub values: &'a [String],
+    pub custom_values: &'a [bool],
     pub focused_tree: bool,
     pub focused_items: bool,
     pub search_query: Option<&'a str>,
     pub width_tier: WidthTier,
 }
 
+/// Single compact-mode threshold shared by rendering, input handling and docs:
+/// the two-panel layout only fits from 80 columns.
+pub fn settings_is_compact(width: u16, width_tier: WidthTier) -> bool {
+    width < 80 || width_tier == WidthTier::Compact
+}
+
 pub fn settings_layout(area: Rect, width_tier: WidthTier) -> SettingsLayout {
-    if area.width < 60 || width_tier == WidthTier::Compact {
+    if settings_is_compact(area.width, width_tier) {
         return SettingsLayout {
             tree: Rect::default(),
             items: area,
@@ -253,7 +263,7 @@ impl SettingsState {
     }
 
     pub fn search_matches(&self, query: &str) -> Vec<SettingsId> {
-        let needle = query.to_lowercase();
+        let needle = normalize_search(query);
         registry::all()
             .filter(|d| {
                 let section = registry::sections()
@@ -266,8 +276,7 @@ impl SettingsState {
                     .find(|g| g.id == d.group)
                     .map(|g| g.title)
                     .unwrap_or("");
-                format!("{} {} {}", d.label, section, group)
-                    .to_lowercase()
+                normalize_search(&format!("{} {} {} {}", d.label, section, group, d.cli_key))
                     .contains(&needle)
             })
             .map(|d| d.id)
@@ -303,6 +312,83 @@ pub fn value_index(id: SettingsId) -> usize {
     registry::all()
         .position(|d| d.id == id)
         .expect("every id is in the registry")
+}
+
+/// Search ignores case and separators so `killswitch` finds `Kill Switch`.
+fn normalize_search(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn section_title(id: SectionId) -> &'static str {
+    registry::sections()
+        .iter()
+        .find(|s| s.id == id)
+        .map(|s| s.title)
+        .unwrap_or("")
+}
+
+fn group_title(section: SectionId, id: GroupId) -> &'static str {
+    registry::groups(section)
+        .iter()
+        .find(|g| g.id == id)
+        .map(|g| g.title)
+        .unwrap_or("")
+}
+
+fn search_path(id: SettingsId) -> String {
+    let def = registry::by_id(id);
+    format!(
+        "{} / {}",
+        section_title(def.section),
+        group_title(def.section, def.group)
+    )
+}
+
+/// True when a Cycle row holds a value outside the TUI presets (set via
+/// CLI/config). TUI intentionally cycles presets only; warn before overwrite.
+pub fn custom_cycle_value(id: SettingsId, app: &App) -> bool {
+    let def = registry::by_id(id);
+    if def.kind != Kind::Cycle || def.options.is_empty() {
+        return false;
+    }
+    let value = match id {
+        SettingsId::Theme => crate::ui::theme::current_theme().id.to_string(),
+        SettingsId::AutoconnectMode => app.autoconnect_mode.clone(),
+        SettingsId::LogLevel => app.log_level.clone(),
+        SettingsId::SplitTunnel => app.split_tunnel.clone(),
+        SettingsId::TestMethod => app.test_method.clone(),
+        SettingsId::TestSamples => app.test_config.samples_per_test.to_string(),
+        SettingsId::TestConcurrency => app.test_config.concurrency.to_string(),
+        SettingsId::TestTimeout => app.test_config.timeout_seconds.to_string(),
+        SettingsId::TestEndpoint => match app.test_config.test_endpoint.as_str() {
+            "https://cp.cloudflare.com/generate_204" => "cloudflare".into(),
+            "https://www.gstatic.com/generate_204" => "gstatic".into(),
+            "https://www.bing.com/" => "bing".into(),
+            other => other.to_string(),
+        },
+        SettingsId::FragmentPackets => match app.anti_dpi.as_ref() {
+            Some(a) => a.fragment.packets.clone(),
+            None => return false,
+        },
+        SettingsId::NoiseType => match app.anti_dpi.as_ref() {
+            Some(a) => a.noise.noise_type.clone(),
+            None => return false,
+        },
+        _ => return false,
+    };
+    !def.options.contains(&value.as_str())
+}
+
+fn label_width<'a>(labels: impl Iterator<Item = &'a str>) -> usize {
+    labels
+        .map(|label| label.chars().count())
+        .max()
+        .unwrap_or(16)
+        .clamp(12, 24)
 }
 
 /// Human-readable label for a split-tunnel mode value.
@@ -449,7 +535,7 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
                     if w.active && !w.enabled {
                         text.push_str(" · off after reconnect");
                     } else {
-                        text.push_str(" (saved, applies on next connect)");
+                        text.push_str(" · pending reconnect");
                     }
                 }
                 text
@@ -504,6 +590,9 @@ fn setting_note(id: SettingsId) -> Option<&'static str> {
         }
         SettingsId::KillSwitch => Some("Blocks non-VPN traffic and stays armed after disconnect"),
         SettingsId::SplitTunnel => Some("include conflicts with kill-switch; exclude bypasses VPN"),
+        SettingsId::ResetHwid => {
+            Some("Generates a new device HWID; subscriptions may need a refresh")
+        }
         SettingsId::DnsServers => Some("Custom DNS must stay reachable with kill-switch armed"),
         SettingsId::FragmentEnabled => {
             Some("Anti-DPI only if needed: fragment masks may add latency or break servers")
@@ -513,10 +602,27 @@ fn setting_note(id: SettingsId) -> Option<&'static str> {
     }
 }
 
-fn render_footer(f: &mut Frame, area: Rect, default_help: &str, current: Option<SettingsId>) {
+fn render_footer(
+    f: &mut Frame,
+    area: Rect,
+    default_help: &str,
+    current: Option<SettingsId>,
+    custom: bool,
+) {
     if let Some(note) = current.and_then(setting_note) {
         f.render_widget(
-            Paragraph::new(format!(" Note: {note}")).style(s_warn()),
+            Paragraph::new(format!(" Note: {note}"))
+                .style(s_warn())
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+    } else if custom {
+        f.render_widget(
+            Paragraph::new(
+                " Note: Custom value from config/CLI; Enter cycles presets and replaces it",
+            )
+            .style(s_warn())
+            .wrap(Wrap { trim: true }),
             area,
         );
     } else {
@@ -529,13 +635,14 @@ fn render_footer(f: &mut Frame, area: Rect, default_help: &str, current: Option<
     }
 }
 
-fn row_line(
+fn row_line_with_suffix(
     prefix: &str,
     label: &str,
     value: &str,
     kind: Kind,
     selected: bool,
     width: usize,
+    suffix: Option<String>,
 ) -> ListItem<'static> {
     let val_style = match kind {
         Kind::Toggle => {
@@ -551,7 +658,7 @@ fn row_line(
         Kind::Display => s_dim(),
     };
     let extra = if kind == Kind::Editable { "  ✎" } else { "" };
-    ListItem::new(Line::from(vec![
+    let mut spans = vec![
         Span::styled(
             prefix.to_string(),
             if selected { s_accent_bold() } else { s_faint() },
@@ -562,7 +669,22 @@ fn row_line(
         ),
         Span::styled(value.to_string(), val_style),
         Span::styled(extra, s_faint()),
-    ]))
+    ];
+    if let Some(suffix) = suffix {
+        spans.push(Span::styled(suffix, s_faint()));
+    }
+    ListItem::new(Line::from(spans))
+}
+
+fn row_line(
+    prefix: &str,
+    label: &str,
+    value: &str,
+    kind: Kind,
+    selected: bool,
+    width: usize,
+) -> ListItem<'static> {
+    row_line_with_suffix(prefix, label, value, kind, selected, width, None)
 }
 
 fn panel_block(title: String, focused: bool) -> Block<'static> {
@@ -612,14 +734,23 @@ pub fn render_settings(
 ) {
     let layout = settings_layout(area, view.width_tier);
     let value = |id: SettingsId| view.values[value_index(id)].clone();
+    let custom = |id: SettingsId| view.custom_values[value_index(id)];
 
     if let Some(query) = view.search_query {
-        render_search(f, layout.items, state, query, view.focused_items, &value);
+        render_search(
+            f,
+            layout.items,
+            state,
+            query,
+            view.focused_items,
+            &value,
+            &custom,
+        );
         return;
     }
 
     if layout.compact {
-        render_compact(f, layout.items, state, view.focused_items, &value);
+        render_compact(f, layout.items, state, view.focused_items, &value, &custom);
         return;
     }
 
@@ -688,13 +819,13 @@ pub fn render_settings(
     );
     let item_inner = item_block.inner(layout.items);
     f.render_widget(item_block, layout.items);
-    let item_split =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(item_inner);
+    let item_split = Layout::vertical([Constraint::Min(0), Constraint::Length(SETTINGS_FOOTER_H)])
+        .split(item_inner);
     let content_area = item_split[0];
 
     let rows = item_rows(state.section, state.group);
     let current = state.current_id(false);
-    let label_w = if content_area.width < 50 { 16 } else { 22 };
+    let label_w = label_width(registry::items(state.section, state.group).map(|def| def.label));
     let items: Vec<ListItem<'static>> = rows
         .iter()
         .map(|row| match row {
@@ -727,12 +858,12 @@ pub fn render_settings(
         view.focused_items,
     );
 
-    let help_text = if area.width < 60 {
-        " j/k:nav │ Tab:sections │ /:search"
+    let help_text = if area.width < 80 {
+        " j/k:nav │ /:search"
     } else {
         " j/k navigate  │  Tab panels  │  Enter change  │  / search"
     };
-    render_footer(f, item_split[1], help_text, Some(current));
+    render_footer(f, item_split[1], help_text, Some(current), custom(current));
 }
 
 fn render_compact(
@@ -741,13 +872,15 @@ fn render_compact(
     state: &mut SettingsState,
     focused: bool,
     value: &impl Fn(SettingsId) -> String,
+    custom: &impl Fn(SettingsId) -> bool,
 ) {
     let block = panel_block("Settings".into(), focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let split = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+    let split =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(SETTINGS_FOOTER_H)]).split(inner);
     let content_area = split[0];
-    let label_w = if content_area.width < 50 { 16 } else { 22 };
+    let label_w = label_width(registry::all().map(|def| def.label));
 
     let rows = compact_rows();
     let current = state.current_id(true);
@@ -791,6 +924,7 @@ fn render_compact(
         split[1],
         " j/k navigate  │  Enter change  │  / search",
         Some(current),
+        custom(current),
     );
 }
 
@@ -801,29 +935,43 @@ fn render_search(
     query: &str,
     focused: bool,
     value: &impl Fn(SettingsId) -> String,
+    custom: &impl Fn(SettingsId) -> bool,
 ) {
     let matches = state.search_matches(query);
     state.clamp_search_cursor(matches.len());
     let block = panel_block(format!("Search: /{query}"), focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let split = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
-    let label_w = if split[0].width < 50 { 16 } else { 22 };
-    let items: Vec<ListItem<'static>> = matches
-        .iter()
-        .enumerate()
-        .map(|(i, id)| {
-            let def = registry::by_id(*id);
-            row_line(
-                if i == state.search_cursor { "> " } else { "  " },
-                def.label,
-                &value(*id),
-                def.kind,
-                i == state.search_cursor,
-                label_w,
-            )
-        })
-        .collect();
+    let split =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(SETTINGS_FOOTER_H)]).split(inner);
+    let label_w = if matches.is_empty() {
+        16
+    } else {
+        label_width(matches.iter().map(|id| registry::by_id(*id).label))
+    };
+    let items: Vec<ListItem<'static>> = if matches.is_empty() {
+        vec![ListItem::new(Line::from(Span::styled(
+            " No matches",
+            s_dim(),
+        )))]
+    } else {
+        matches
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let def = registry::by_id(*id);
+                row_line_with_suffix(
+                    if i == state.search_cursor { "> " } else { "  " },
+                    def.label,
+                    &value(*id),
+                    def.kind,
+                    i == state.search_cursor,
+                    label_w,
+                    Some(format!("  {}", search_path(*id))),
+                )
+            })
+            .collect()
+    };
     let selected = if matches.is_empty() {
         None
     } else {
@@ -837,11 +985,13 @@ fn render_search(
         &mut state.item_scroll,
         focused,
     );
+    let current = matches.get(state.search_cursor).copied();
     render_footer(
         f,
         split[1],
         " Enter: jump  │  Esc: clear",
-        matches.get(state.search_cursor).copied(),
+        current,
+        current.is_some_and(custom),
     );
 }
 
@@ -903,8 +1053,12 @@ mod tests {
 
         let app = app();
         let values: Vec<String> = registry::all().map(|d| value_for(d.id, &app)).collect();
+        let custom_values: Vec<bool> = registry::all()
+            .map(|d| custom_cycle_value(d.id, &app))
+            .collect();
         let view = SettingsView {
             values: &values,
+            custom_values: &custom_values,
             focused_tree: false,
             focused_items: true,
             search_query: None,
@@ -1141,10 +1295,7 @@ mod tests {
         app.warp.as_mut().unwrap().pending = true;
         let pending = value_for(SettingsId::Warp, &app);
         assert!(pending.starts_with("● on · active"), "{pending}");
-        assert!(
-            pending.contains("saved, applies on next connect"),
-            "{pending}"
-        );
+        assert!(pending.contains("pending reconnect"), "{pending}");
 
         // Saved off while the old session is still active: show it clearly.
         let w = app.warp.as_mut().unwrap();
@@ -1165,7 +1316,7 @@ mod tests {
             "{pending_clear}"
         );
         assert!(
-            pending_clear.contains("saved, applies on next connect"),
+            pending_clear.contains("pending reconnect"),
             "{pending_clear}"
         );
 
@@ -1217,7 +1368,7 @@ mod tests {
                 SettingsId::WarpClear,
             ]
         );
-        assert_eq!(items[0].label, "WARP");
+        assert_eq!(items[0].label, "WARP",);
         assert!(
             registry::groups(SectionId::Network)
                 .iter()
@@ -1233,5 +1384,172 @@ mod tests {
         assert_eq!(s.current_id(false), SettingsId::Warp);
         assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::Warp)));
         assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::WarpImport)));
+    }
+
+    #[test]
+    fn compact_threshold_is_80_columns_everywhere() {
+        assert!(settings_is_compact(60, WidthTier::Medium));
+        assert!(settings_is_compact(79, WidthTier::Medium));
+        assert!(!settings_is_compact(80, WidthTier::Medium));
+        assert!(settings_is_compact(100, WidthTier::Compact));
+        let narrow = settings_layout(Rect::new(0, 0, 70, 30), WidthTier::Compact);
+        assert!(narrow.compact);
+        assert_eq!(narrow.items, Rect::new(0, 0, 70, 30));
+        let wide = settings_layout(Rect::new(0, 0, 80, 30), WidthTier::Medium);
+        assert!(!wide.compact);
+        assert!(wide.tree.width > 0 && wide.items.width > 0);
+    }
+
+    #[test]
+    fn search_normalizes_separators_and_matches_cli_keys() {
+        let s = SettingsState::new();
+        assert!(
+            s.search_matches("killswitch")
+                .contains(&SettingsId::KillSwitch)
+        );
+        assert!(
+            s.search_matches("test.timeout")
+                .contains(&SettingsId::TestTimeout)
+        );
+        assert!(
+            s.search_matches("anti dpi")
+                .contains(&SettingsId::FragmentEnabled)
+        );
+    }
+
+    #[test]
+    fn search_results_show_path_and_note_when_empty() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let app = app();
+        let values: Vec<String> = registry::all().map(|d| value_for(d.id, &app)).collect();
+        let custom_values: Vec<bool> = registry::all()
+            .map(|d| custom_cycle_value(d.id, &app))
+            .collect();
+        let mut s = SettingsState::new();
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+
+        let view = SettingsView {
+            values: &values,
+            custom_values: &custom_values,
+            focused_tree: false,
+            focused_items: true,
+            search_query: Some("kill"),
+            width_tier: WidthTier::Medium,
+        };
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s, &view))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            text.push_str(&buffer_row_text(buf, y));
+            text.push('\n');
+        }
+        assert!(text.contains("Kill Switch"), "{text}");
+        assert!(text.contains("Network / Leak protection"), "{text}");
+
+        let view_empty = SettingsView {
+            search_query: Some("zzzz"),
+            ..view
+        };
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s, &view_empty))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut empty_text = String::new();
+        for y in 0..buf.area.height {
+            empty_text.push_str(&buffer_row_text(buf, y));
+            empty_text.push('\n');
+        }
+        assert!(empty_text.contains("No matches"), "{empty_text}");
+    }
+
+    #[test]
+    fn custom_cycle_value_is_flagged_and_shown_as_a_footer_hint() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = app();
+        app.test_config.timeout_seconds = 5;
+        assert!(!custom_cycle_value(SettingsId::TestTimeout, &app));
+        app.test_config.timeout_seconds = 7;
+        assert!(custom_cycle_value(SettingsId::TestTimeout, &app));
+        app.test_config.test_endpoint = "https://example.com/204".into();
+        assert!(custom_cycle_value(SettingsId::TestEndpoint, &app));
+
+        let values: Vec<String> = registry::all().map(|d| value_for(d.id, &app)).collect();
+        let custom_values: Vec<bool> = registry::all()
+            .map(|d| custom_cycle_value(d.id, &app))
+            .collect();
+        let view = SettingsView {
+            values: &values,
+            custom_values: &custom_values,
+            focused_tree: false,
+            focused_items: true,
+            search_query: None,
+            width_tier: WidthTier::Medium,
+        };
+        let mut s = SettingsState::new();
+        s.section = SectionId::ProfileTests;
+        s.group = GroupId::Engine;
+        s.item_cursor = registry::items(s.section, s.group)
+            .position(|d| d.id == SettingsId::TestTimeout)
+            .unwrap();
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s, &view))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            text.push_str(&buffer_row_text(buf, y));
+            text.push('\n');
+        }
+        assert!(
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("Custom value from config/CLI"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn compact_footer_wraps_long_notes_on_narrow_terminals() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let app = app();
+        let values: Vec<String> = registry::all().map(|d| value_for(d.id, &app)).collect();
+        let custom_values: Vec<bool> = registry::all()
+            .map(|d| custom_cycle_value(d.id, &app))
+            .collect();
+        let view = SettingsView {
+            values: &values,
+            custom_values: &custom_values,
+            focused_tree: false,
+            focused_items: true,
+            search_query: None,
+            width_tier: WidthTier::Compact,
+        };
+        let mut s = SettingsState::new();
+        s.compact_cursor = registry::all()
+            .position(|d| d.id == SettingsId::Warp)
+            .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(45, 20)).unwrap();
+        terminal
+            .draw(|f| render_settings(f, f.area(), &mut s, &view))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            text.push_str(&buffer_row_text(buf, y));
+            text.push('\n');
+        }
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            normalized.contains("applies on next connect"),
+            "wrapped footer missing tail of note:\n{text}"
+        );
     }
 }

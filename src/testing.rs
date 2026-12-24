@@ -88,5 +88,7 @@ pub(crate) async fn persist_and_sync_test_config(
     if let Err(e) = config::try_save_config(cfg) {
         app.msg(format!("Config not saved: {e}"));
     }
-    let _ = client.set_test_config(&app.test_config).await;
+    if let Err(e) = client.set_test_config(&app.test_config).await {
+        app.msg(format!("Error: {e}"));
+    }
 }

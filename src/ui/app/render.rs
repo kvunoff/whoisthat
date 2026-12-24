@@ -208,8 +208,8 @@ impl App {
                 render_logs(f, area, &mut self.logs_state, focused);
             }
             ActiveTab::Settings => {
-                let compact = area.width < 60
-                    || self.layout.width_tier == crate::ui::layout::WidthTier::Compact;
+                let compact =
+                    crate::ui::settings::settings_is_compact(area.width, self.layout.width_tier);
                 if compact {
                     self.normalize_settings_focus();
                 }
@@ -218,6 +218,9 @@ impl App {
                 let values: Vec<String> = crate::settings::registry::all()
                     .map(|d| value_for(d.id, self))
                     .collect();
+                let custom_values: Vec<bool> = crate::settings::registry::all()
+                    .map(|d| crate::ui::settings::custom_cycle_value(d.id, self))
+                    .collect();
                 let query = if self.search_mode {
                     self.search_query.as_deref()
                 } else {
@@ -225,6 +228,7 @@ impl App {
                 };
                 let view = SettingsView {
                     values: &values,
+                    custom_values: &custom_values,
                     focused_tree,
                     focused_items,
                     search_query: query,

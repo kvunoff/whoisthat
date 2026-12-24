@@ -120,11 +120,23 @@ pub(crate) async fn handle_mouse_input(
                     app.logs_state.scroll_down();
                 }
                 ActiveTab::Settings => {
-                    let compact = app.last_area.width < 60;
-                    if compact || app.focus == Focus::RightPanel {
-                        app.settings_state.item_down(compact);
+                    if app.search_mode {
+                        let query = app.search_query.as_deref().unwrap_or("");
+                        let len = app.settings_state.search_matches(query).len();
+                        if len > 0 {
+                            app.settings_state.search_cursor =
+                                (app.settings_state.search_cursor + 1).min(len - 1);
+                        }
                     } else {
-                        app.settings_state.tree_down();
+                        let compact = crate::ui::settings::settings_is_compact(
+                            app.last_area.width,
+                            app.layout.width_tier,
+                        );
+                        if compact || app.focus == Focus::RightPanel {
+                            app.settings_state.item_down(compact);
+                        } else {
+                            app.settings_state.tree_down();
+                        }
                     }
                 }
                 ActiveTab::Routing => {
@@ -146,11 +158,19 @@ pub(crate) async fn handle_mouse_input(
                     app.logs_state.scroll_up();
                 }
                 ActiveTab::Settings => {
-                    let compact = app.last_area.width < 60;
-                    if compact || app.focus == Focus::RightPanel {
-                        app.settings_state.item_up(compact);
+                    if app.search_mode {
+                        app.settings_state.search_cursor =
+                            app.settings_state.search_cursor.saturating_sub(1);
                     } else {
-                        app.settings_state.tree_up();
+                        let compact = crate::ui::settings::settings_is_compact(
+                            app.last_area.width,
+                            app.layout.width_tier,
+                        );
+                        if compact || app.focus == Focus::RightPanel {
+                            app.settings_state.item_up(compact);
+                        } else {
+                            app.settings_state.tree_up();
+                        }
                     }
                 }
                 ActiveTab::Routing => {
@@ -277,17 +297,35 @@ async fn handle_mouse_left_click(
             }
             ActiveTab::Settings => {
                 use crate::ui::settings::{
-                    CompactRow, ItemRow, SettingsTreeRow, compact_rows, item_rows, settings_layout,
-                    value_index,
+                    CompactRow, ItemRow, SETTINGS_FOOTER_H, SettingsTreeRow, compact_rows,
+                    item_rows, settings_layout, value_index,
                 };
                 let layout = settings_layout(main_area, app.layout.width_tier);
-                let inner_y = main_area.y + 1;
-                let inner_h = main_area.height.saturating_sub(2);
-                if row < inner_y || row >= inner_y + inner_h {
+                if app.search_mode {
+                    let inner_y = layout.items.y + 1;
+                    let inner_h = layout.items.height.saturating_sub(2 + SETTINGS_FOOTER_H);
+                    if col < layout.items.x
+                        || col >= layout.items.right()
+                        || row < inner_y
+                        || row >= inner_y + inner_h
+                    {
+                        return false;
+                    }
+                    let query = app.search_query.as_deref().unwrap_or("");
+                    let matches = app.settings_state.search_matches(query);
+                    let idx = app.settings_state.item_scroll + (row - inner_y) as usize;
+                    if idx < matches.len() {
+                        app.settings_state.search_cursor = idx;
+                    }
                     return false;
                 }
-                let row_offset = (row - inner_y) as usize;
                 if layout.compact {
+                    let inner_y = layout.items.y + 1;
+                    let inner_h = layout.items.height.saturating_sub(2 + SETTINGS_FOOTER_H);
+                    if row < inner_y || row >= inner_y + inner_h {
+                        return false;
+                    }
+                    let row_offset = (row - inner_y) as usize;
                     let rows = compact_rows();
                     let idx = app.settings_state.item_scroll + row_offset;
                     if let Some(CompactRow::Item(id)) = rows.get(idx) {
@@ -295,6 +333,12 @@ async fn handle_mouse_left_click(
                     }
                     app.focus = Focus::RightPanel;
                 } else if col < layout.tree.right() {
+                    let inner_y = layout.tree.y + 1;
+                    let inner_h = layout.tree.height.saturating_sub(2);
+                    if row < inner_y || row >= inner_y + inner_h {
+                        return false;
+                    }
+                    let row_offset = (row - inner_y) as usize;
                     let rows = app.settings_state.tree_rows();
                     let idx = app.settings_state.tree_scroll + row_offset;
                     if let Some(r) = rows.get(idx) {
@@ -310,6 +354,12 @@ async fn handle_mouse_left_click(
                         }
                     }
                 } else {
+                    let inner_y = layout.items.y + 1;
+                    let inner_h = layout.items.height.saturating_sub(2 + SETTINGS_FOOTER_H);
+                    if row < inner_y || row >= inner_y + inner_h {
+                        return false;
+                    }
+                    let row_offset = (row - inner_y) as usize;
                     let rows = item_rows(app.settings_state.section, app.settings_state.group);
                     let idx = app.settings_state.item_scroll + row_offset;
                     if let Some(ItemRow::Item(_)) = rows.get(idx) {
@@ -370,4 +420,85 @@ async fn handle_mouse_left_click(
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_client::connection::{CoreConnection, CoreReadHalf};
+    use crate::core_client::protocol::TestConfig;
+    use crate::ui::layout::LayoutGeometry;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+    use tokio::net::UnixStream;
+
+    fn fake_client() -> (CoreClient, CoreReadHalf, CoreReadHalf) {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_read, write) = CoreConnection::from_unix(client_stream).into_split();
+        let (peer_read, _) = CoreConnection::from_unix(server_stream).into_split();
+        (CoreClient::new(write), client_read, peer_read)
+    }
+
+    #[tokio::test]
+    async fn settings_search_click_selects_result_without_touching_hidden_panels() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let (logger, log_path) = crate::logger::tmp_logger("mouse-settings-search");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = App::new(
+            true,
+            false,
+            "warn".into(),
+            "http-get".into(),
+            "whoisthattun".into(),
+            false,
+            TestConfig::default(),
+        );
+        let area = Rect::new(0, 0, 100, 30);
+        app.last_area = area;
+        app.layout = LayoutGeometry::compute(area);
+        app.tab = ActiveTab::Settings;
+        app.focus = Focus::RightPanel;
+        app.search_mode = true;
+        app.search_input = "network".into();
+        app.search_query = Some("network".into());
+        let before = (
+            app.settings_state.section,
+            app.settings_state.group,
+            app.settings_state.item_cursor,
+            app.settings_state.tree_cursor,
+        );
+
+        let layout =
+            crate::ui::settings::settings_layout(app.layout.main_area, app.layout.width_tier);
+        assert!(!layout.compact);
+        let inner_y = layout.items.y + 1;
+        let matches = app.settings_state.search_matches("network");
+        assert!(matches.len() > 1);
+
+        handle_mouse_input(
+            &mut app,
+            &client,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: layout.items.x + 2,
+                row: inner_y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut cfg,
+            logger,
+        )
+        .await;
+
+        assert_eq!(app.settings_state.search_cursor, 1);
+        assert_eq!(
+            (
+                app.settings_state.section,
+                app.settings_state.group,
+                app.settings_state.item_cursor,
+                app.settings_state.tree_cursor,
+            ),
+            before
+        );
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
 }
