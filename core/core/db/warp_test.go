@@ -156,6 +156,7 @@ func TestWarpStrictWrapperErrorsDoNotDegrade(t *testing.T) {
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
 			writeWarpRaw(t, d, data)
+			d.invalidateWarpCache()
 			rec, found, err := d.LoadWarp()
 			if err == nil || found {
 				t.Fatalf("LoadWarp = (%+v, %v, %v), want error and found=false", rec, found, err)
@@ -218,6 +219,7 @@ func TestWarpInvalidDecryptedRecordDoesNotDegrade(t *testing.T) {
 		}
 		wrapper, _ := json.Marshal(map[string]string{"ciphertext": ct})
 		writeWarpRaw(t, d, wrapper)
+		d.invalidateWarpCache()
 
 		_, found, err := d.LoadWarp()
 		if err == nil || found {
@@ -232,6 +234,7 @@ func TestWarpInvalidDecryptedRecordDoesNotDegrade(t *testing.T) {
 	if err := d.writeEncryptedJSON(filepath.Join(d.Path, "warp.json"), structs.WarpRecord{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	d.invalidateWarpCache()
 	if _, _, err := d.LoadWarp(); err == nil || d.Status().State != "ok" {
 		t.Fatalf("expected non-degrading error, err=%v state=%s", err, d.Status().State)
 	}
@@ -255,6 +258,7 @@ func TestWarpUpdateSemanticsAndErrors(t *testing.T) {
 	// Corrupt existing warp.json must not invoke fn and must leave file untouched.
 	corrupt := []byte(`{"ciphertext":123}`)
 	writeWarpRaw(t, d, corrupt)
+	d.invalidateWarpCache()
 	called = false
 	err = d.UpdateWarp(func(r *structs.WarpRecord) (bool, error) {
 		called = true
@@ -269,7 +273,6 @@ func TestWarpUpdateSemanticsAndErrors(t *testing.T) {
 	}
 
 	// Valid write through UpdateWarp.
-	writeWarpRaw(t, d, []byte(`{"ciphertext":123}`)) // still corrupt; delete first
 	if err := d.DeleteWarp(); err != nil {
 		t.Fatal(err)
 	}
@@ -416,6 +419,10 @@ func TestWarpSnapshotHardlinkSafetyAndRestore(t *testing.T) {
 	if err := d.SaveWarp(recNew); err != nil {
 		t.Fatal(err)
 	}
+	// Populate the WARP cache with recNew; restore must invalidate it.
+	if cached, found, err := d.LoadWarp(); err != nil || !found || cached.Profile.Endpoint != profNew.Endpoint {
+		t.Fatalf("pre-restore LoadWarp = (%+v, %v, %v)", cached, found, err)
+	}
 
 	// Snapshot's hardlinked copy must still decrypt to recOld (SaveWarp uses atomic rename).
 	snapPath := filepath.Join(d.backupsDir(), "db-"+day, "warp.json")
@@ -452,4 +459,175 @@ func TestWarpSnapshotHardlinkSafetyAndRestore(t *testing.T) {
 	if err != nil || !found || got.Profile.Endpoint != profOld.Endpoint {
 		t.Fatalf("restored warp.json = (%+v, %v, %v), want endpoint %q", got, found, err, profOld.Endpoint)
 	}
+}
+
+func TestWarpCacheCachedLoadsAndInvalidation(t *testing.T) {
+	t.Run("repeated load does not re-read external file changes", func(t *testing.T) {
+		d := newTestDB(t)
+		want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+		if err := d.SaveWarp(want); err != nil {
+			t.Fatal(err)
+		}
+		if got, found, err := d.LoadWarp(); err != nil || !found || got.Profile.Endpoint != want.Profile.Endpoint {
+			t.Fatalf("LoadWarp = (%+v, %v, %v)", got, found, err)
+		}
+		// External corruption while cached must not be observed until an
+		// API mutation or restart invalidates the cache.
+		writeWarpRaw(t, d, []byte(`{"ciphertext":123}`))
+		if got, found, err := d.LoadWarp(); err != nil || !found || got.Profile.Endpoint != want.Profile.Endpoint {
+			t.Fatalf("cached LoadWarp = (%+v, %v, %v), want cached record", got, found, err)
+		}
+
+		next := want
+		next.Profile.KeepAlive = 30
+		if err := d.SaveWarp(next); err != nil {
+			t.Fatal(err)
+		}
+		if got, found, err := d.LoadWarp(); err != nil || !found || got.Profile.KeepAlive != 30 {
+			t.Fatalf("LoadWarp after Save = (%+v, %v, %v), want KeepAlive=30", got, found, err)
+		}
+	})
+
+	t.Run("LoadWarp returns deep copies", func(t *testing.T) {
+		d := newTestDB(t)
+		want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+		want.Profile.Addresses = append(want.Profile.Addresses, "192.0.2.1/32")
+		want.Profile.Reserved = []byte{1, 2, 3}
+		want.Profile.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
+		if err := d.SaveWarp(want); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := d.LoadWarp()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.Profile.Addresses[0] = "mutated"
+		got.Profile.Reserved[0] = 9
+		got.Profile.AllowedIPs[0] = "mutated"
+		again, _, err := d.LoadWarp()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.Profile.Addresses[0] != want.Profile.Addresses[0] {
+			t.Fatalf("Addresses leaked mutation: %v", again.Profile.Addresses)
+		}
+		if again.Profile.Reserved[0] != 1 {
+			t.Fatalf("Reserved leaked mutation: %v", again.Profile.Reserved)
+		}
+		if again.Profile.AllowedIPs[0] != want.Profile.AllowedIPs[0] {
+			t.Fatalf("AllowedIPs leaked mutation: %v", again.Profile.AllowedIPs)
+		}
+	})
+
+	t.Run("UpdateWarp failed callback cannot mutate cached slices", func(t *testing.T) {
+		d := newTestDB(t)
+		want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+		want.Profile.Reserved = []byte{1, 2, 3}
+		if err := d.SaveWarp(want); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := d.LoadWarp(); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := errors.New("stop")
+		err := d.UpdateWarp(func(r *structs.WarpRecord) (bool, error) {
+			r.Profile.Addresses[0] = "mutated"
+			r.Profile.Reserved[0] = 9
+			return true, sentinel
+		})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("UpdateWarp err = %v, want sentinel", err)
+		}
+		got, found, err := d.LoadWarp()
+		if err != nil || !found {
+			t.Fatalf("LoadWarp after failed UpdateWarp = (%+v, %v, %v)", got, found, err)
+		}
+		if got.Profile.Addresses[0] != want.Profile.Addresses[0] || got.Profile.Reserved[0] != 1 {
+			t.Fatalf("failed UpdateWarp mutated cache: %+v", got.Profile)
+		}
+	})
+
+	t.Run("DeleteWarp invalidates cached record and missing state", func(t *testing.T) {
+		d := newTestDB(t)
+		want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+		if err := d.SaveWarp(want); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := d.LoadWarp(); err != nil || !found {
+			t.Fatalf("LoadWarp = found %v err %v", found, err)
+		}
+		if err := d.DeleteWarp(); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := d.LoadWarp(); err != nil || found {
+			t.Fatalf("LoadWarp after DeleteWarp = found %v err %v, want absent", found, err)
+		}
+		// Invalidate an absent cached state too: external file appears and is
+		// ignored until an explicit mutation.
+		writeWarpRaw(t, d, []byte(`{"ciphertext":123}`))
+		if _, found, err := d.LoadWarp(); err != nil || found {
+			t.Fatalf("cached absent LoadWarp = found %v err %v", found, err)
+		}
+		if err := d.DeleteWarp(); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := d.LoadWarp(); err != nil || found {
+			t.Fatalf("LoadWarp after DeleteWarp of corrupt file = found %v err %v", found, err)
+		}
+	})
+
+	t.Run("decrypt error is cached until clear or invalidate", func(t *testing.T) {
+		d := newTestDB(t)
+		want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+		if err := d.SaveWarp(want); err != nil {
+			t.Fatal(err)
+		}
+		writeWarpRaw(t, d, []byte(`{"ciphertext":"AAAA"}`))
+		d.invalidateWarpCache()
+		if _, _, err := d.LoadWarp(); err == nil {
+			t.Fatal("expected decrypt error")
+		}
+		if d.Status().State != "read-only" {
+			t.Fatalf("Status = %q, want read-only", d.Status().State)
+		}
+
+		// Replace the file with a valid wrapper externally: the cached error
+		// must persist until the cache is invalidated.
+		plain, _ := json.Marshal(want)
+		ct, err := crypto.EncryptToBase64(plain, d.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapper, _ := json.Marshal(map[string]string{"ciphertext": ct})
+		writeWarpRaw(t, d, wrapper)
+		if _, _, err := d.LoadWarp(); err == nil {
+			t.Fatal("cached decrypt error was not preserved")
+		}
+
+		if err := d.DeleteWarp(); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := d.LoadWarp(); err != nil || found {
+			t.Fatalf("LoadWarp after clear = found %v err %v, want absent without error", found, err)
+		}
+		if d.Status().State != "read-only" {
+			t.Fatal("DeleteWarp must keep degraded flag until restart/restore")
+		}
+	})
+
+	t.Run("Initialize resets cached state", func(t *testing.T) {
+		d := newTestDB(t)
+		want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+		if err := d.SaveWarp(want); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := d.LoadWarp(); err != nil || !found {
+			t.Fatalf("LoadWarp = found %v err %v", found, err)
+		}
+		writeWarpRaw(t, d, []byte(`{"ciphertext":123}`))
+		d.Initialize()
+		if _, found, err := d.LoadWarp(); err == nil || found {
+			t.Fatalf("LoadWarp after Initialize with corrupt file = found %v err %v, want error", found, err)
+		}
+	})
 }

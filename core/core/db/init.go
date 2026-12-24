@@ -9,6 +9,7 @@ import (
 )
 
 func (db *DB) Initialize() {
+	db.invalidateWarpCache()
 	if db.Path == "" {
 		db.Path = filepath.Join(utils.DataDir(), "db")
 		// Keep the production key outside the database directory so a

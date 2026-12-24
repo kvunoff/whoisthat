@@ -12,6 +12,30 @@ import (
 	"whoisthat-core/structs"
 )
 
+type warpCacheState struct {
+	loaded bool
+	record structs.WarpRecord
+	found  bool
+	err    error
+}
+
+func cloneWarpRecord(record structs.WarpRecord) structs.WarpRecord {
+	record.Profile.Addresses = append([]string(nil), record.Profile.Addresses...)
+	record.Profile.Reserved = append([]byte(nil), record.Profile.Reserved...)
+	record.Profile.AllowedIPs = append([]string(nil), record.Profile.AllowedIPs...)
+	return record
+}
+
+func (db *DB) invalidateWarpCacheLocked() {
+	db.warpCache = warpCacheState{}
+}
+
+func (db *DB) invalidateWarpCache() {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.invalidateWarpCacheLocked()
+}
+
 func (db *DB) warpFilePath() string {
 	return filepath.Join(db.Path, "warp.json")
 }
@@ -24,6 +48,21 @@ func (db *DB) LoadWarp() (record structs.WarpRecord, found bool, err error) {
 }
 
 func (db *DB) loadWarpLocked() (structs.WarpRecord, bool, error) {
+	if !db.warpCache.loaded {
+		rec, found, err := db.readWarpLocked()
+		db.warpCache = warpCacheState{loaded: true, err: err}
+		if err == nil {
+			db.warpCache.record = cloneWarpRecord(rec)
+			db.warpCache.found = found
+		}
+	}
+	if db.warpCache.err != nil {
+		return structs.WarpRecord{}, false, db.warpCache.err
+	}
+	return cloneWarpRecord(db.warpCache.record), db.warpCache.found, nil
+}
+
+func (db *DB) readWarpLocked() (structs.WarpRecord, bool, error) {
 	data, err := os.ReadFile(db.warpFilePath())
 	if os.IsNotExist(err) {
 		return structs.WarpRecord{}, false, nil
@@ -74,6 +113,9 @@ func (db *DB) SaveWarp(record structs.WarpRecord) error {
 }
 
 func (db *DB) saveWarpLocked(record structs.WarpRecord) error {
+	// Invalidate on every write attempt so a failed/partial write cannot leave
+	// a stale cached record behind.
+	db.invalidateWarpCacheLocked()
 	if err := warp.ValidateWarpProfile(&record.Profile); err != nil {
 		return fmt.Errorf("invalid warp profile: %w", err)
 	}
@@ -101,6 +143,9 @@ func (db *DB) DeleteWarp() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
+	// Invalidate before removing/fsyncing so even a failed fsync cannot leave a
+	// stale cached record; the next Load re-reads the on-disk state.
+	db.invalidateWarpCacheLocked()
 	err := os.Remove(db.warpFilePath())
 	if os.IsNotExist(err) {
 		return nil
