@@ -13,10 +13,13 @@ pub enum SettingsId {
     Autostart,
     Theme,
     ShowIp,
+    Terminal,
     VerboseTuiLog,
     LogLevel,
+    CoreLogLevel,
     TunName,
     KillSwitch,
+    ForceKillSwitch,
     SplitTunnel,
     TestMethod,
     TestSamples,
@@ -29,6 +32,11 @@ pub enum SettingsId {
     ResetHwid,
     UserAgent,
     CheckUpdates,
+    CheckUpdatesNow,
+    TuiVersion,
+    CoreVersion,
+    SkippedVersion,
+    ClearSkippedVersion,
     FragmentEnabled,
     FragmentPackets,
     FragmentLength,
@@ -302,6 +310,19 @@ pub static REGISTRY: &[SettingDef] = &[
         hook: Hook::ShowIp,
     },
     SettingDef {
+        id: SettingsId::Terminal,
+        section: SectionId::Appearance,
+        group: GroupId::Display,
+        label: "Terminal",
+        description: "Terminal command used by the desktop launcher (empty = auto-detect).",
+        default_value: Some(""),
+        kind: Kind::Editable,
+        source: Source::Local,
+        cli_key: "terminal",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
         id: SettingsId::VerboseTuiLog,
         section: SectionId::Logging,
         group: GroupId::Levels,
@@ -328,6 +349,19 @@ pub static REGISTRY: &[SettingDef] = &[
         hook: Hook::Logging,
     },
     SettingDef {
+        id: SettingsId::CoreLogLevel,
+        section: SectionId::Logging,
+        group: GroupId::Levels,
+        label: "Core log level",
+        description: "Minimum log severity for the core (empty = inherit TUI log level).",
+        default_value: None,
+        kind: Kind::Cycle,
+        source: Source::Local,
+        cli_key: "core-log-level",
+        options: LOG_LEVELS,
+        hook: Hook::Logging,
+    },
+    SettingDef {
         id: SettingsId::TunName,
         section: SectionId::Network,
         group: GroupId::Interface,
@@ -350,6 +384,19 @@ pub static REGISTRY: &[SettingDef] = &[
         kind: Kind::Toggle,
         source: Source::Core,
         cli_key: "kill-switch",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::ForceKillSwitch,
+        section: SectionId::Network,
+        group: GroupId::LeakProtection,
+        label: "Force remove kill-switch rules",
+        description: "Best-effort removal when firewall state cannot be inspected.",
+        default_value: None,
+        kind: Kind::Action,
+        source: Source::Core,
+        cli_key: "",
         options: &[],
         hook: Hook::None,
     },
@@ -508,6 +555,71 @@ pub static REGISTRY: &[SettingDef] = &[
         cli_key: "check-updates",
         options: &[],
         hook: Hook::CheckUpdates,
+    },
+    SettingDef {
+        id: SettingsId::CheckUpdatesNow,
+        section: SectionId::StartupUpdates,
+        group: GroupId::Updates,
+        label: "Check for updates now",
+        description: "Query GitHub immediately for a newer stable release.",
+        default_value: None,
+        kind: Kind::Action,
+        source: Source::Local,
+        cli_key: "",
+        options: &[],
+        hook: Hook::CheckUpdates,
+    },
+    SettingDef {
+        id: SettingsId::TuiVersion,
+        section: SectionId::StartupUpdates,
+        group: GroupId::Updates,
+        label: "TUI version",
+        description: "Version of the installed whoisthat client.",
+        default_value: None,
+        kind: Kind::Display,
+        source: Source::Local,
+        cli_key: "",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::CoreVersion,
+        section: SectionId::StartupUpdates,
+        group: GroupId::Updates,
+        label: "Core version",
+        description: "Version reported by the running core.",
+        default_value: None,
+        kind: Kind::Display,
+        source: Source::Core,
+        cli_key: "",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::SkippedVersion,
+        section: SectionId::StartupUpdates,
+        group: GroupId::Updates,
+        label: "Skipped version",
+        description: "Release you asked not to be reminded about.",
+        default_value: None,
+        kind: Kind::Display,
+        source: Source::Local,
+        cli_key: "",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::ClearSkippedVersion,
+        section: SectionId::StartupUpdates,
+        group: GroupId::Updates,
+        label: "Clear skipped version",
+        description: "Forget the skipped release and allow its update prompt again.",
+        default_value: None,
+        kind: Kind::Action,
+        source: Source::Local,
+        cli_key: "",
+        options: &[],
+        hook: Hook::None,
     },
     SettingDef {
         id: SettingsId::FragmentEnabled,
@@ -912,8 +1024,8 @@ mod tests {
 
     #[test]
     fn registry_has_all_rows() {
-        assert_eq!(REGISTRY.len(), 35);
-        assert_eq!(ids().len(), 35);
+        assert_eq!(REGISTRY.len(), 43);
+        assert_eq!(ids().len(), 43);
     }
 
     fn ids() -> Vec<SettingsId> {
@@ -936,7 +1048,11 @@ mod tests {
             assert!(!d.description.is_empty(), "{:?} has no description", d.id);
             assert!(!d.description.chars().any(char::is_control));
             if matches!(d.kind, Kind::Toggle | Kind::Cycle) {
-                assert!(d.default_value.is_some(), "{:?} needs a default", d.id);
+                assert!(
+                    d.default_value.is_some() || d.id == SettingsId::CoreLogLevel,
+                    "{:?} needs a default",
+                    d.id
+                );
             }
             if d.id == SettingsId::UserAgent || d.kind == Kind::Display {
                 assert!(

@@ -165,7 +165,7 @@ pub(super) async fn handle(
                 Kind::Toggle => apply_toggle(app, cfg, def, client, logger, ip_tx).await,
                 Kind::Cycle => apply_cycle(app, cfg, def, client, logger).await,
                 Kind::Editable => apply_editable(app, def),
-                Kind::Action => apply_action(app, def).await,
+                Kind::Action => apply_action(app, def, cfg, ip_tx).await,
                 Kind::Display => {}
             }
             false
@@ -346,6 +346,25 @@ async fn apply_cycle(
                 app.msg(format!("Error: {e}"));
             }
         }
+        SettingsId::CoreLogLevel => {
+            let levels = ["error", "warn", "info", "debug", "trace"];
+            let current = if app.core_log_level.is_empty() {
+                app.log_level.as_str()
+            } else {
+                app.core_log_level.as_str()
+            };
+            let cur = levels.iter().position(|l| *l == current).unwrap_or(1);
+            let next = levels[(cur + 1) % levels.len()].to_string();
+            let saved = persist(app, cfg, |c| c.core_log_level = next.clone());
+            if saved {
+                app.core_log_level = next.clone();
+            }
+            if let Err(e) = client.set_log_level(&next).await {
+                app.msg(format!("Error: {e}"));
+            } else if saved {
+                app.msg(format!("Core log level: {next}"));
+            }
+        }
         SettingsId::Theme => {
             let next_theme = crate::ui::theme::cycle_theme();
             if persist(app, cfg, |c| c.theme = next_theme.to_string()) {
@@ -362,12 +381,21 @@ async fn apply_cycle(
             let level = app.log_level.clone();
             let saved = persist(app, cfg, |c| c.log_level = level);
             configure_logger(logger, cfg.log_enabled, &app.log_level);
-            if let Err(e) = client.set_log_level(&app.log_level).await {
-                log::warn!("failed to set core log level: {e}");
-                if saved {
-                    app.msg(format!("Core log level not applied: {e}"));
+            let core_applied = if app.core_log_level.is_empty() {
+                match client.set_log_level(&app.log_level).await {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("failed to set core log level: {e}");
+                        if saved {
+                            app.msg(format!("Core log level not applied: {e}"));
+                        }
+                        false
+                    }
                 }
-            } else if saved {
+            } else {
+                true
+            };
+            if core_applied && saved {
                 app.msg(format!("Log level: {}", app.log_level));
             }
         }
@@ -455,6 +483,7 @@ fn apply_editable(app: &mut App, def: &SettingDef) {
     }
     let input = match def.id {
         SettingsId::TunName => app.tun_name.clone(),
+        SettingsId::Terminal => app.terminal.clone(),
         SettingsId::UserAgent => app
             .hwid_info
             .as_ref()
@@ -501,7 +530,34 @@ fn apply_editable(app: &mut App, def: &SettingDef) {
     app.focus = Focus::Popup;
 }
 
-async fn apply_action(app: &mut App, def: &SettingDef) {
+pub(crate) async fn apply_autostart_choice(app: &mut App, next: Option<Backend>) {
+    let result = tokio::task::spawn_blocking(move || match next {
+        None => autostart::disable(),
+        Some(backend) => autostart::enable(backend),
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {
+            let status = autostart::status();
+            app.autostart_backend = status.backend.map(|b| b.name().to_string());
+            app.autostart_enabled = status.enabled;
+            app.autostart_available = !status.available.is_empty();
+            app.msg(match next {
+                None => "Autostart disabled".to_string(),
+                Some(backend) => format!("Autostart: {}", backend.name()),
+            });
+        }
+        Ok(Err(e)) => app.msg(format!("Error: {e}")),
+        Err(e) => app.msg(format!("Error: {e}")),
+    }
+}
+
+async fn apply_action(
+    app: &mut App,
+    def: &SettingDef,
+    cfg: &mut config::AppConfig,
+    ip_tx: &mpsc::UnboundedSender<AppEvent>,
+) {
     match def.id {
         SettingsId::WarpImport => {
             let Some(w) = app.warp.as_ref() else {
@@ -536,6 +592,10 @@ async fn apply_action(app: &mut App, def: &SettingDef) {
                 return;
             }
             let current = autostart::status();
+            if current.available.is_empty() {
+                app.msg("Autostart unavailable: no backend detected");
+                return;
+            }
             let mut order: Vec<Option<Backend>> = vec![None];
             order.extend(current.available.iter().copied().map(Some));
             let active = if current.enabled {
@@ -547,26 +607,43 @@ async fn apply_action(app: &mut App, def: &SettingDef) {
                 .iter()
                 .position(|candidate| *candidate == active)
                 .unwrap_or(0);
-            let next = order[(index + 1) % order.len()];
-            let result = tokio::task::spawn_blocking(move || match next {
-                None => autostart::disable(),
-                Some(backend) => autostart::enable(backend),
-            })
-            .await;
-            match result {
-                Ok(Ok(())) => {
-                    let status = autostart::status();
-                    app.autostart_backend = status.backend.map(|b| b.name().to_string());
-                    app.autostart_enabled = status.enabled;
-                    app.autostart_available = !status.available.is_empty();
-                    app.msg(match next {
-                        None => "Autostart disabled".to_string(),
-                        Some(backend) => format!("Autostart: {}", backend.name()),
-                    });
+            app.popup = Some(Popup::AutostartPicker { cursor: index });
+            app.focus = Focus::Popup;
+        }
+        SettingsId::CheckUpdatesNow => {
+            if std::env::var("WHOISTHAT_NO_UPDATE_CHECK").as_deref() == Ok("1") {
+                app.msg("Update check disabled by WHOISTHAT_NO_UPDATE_CHECK");
+                return;
+            }
+            let exe = std::env::current_exe().unwrap_or_default();
+            if crate::update_check::is_dev_build(&exe) {
+                app.msg("Development build: update checks are disabled");
+                return;
+            }
+            crate::update_check::spawn_manual(cfg.skipped_version.clone(), ip_tx.clone());
+            app.msg("Checking for updates...");
+        }
+        SettingsId::ClearSkippedVersion => {
+            if app.skipped_version.is_empty() {
+                app.msg("No skipped version");
+                return;
+            }
+            match config::update_config(|c| c.skipped_version.clear()) {
+                Ok(updated) => {
+                    *cfg = updated;
+                    app.skipped_version.clear();
+                    app.msg("Skipped version cleared");
                 }
-                Ok(Err(e)) => app.msg(format!("Error: {e}")),
                 Err(e) => app.msg(format!("Error: {e}")),
             }
+        }
+        SettingsId::ForceKillSwitch => {
+            if !app.kill_switch_enabled && !app.kill_switch_armed {
+                app.msg("Kill-switch is not enabled");
+                return;
+            }
+            app.popup = Some(Popup::ConfirmForceKillSwitch);
+            app.focus = Focus::Popup;
         }
         SettingsId::ResetHwid => {
             app.popup = Some(Popup::ConfirmResetHwid);
@@ -742,12 +819,14 @@ mod tests {
     #[tokio::test]
     async fn warp_actions_open_import_and_clear_popups() {
         let (_client, _client_read, _peer_read) = fake_client();
+        let mut cfg = config::AppConfig::default();
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
         let mut app = make_app();
         let import_def = registry::by_id(SettingsId::WarpImport);
         let clear_def = registry::by_id(SettingsId::WarpClear);
 
         // Unsupported core: no popup, actionable message.
-        apply_action(&mut app, import_def).await;
+        apply_action(&mut app, import_def, &mut cfg, &ip_tx).await;
         assert!(app.popup.is_none());
         assert!(
             app.last_msg
@@ -756,7 +835,7 @@ mod tests {
         );
 
         app.warp = Some(warp(false));
-        apply_action(&mut app, import_def).await;
+        apply_action(&mut app, import_def, &mut cfg, &ip_tx).await;
         assert!(matches!(app.popup, Some(Popup::WarpImport { .. })));
         assert_eq!(app.focus, Focus::Popup);
 
@@ -767,7 +846,7 @@ mod tests {
             error: "decrypt failed".into(),
             ..warp(false)
         });
-        apply_action(&mut app, import_def).await;
+        apply_action(&mut app, import_def, &mut cfg, &ip_tx).await;
         assert!(app.popup.is_none());
         assert!(
             app.last_msg
@@ -778,7 +857,7 @@ mod tests {
         app.warp = Some(warp(false));
         app.popup = None;
         app.focus = Focus::RightPanel;
-        apply_action(&mut app, clear_def).await;
+        apply_action(&mut app, clear_def, &mut cfg, &ip_tx).await;
         assert!(matches!(app.popup, Some(Popup::ConfirmClearWarp)));
         assert_eq!(app.focus, Focus::Popup);
 
@@ -788,7 +867,7 @@ mod tests {
             configured: false,
             ..warp(false)
         });
-        apply_action(&mut app, clear_def).await;
+        apply_action(&mut app, clear_def, &mut cfg, &ip_tx).await;
         assert!(app.popup.is_none());
         assert!(
             app.last_msg
@@ -799,7 +878,7 @@ mod tests {
 
     #[tokio::test]
     async fn compact_activation_at_70_columns_edits_the_visible_row() {
-        let (client, _client_read, _peer_read) = fake_client();
+        let (client, _client_read, mut peer_read) = fake_client();
         let (logger, log_path) = crate::logger::tmp_logger("settings-compact-70");
         let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
         let mut app = make_app();
@@ -807,9 +886,16 @@ mod tests {
         app.tab = ActiveTab::Settings;
         app.focus = Focus::LeftPanel;
         app.last_area = ratatui::layout::Rect::new(0, 0, 70, 30);
+        app.hwid_info = Some(crate::core_client::protocol::HwidData {
+            enabled: true,
+            hwid: "test".into(),
+            user_agent: "test".into(),
+            platform: String::new(),
+            kernel: String::new(),
+            model: String::new(),
+        });
         app.settings_state.compact_cursor =
-            crate::ui::settings::value_index(SettingsId::CheckUpdates);
-        let initial = app.check_updates;
+            crate::ui::settings::value_index(SettingsId::HwidEnabled);
 
         handle(
             AppAction::SettingsActivate,
@@ -821,7 +907,12 @@ mod tests {
         )
         .await;
 
-        assert_eq!(app.check_updates, !initial);
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for set-hwid")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-hwid");
+        assert_eq!(msg.data["enabled"], false);
         assert_eq!(app.settings_state.tree_cursor, 1);
         std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
     }
@@ -922,10 +1013,12 @@ mod tests {
 
     #[tokio::test]
     async fn reset_hwid_action_opens_confirmation_popup() {
-        let (client, _client_read, mut peer_read) = fake_client();
+        let (_client, _client_read, mut peer_read) = fake_client();
+        let mut cfg = config::AppConfig::default();
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
         let mut app = make_app();
         let def = registry::by_id(SettingsId::ResetHwid);
-        apply_action(&mut app, def).await;
+        apply_action(&mut app, def, &mut cfg, &ip_tx).await;
         assert!(matches!(app.popup, Some(Popup::ConfirmResetHwid)));
         assert_eq!(app.focus, Focus::Popup);
         assert!(
@@ -933,6 +1026,5 @@ mod tests {
                 .await
                 .is_err()
         );
-        let _ = client;
     }
 }

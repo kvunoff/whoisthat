@@ -280,7 +280,12 @@ pub(crate) async fn handle_core_event(
             app.msg("Core reconnected. Re-syncing state...");
             // A respawned core starts with the level from WHOISTHAT_LOG_LEVEL;
             // re-apply the current setting so a runtime change survives.
-            let _ = client.set_log_level(&cfg.log_level).await;
+            let core_level = if cfg.core_log_level.is_empty() {
+                app.log_level.clone()
+            } else {
+                cfg.core_log_level.clone()
+            };
+            let _ = client.set_log_level(&core_level).await;
             let _ = client.get_application_state().await;
             let _ = client.get_routing(0).await;
         }

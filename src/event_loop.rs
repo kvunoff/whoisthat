@@ -15,6 +15,7 @@ pub(crate) enum AppEvent {
     PublicIp(String),
     PublicIpv6(String),
     UpdateAvailable(crate::update_check::UpdateInfo),
+    UpdateCheckFinished(Result<Option<crate::update_check::UpdateInfo>, String>),
 }
 
 #[allow(clippy::too_many_arguments)]

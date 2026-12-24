@@ -162,6 +162,10 @@ value the daemon actually ended up with. `kill-switch=true armed=false` means
 the intent is stored but traffic is not currently protected; check `core.log`
 and `whoisthat doctor`.
 
+In the TUI, the same best-effort recovery is **Network → Leak protection →
+Force remove kill-switch rules**: it asks for confirmation and sends the
+equivalent `set-kill-switch` with `force: true`.
+
 ## Stopping the daemon
 
 The rules deliberately survive `whoisthat core stop` and a systemd unit stop:

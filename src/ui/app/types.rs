@@ -89,6 +89,12 @@ pub enum Popup {
     ConfirmClearWarp,
     /// Destructive action: rotate the device HWID.
     ConfirmResetHwid,
+    /// Choose an autostart backend (off + detected backends).
+    AutostartPicker {
+        cursor: usize,
+    },
+    /// Destructive action: force-remove kill-switch rules without inspection.
+    ConfirmForceKillSwitch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
