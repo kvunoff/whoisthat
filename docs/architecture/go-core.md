@@ -95,14 +95,21 @@ connection changes so two clients cannot race the Xray/TUN transition.
   masks win and only missing directions are filled. When WARP is enabled,
   `mainproxy` loads and strict-resolves the WARP endpoint before config assembly,
   appends `warp-out` via `xrayjson.ApplyWarp`, and publishes an immutable active
-  session WARP snapshot in a lock-free field after Xray `Start` succeeds.
+  session WARP snapshot in a lock-free field after Xray `Start` succeeds. A
+  core-swap reload preserves that snapshot and gates `active` with a separate
+  lock-free reloading flag so `pending` is still computed from the preserved
+  snapshot. Traffic classification takes an explicit per-session `warpApplied`
+  flag (`traffic.ClassifyOutboundsForSession`) rather than inferring WARP from
+  outbound tags in config JSON.
 - WARP overlay state (`core/core/structs/warp.go`): `lib/warp` parses and
   validates the WireGuard INI (`ValidateWarpProfile` is shared by the parser, DB
   layer and `ApplyWarp`). `db/warp.go` (`LoadWarp`, `SaveWarp`, `UpdateWarp`,
   `DeleteWarp`, all under `db.mu`) persists `WarpRecord` in strict AES-256-GCM
-  `warp.json` with no plaintext fallback. `commands/warp.go` (`SetWarp`) handles
-  `clear` before `LoadWarp`, replies request-scoped `warp-updated` and broadcasts
-  `application-state`. The `application-state.warp` builder computes `Active`
+  `warp.json` with no plaintext fallback, caches the decoded `LoadWarp` result
+  (deep-copied on return) and invalidates it on writes, `DeleteWarp`, snapshot
+  restore and `Initialize`. `commands/warp.go` (`SetWarp`) handles `clear` before
+  `LoadWarp`, replies request-scoped `warp-updated` (logging if no reply channel
+  exists) and broadcasts `application-state`. The `application-state.warp` builder computes `Active`
   and `Pending` from the saved record plus lock-free runtime snapshot (`Active`
   reads do not take `ProxyManager`'s connection mutex), and reads `warp` before
   `db_status` so a decrypt failure's `markDegraded` appears in the same frame.

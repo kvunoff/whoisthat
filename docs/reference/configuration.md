@@ -295,6 +295,14 @@ Properties of `warp.json`:
   endpoint, optional `reserved` bytes, `allowed_ips`, `mtu`, `keep_alive`).
   Keeping intent and profile in one file makes a `set-warp` toggle or import one
   atomic update.
+- **In-memory cache**: the core reads and decrypts `warp.json` once and caches
+  the decoded record (or its error) under `db.mu`; `LoadWarp` returns deep
+  copies. `SaveWarp`, `UpdateWarp`, `DeleteWarp`, database startup
+  (`Initialize`) and snapshot restore invalidate the cache, so `set-warp`,
+  `clear` and `restore-db` take effect immediately. A manual edit of
+  `warp.json` while the core is running is not observed until the core restarts
+  (or the cache is invalidated through one of those commands). The cache is
+  memory-only and never contains plaintext on disk.
 - **Encryption and writes**: AES-256-GCM wrapper `{"ciphertext": "<base64...>"}`
   with a non-empty string `ciphertext` and **no plaintext fallback**, mode
   `0600`, written atomically (temp file + `fsync` + rename + directory `fsync`).
@@ -367,9 +375,10 @@ only `warp.json` via `clear`.
    idempotent, removes only `warp.json`, and works on corrupted or undecryptable
    files and in a read-only/degraded DB. Over raw IPC, do not combine `clear` with
    `enabled` or `wireguard_config` (rejected with `set-warp-failed`).
-2. **Clear the read-only flag if decryption failed**: deleting the file does not
-   reset the DB degraded flag. Restart the core (`whoisthat core restart`) or
-   restore a database snapshot so `db_status` returns to `ok`. Then verify
+2. **Clear the read-only flag if decryption failed**: deleting the file
+   invalidates the cached WARP result, but does not reset the DB degraded flag.
+   Restart the core (`whoisthat core restart`) or restore a database snapshot so
+   `db_status` returns to `ok`. Then verify
    `db_status` before importing.
 3. **Import a valid WireGuard profile again**: run `whoisthat warp import <file>`
    and enable it with `whoisthat settings set warp on` (or over IPC `set-warp` with
@@ -395,10 +404,11 @@ means:
 - A `warp.json` **updated after today's snapshot** is replaced by rename
   (atomic write), which breaks the hardlink: today's snapshot keeps the older
   file version from snapshot time, not the new one.
-- **Restore returns the snapshot-time WARP state**: restoring a snapshot brings
-  back the `warp.json` (and saved `enabled`/profile) as it was in that snapshot —
-  or leaves no `warp.json` if none existed then. Importing a new profile right
-  after a restore overwrites the restored WARP record.
+- **Restore returns the snapshot-time WARP state**: restoring a snapshot
+  invalidates the in-memory WARP cache and brings back the `warp.json` (and
+  saved `enabled`/profile) as it was in that snapshot — or leaves no `warp.json`
+  if none existed then. Importing a new profile right after a restore overwrites
+  the restored WARP record.
 
 ## See also
 

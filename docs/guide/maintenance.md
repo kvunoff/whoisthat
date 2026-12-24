@@ -241,7 +241,10 @@ remain open by design.
 
 WARP profiles saved in `db/warp.json` are part of the encrypted database and are
 included in daily snapshots and database backups/restores (back up `db.key` too,
-or the restored `warp.json` cannot be decrypted). Keep snapshot timing in mind:
+or the restored `warp.json` cannot be decrypted). The core caches the decoded
+WARP record in memory: `set-warp`, `warp clear`, `restore-db` and a core restart
+invalidate it, but a manual edit of `warp.json` while the core is running is not
+seen until one of those happens. Keep snapshot timing in mind:
 
 - Snapshots are taken at core startup, at most once per day; an existing snapshot
   for today is normally kept on same-day restarts.
@@ -257,7 +260,9 @@ or the restored `warp.json` cannot be decrypted). Keep snapshot timing in mind:
 - Restoring a snapshot returns `warp.json` (and its saved `enabled` intent and
   profile) **as of that snapshot's time** — rolling back a newer profile or
   enabled toggle made after that snapshot, and leaving no `warp.json` if none
-  existed then. After a core restart following restore, you can re-import or
+  existed then. Restore invalidates the cached WARP record and clears the
+  read-only/degraded DB flag on success, so the restored state is visible
+  immediately. After a core restart following restore, you can re-import or
   re-toggle WARP. Hardlink and staging internals are in
   [Data & Encryption](/architecture/data-and-encryption#snapshots-and-restore).
 
@@ -352,7 +357,8 @@ To discard just the broken WARP profile without touching profiles or groups, run
    undecryptable file and in a `read-only` database, and is safe to repeat.
 2. If `db_status` became `read-only` from a decryption error, **restart the core**
    (`whoisthat core restart`) or restore a database snapshot — `clear` removes
-   the file but does not clear the core's read-only flag by itself.
+   the file and invalidates the cached WARP error, but does not clear the core's
+   read-only flag by itself.
 3. Once `db_status` is `ok`, import a fresh WARP WireGuard config with
    `whoisthat warp import <file>` (and enable with `whoisthat settings set warp on`,
    or IPC `set-warp` with `wireguard_config` and `enabled: true`). Full field and

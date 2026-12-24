@@ -464,8 +464,8 @@ WireGuard config.
 | Field | JSON type | Presence | Meaning |
 | :--- | :--- | :--- | :--- |
 | `enabled` | bool | Required | Saved intent stored in `warp.json` (`WarpRecord.Enabled`). |
-| `active` | bool | `omitempty` | WARP is applied in the current Xray session: lock-free runtime snapshot present **and** `connection-status.connection == "connected"`. |
-| `pending` | bool | `omitempty` | Saved config differs from the active session snapshot and needs a new `connect` to take effect. |
+| `active` | bool | `omitempty` | WARP is applied in the current Xray session: lock-free runtime snapshot present, `connection-status.connection == "connected"`, and not mid core-swap reload. |
+| `pending` | bool | `omitempty` | Saved config differs from the preserved session snapshot and needs a new `connect` to take effect. |
 | `configured` | bool | Required | A valid WARP profile is saved and loaded without error. |
 | `endpoint` | string | `omitempty` | Saved endpoint from the original profile (original `host:port`, for display — not the resolved IP). |
 | `addresses` | string[] | `omitempty` | Saved interface addresses (`Address` values). |
@@ -475,21 +475,27 @@ WireGuard config.
 `pending` formula:
 
 - When `connection-status.connection != "connected"`, `pending` is `false`.
-- When connected, `pending` is `saved.Enabled != activeBool ||
-  (saved.Enabled && activeBool && savedRecord != activeRecord)`, where
-  `activeBool` is whether the active WARP snapshot is applied in the session and
-  `savedRecord != activeRecord` compares the **original `WarpRecord`** (`Enabled`
+- When connected, `pending` is `saved.Enabled != hasSnapshot ||
+  (saved.Enabled && hasSnapshot && savedRecord != snapshotRecord)`, where
+  `hasSnapshot` is whether the session still holds its `connect`-time WARP
+  snapshot (preserved across a reload core swap) and
+  `savedRecord != snapshotRecord` compares the **original `WarpRecord`** (`Enabled`
   and `Profile`), not the resolved endpoint.
 - Examples: connected without WARP and then saved `enabled: true` → `pending`
   `true`; connected with WARP and then replacing the profile or saving
   `enabled: false` → `pending` `true`; saved domain endpoint resolved to a
   literal `ip:port` in the active session → `pending` `false`.
+- During a reload core swap `active` is `false` while the snapshot is still
+  present: a matching saved record keeps `pending: false`; a genuine saved
+  change keeps `pending: true` during the swap.
 
 `active` and lazy handshake caveat: `active` is published after Xray `Start`
-succeeds (before status becomes `connected`) and cleared on stop/disconnect,
-unexpected Xray exit, failed `connect` after the old core stopped, and failed
-reload `Start` after the core stopped. A TUN activation failure before the core
-swap leaves base Xray running in proxy mode with WARP `active: true`. WireGuard
+succeeds (before status becomes `connected`) and is `false` during a core-swap
+reload (gated by the lock-free reload flag); the snapshot is kept across the
+swap. `active` is cleared on stop/disconnect, unexpected Xray exit, failed
+`connect` after the old core stopped, and failed reload `Start` after the core
+stopped. A TUN activation failure before the core swap leaves base Xray running
+in proxy mode with WARP `active: true`. WireGuard
 handshakes happen lazily on first traffic, so `active: true` and `connected` do
 **not** prove a completed WARP handshake or working WARP traffic (and there is
 no handshake health check in stage 1). Reads of `active` are lock-free:
