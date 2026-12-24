@@ -631,3 +631,26 @@ func TestWarpCacheCachedLoadsAndInvalidation(t *testing.T) {
 		}
 	})
 }
+
+func TestWarpDeleteFsyncErrorStillInvalidatesCache(t *testing.T) {
+	d := newTestDB(t)
+	want := structs.WarpRecord{Enabled: true, Profile: validWarpProfile()}
+	if err := d.SaveWarp(want); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := d.LoadWarp(); err != nil || !found {
+		t.Fatalf("LoadWarp cache seed = found %v err %v", found, err)
+	}
+	oldFsync := fsyncDirFn
+	fsyncDirFn = func(string) error { return errors.New("synthetic fsync failure") }
+	t.Cleanup(func() { fsyncDirFn = oldFsync })
+
+	if err := d.DeleteWarp(); err == nil {
+		t.Fatal("DeleteWarp must surface fsync error")
+	}
+	// The cache must be invalidated even though fsync failed: the file is gone
+	// and the next LoadWarp re-reads the disk state instead of returning stale data.
+	if rec, found, err := d.LoadWarp(); err != nil || found || rec.Enabled {
+		t.Fatalf("LoadWarp after failed fsync = (%+v, %v, %v), want absent", rec, found, err)
+	}
+}

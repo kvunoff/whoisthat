@@ -153,5 +153,5 @@ func (db *DB) DeleteWarp() error {
 	if err != nil {
 		return err
 	}
-	return fsyncDir(db.Path)
+	return fsyncDirFn(db.Path)
 }
