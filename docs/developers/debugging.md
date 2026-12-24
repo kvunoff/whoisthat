@@ -21,6 +21,8 @@ Start with logs, then inspect the socket and kernel state. For runtime diagnosti
 
 Both components write `YYYY/MM/DD HH:MM:SS [LEVEL] message` (no fractional seconds, so older clients can still parse `core.log`).
 
+Normal IPC client disconnects (`EOF`, connection reset, or a closed socket, including before the TCP `hello` handshake) are debug-level records; warnings are reserved for unexpected read/parse failures and real failures.
+
 ---
 
 ## Runtime debugging and inspection
