@@ -57,6 +57,10 @@ pub async fn run(raw_args: &[String]) -> Outcome {
         return Outcome::Exit(2);
     };
 
+    if let (_, Some(problem)) = crate::config::load_config_with_status() {
+        eprintln!("whoisthat: warning: {problem}");
+    }
+
     if crate::platform::started_via_privilege_wrapper() && !is_read_only(&cmd) {
         eprintln!(
             "whoisthat: run as your normal user, not via sudo/pkexec (root-owned config, lifecycle markers and cgroup state would break)"

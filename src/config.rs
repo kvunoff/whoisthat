@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -457,53 +459,241 @@ pub fn data_dir() -> PathBuf {
         })
 }
 
-pub fn config_path() -> PathBuf {
-    config_dir().join("config.toml")
+/// What went wrong while loading `config.toml` without overwriting it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigProblem {
+    ParseError(String),
+    ReadError(String),
+    UnknownKeys(Vec<String>),
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_path();
+impl ConfigProblem {
+    /// Parse/read errors mean the in-memory config is defaults, not the file.
+    pub fn is_fatal(&self) -> bool {
+        matches!(self, Self::ParseError(_) | Self::ReadError(_))
+    }
+}
+
+impl std::fmt::Display for ConfigProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ParseError(e) => write!(
+                f,
+                "config.toml is invalid ({e}); using defaults and leaving the file untouched"
+            ),
+            Self::ReadError(e) => {
+                write!(f, "cannot read config.toml ({e}); using defaults")
+            }
+            Self::UnknownKeys(keys) => {
+                write!(f, "unknown config.toml keys ignored: {}", keys.join(", "))
+            }
+        }
+    }
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_file_name("config.toml.bak")
+}
+
+fn known_config_keys() -> std::collections::BTreeSet<String> {
+    let text = toml::to_string_pretty(&AppConfig::default()).unwrap_or_default();
+    match text.parse::<toml_edit::DocumentMut>() {
+        Ok(doc) => doc
+            .as_table()
+            .iter()
+            .map(|(key, _)| key.to_string())
+            .collect(),
+        Err(_) => std::collections::BTreeSet::new(),
+    }
+}
+
+fn unknown_config_keys(content: &str) -> Option<Vec<String>> {
+    let doc: toml_edit::DocumentMut = content.parse().ok()?;
+    let known = known_config_keys();
+    let unknown: Vec<String> = doc
+        .as_table()
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .filter(|key| !known.contains(key))
+        .collect();
+    (!unknown.is_empty()).then_some(unknown)
+}
+
+fn load_config_from(path: &Path) -> (AppConfig, Option<ConfigProblem>) {
     let existed = path.exists();
     if existed {
-        match std::fs::read_to_string(&path) {
-            Ok(content) => match toml::from_str(&content) {
-                Ok(config) => return config,
+        match std::fs::read_to_string(path) {
+            Ok(content) => match toml::from_str::<AppConfig>(&content) {
+                Ok(config) => {
+                    let problem = unknown_config_keys(&content).map(ConfigProblem::UnknownKeys);
+                    return (config, problem);
+                }
                 Err(e) => {
                     log::warn!(
-                        "Failed to parse config: {}, backing up and using defaults",
+                        "Failed to parse config: {}, using defaults (file left untouched)",
                         e
                     );
-                    let bak = path.with_file_name("config.toml.bak");
-                    let _ = std::fs::copy(&path, &bak);
+                    return (
+                        AppConfig::default(),
+                        Some(ConfigProblem::ParseError(e.to_string())),
+                    );
                 }
             },
             Err(e) => {
                 log::warn!("Failed to read config: {}, using defaults", e);
+                return (
+                    AppConfig::default(),
+                    Some(ConfigProblem::ReadError(e.to_string())),
+                );
             }
         }
     }
     let default = AppConfig::default();
     if !existed {
-        save_config(&default);
+        let _ = save_config_at(path, &default);
     }
-    default
+    (default, None)
 }
 
-/// Serialize and atomically write the config to `path`.
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+pub fn load_config() -> AppConfig {
+    load_config_from(&config_path()).0
+}
+
+/// Like [`load_config`], but also reports parse/read errors and unknown keys so
+/// the TUI and CLI can warn instead of silently resetting settings.
+pub fn load_config_with_status() -> (AppConfig, Option<ConfigProblem>) {
+    load_config_from(&config_path())
+}
+
+/// Return the last known good backup if it still parses.
+pub fn load_config_backup() -> Option<AppConfig> {
+    let content = std::fs::read_to_string(backup_path(&config_path())).ok()?;
+    toml::from_str::<AppConfig>(&content).ok()
+}
+
+/// Restore `config.toml` from its last known good backup.
+pub fn restore_config_backup() -> io::Result<AppConfig> {
+    restore_backup_at(&config_path())
+}
+
+fn restore_backup_at(path: &Path) -> io::Result<AppConfig> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let _lock = lock_config_dir(dir)?;
+    let content = std::fs::read_to_string(backup_path(path))?;
+    let cfg: AppConfig =
+        toml::from_str(&content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_atomic(path, content.as_bytes())?;
+    Ok(cfg)
+}
+
+struct ConfigLock {
+    file: std::fs::File,
+}
+
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        // Closing the file also releases flock; explicit unlock is clearer.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+fn lock_config_dir(dir: &Path) -> io::Result<ConfigLock> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("config.toml.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    loop {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(err);
+    }
+    Ok(ConfigLock { file })
+}
+
+/// Read-modify-write `config.toml` under an advisory lock so concurrent TUI and
+/// CLI changes to different fields do not clobber each other. Refuses to write
+/// over an invalid file.
+pub fn update_config<F: FnOnce(&mut AppConfig)>(f: F) -> io::Result<AppConfig> {
+    update_config_at(&config_path(), f)
+}
+
+fn update_config_at<F: FnOnce(&mut AppConfig)>(path: &Path, f: F) -> io::Result<AppConfig> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let _lock = lock_config_dir(dir)?;
+    let (mut cfg, problem) = load_config_from(path);
+    if let Some(problem) = problem
+        && problem.is_fatal()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            problem.to_string(),
+        ));
+    }
+    f(&mut cfg);
+    save_config_at(path, &cfg)?;
+    Ok(cfg)
+}
+
+/// Update known keys in an existing TOML document, keeping comments, order,
+/// unknown keys and untouched values.
+fn render_config_preserving(existing: &str, cfg: &AppConfig) -> io::Result<String> {
+    let serialized = toml::to_string_pretty(cfg).map_err(io::Error::other)?;
+    if existing.trim().is_empty() {
+        return Ok(serialized);
+    }
+    let Ok(new_doc) = serialized.parse::<toml_edit::DocumentMut>() else {
+        return Ok(serialized);
+    };
+    let Ok(mut doc) = existing.parse::<toml_edit::DocumentMut>() else {
+        return Ok(serialized);
+    };
+    for (key, item) in new_doc.as_table().iter() {
+        let new_item = item.clone();
+        if let Some(existing_item) = doc.as_table_mut().get_mut(key) {
+            if let (Some(old_value), Some(mut new_value)) =
+                (existing_item.as_value(), new_item.as_value().cloned())
+            {
+                *new_value.decor_mut() = old_value.decor().clone();
+                *existing_item = toml_edit::Item::Value(new_value);
+            } else {
+                *existing_item = new_item;
+            }
+        } else {
+            doc.as_table_mut().insert(key, new_item);
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// Serialize and atomically write the config to `path`. Before replacing a
+/// valid existing file, keep it as `config.toml.bak` for recovery.
 fn save_config_at(path: &std::path::Path, cfg: &AppConfig) -> std::io::Result<()> {
-    let content = toml::to_string_pretty(cfg).map_err(std::io::Error::other)?;
-    write_atomic(path, content.as_bytes())
-}
-
-pub fn save_config(cfg: &AppConfig) {
-    if let Err(e) = try_save_config(cfg) {
-        log::warn!("failed to save config: {e}");
+    let existing = std::fs::read_to_string(path).ok();
+    if let Some(old) = existing.as_deref()
+        && toml::from_str::<AppConfig>(old).is_ok()
+        && let Err(e) = write_atomic(&backup_path(path), old.as_bytes())
+    {
+        log::warn!("failed to write config backup: {e}");
     }
-}
-
-/// Like [`save_config`], but surfaces the failure so callers can tell the user.
-pub fn try_save_config(cfg: &AppConfig) -> std::io::Result<()> {
-    save_config_at(&config_path(), cfg)
+    let content = render_config_preserving(existing.as_deref().unwrap_or(""), cfg)?;
+    write_atomic(path, content.as_bytes())
 }
 
 /// Write via a temp file in the same directory and rename it into place, so a
@@ -749,5 +939,137 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parse_error_is_reported_without_overwriting_file_or_backup() {
+        let dir = tmp_dir("parse-error");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let broken = "theme = [\n";
+        fs::write(&path, broken).unwrap();
+        let good = "theme = \"dracula\"\n";
+        fs::write(dir.join("config.toml.bak"), good).unwrap();
+
+        let (cfg, problem) = load_config_from(&path);
+        assert_eq!(cfg.theme, default_theme());
+        assert!(matches!(problem, Some(ConfigProblem::ParseError(_))));
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        assert_eq!(
+            fs::read_to_string(dir.join("config.toml.bak")).unwrap(),
+            good,
+            "existing good backup must not be replaced by the broken file"
+        );
+        assert!(update_config_at(&path, |c| c.show_ip = false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unknown_keys_warn_and_survive_updates_with_comments() {
+        let dir = tmp_dir("preserve");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let original = "\
+# keep this comment
+theme = \"dracula\" # inline comment
+show_ip = false
+future_key = 42
+";
+        fs::write(&path, original).unwrap();
+
+        let (cfg, problem) = load_config_from(&path);
+        assert_eq!(cfg.theme, "dracula");
+        assert!(!cfg.show_ip);
+        assert_eq!(
+            problem,
+            Some(ConfigProblem::UnknownKeys(vec!["future_key".into()]))
+        );
+
+        let updated = update_config_at(&path, |c| c.show_ip = true).unwrap();
+        assert!(updated.show_ip);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# keep this comment"), "{text}");
+        assert!(
+            text.contains("theme = \"dracula\" # inline comment"),
+            "{text}"
+        );
+        assert!(text.contains("future_key = 42"), "{text}");
+        assert!(text.contains("show_ip = true"), "{text}");
+        assert_eq!(
+            fs::read_to_string(backup_path(&path)).unwrap(),
+            original,
+            "backup keeps the previous valid file"
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn restore_backup_returns_previous_valid_config() {
+        let dir = tmp_dir("restore");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let original = "theme = \"tokyo-night\"\nshow_ip = false\n";
+        fs::write(&path, original).unwrap();
+        update_config_at(&path, |c| c.show_ip = true).unwrap();
+        fs::write(&path, "theme = [\n").unwrap();
+
+        let restored = restore_backup_at(&path).unwrap();
+        assert_eq!(restored.theme, "tokyo-night");
+        assert!(!restored.show_ip);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn concurrent_updates_do_not_lose_each_others_fields() {
+        let dir = tmp_dir("concurrent");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            toml::to_string_pretty(&AppConfig::default()).unwrap(),
+        )
+        .unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+        let p1 = path.clone();
+        let b1 = barrier.clone();
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            for _ in 0..30 {
+                update_config_at(&p1, |c| {
+                    c.theme = "dracula".into();
+                })
+                .unwrap();
+            }
+        });
+        let p2 = path.clone();
+        let b2 = barrier.clone();
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            for _ in 0..30 {
+                update_config_at(&p2, |c| {
+                    c.show_ip = false;
+                })
+                .unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let (cfg, problem) = load_config_from(&path);
+        assert!(problem.is_none());
+        assert_eq!(cfg.theme, "dracula");
+        assert!(!cfg.show_ip);
+
+        fs::remove_dir_all(&dir).ok();
     }
 }

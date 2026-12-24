@@ -74,6 +74,12 @@ pub enum Popup {
         db: bool,
         day: String,
     },
+    /// Offered when the client `config.toml` could not be parsed. Enter
+    /// restores the last known good backup when available; Esc keeps defaults.
+    ConfigRecovery {
+        can_restore: bool,
+        problem: String,
+    },
     /// Path entry for importing a WARP WireGuard config (wgcf/wg-quick).
     WarpImport {
         input: String,

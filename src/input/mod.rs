@@ -48,9 +48,10 @@ pub(crate) async fn handle_input(
         }
         AppEvent::UpdateAvailable(info) => {
             if cfg.latest_version != info.latest {
-                cfg.latest_version = info.latest.clone();
-                if let Err(e) = config::try_save_config(cfg) {
-                    log::warn!("failed to save latest version: {e}");
+                let latest = info.latest.clone();
+                match config::update_config(|c| c.latest_version = latest) {
+                    Ok(updated) => *cfg = updated,
+                    Err(e) => log::warn!("failed to save latest version: {e}"),
                 }
             }
             app.pending_update = Some(info);

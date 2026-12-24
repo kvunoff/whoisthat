@@ -13,6 +13,31 @@ use crate::ui::logs::LogSource;
 
 use super::editors;
 
+fn apply_restored_config(
+    app: &mut App,
+    cfg: &mut crate::config::AppConfig,
+    logger: &'static FileLogger,
+    restored: crate::config::AppConfig,
+) {
+    *cfg = restored;
+    app.show_ip = cfg.show_ip;
+    app.check_updates = cfg.check_updates;
+    app.log_enabled = cfg.log_enabled;
+    app.log_level = cfg.log_level.clone();
+    app.test_method = cfg.test_method.clone();
+    app.tun_name = cfg.tun_name.clone();
+    app.kill_switch_enabled = cfg.kill_switch_enabled;
+    app.test_config = crate::core_client::protocol::TestConfig {
+        concurrency: cfg.test_concurrency,
+        timeout_seconds: cfg.test_timeout_seconds,
+        samples_per_test: cfg.test_samples,
+        test_endpoint: cfg.test_endpoint.clone(),
+        auto_test_on_subscribe: cfg.auto_test_on_subscribe,
+    };
+    crate::ui::theme::set_theme(&cfg.theme);
+    crate::logger::configure_logger(logger, cfg.log_enabled, &cfg.log_level);
+}
+
 pub(crate) async fn handle_popup_input(
     app: &mut App,
     client: &CoreClient,
@@ -92,6 +117,36 @@ pub(crate) async fn handle_popup_input(
                 return false;
             }
         },
+        Some(Popup::ConfigRecovery {
+            can_restore,
+            problem,
+        }) => match key.code {
+            KeyCode::Enter if can_restore => match config::restore_config_backup() {
+                Ok(restored) => {
+                    apply_restored_config(app, cfg, logger, restored);
+                    app.msg("Settings restored from backup");
+                    app.focus = Focus::LeftPanel;
+                }
+                Err(e) => {
+                    app.msg(format!("Restore failed: {e}"));
+                    app.popup = Some(Popup::ConfigRecovery {
+                        can_restore,
+                        problem,
+                    });
+                    app.focus = Focus::Popup;
+                }
+            },
+            KeyCode::Esc => {
+                app.focus = Focus::LeftPanel;
+            }
+            _ => {
+                app.popup = Some(Popup::ConfigRecovery {
+                    can_restore,
+                    problem,
+                });
+                return false;
+            }
+        },
         Some(Popup::Update { info }) => match key.code {
             KeyCode::Enter | KeyCode::Char('u') => {
                 if let Some(command) = &info.command {
@@ -107,9 +162,10 @@ pub(crate) async fn handle_popup_input(
                 app.focus = Focus::LeftPanel;
             }
             KeyCode::Char('s') => {
-                cfg.skipped_version = info.latest.clone();
-                match config::try_save_config(cfg) {
-                    Ok(()) => {
+                let skipped = info.latest.clone();
+                match config::update_config(|c| c.skipped_version = skipped) {
+                    Ok(updated) => {
+                        *cfg = updated;
                         app.msg(format!("Version {} skipped", info.latest));
                         app.focus = Focus::LeftPanel;
                     }
@@ -733,6 +789,34 @@ mod tests {
             app.last_msg.as_ref().map(|(m, _)| m.as_str()),
             Some("Resetting HWID...")
         );
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn config_recovery_popup_keeps_open_on_other_keys_and_esc_closes() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("config-recovery-popup");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+        let problem = "config.toml is invalid (synthetic); using defaults".to_string();
+
+        app.popup = Some(Popup::ConfigRecovery {
+            can_restore: false,
+            problem: problem.clone(),
+        });
+        app.focus = Focus::Popup;
+        handle_popup_input(&mut app, &client, key(KeyCode::Char('x')), &mut cfg, logger).await;
+        assert!(matches!(
+            app.popup,
+            Some(Popup::ConfigRecovery {
+                can_restore: false,
+                ..
+            })
+        ));
+
+        handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::LeftPanel);
         std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
     }
 
