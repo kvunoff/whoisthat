@@ -296,6 +296,14 @@ Values that depend on the current core state, such as `anti-dpi.noise.packet` (w
 `anti-dpi.noise.type`), are checked again after attach; when both are set in one command, `type`
 is applied before `packet`.
 
+The TUI intentionally offers only fixed presets for `test.samples`, `test.concurrency`,
+`test.timeout`, `test.endpoint` and `anti-dpi.fragment.packets`; use `settings set` or the config
+file for any other valid value in the wider domains below (for example `settings set
+test.timeout=7`, `test.endpoint=https://example.com/generate_204` or
+`anti-dpi.fragment.packets=1-5`). When a row holds such a CLI/config value, the TUI footer warns
+that pressing <kbd>Enter</kbd> cycles the presets and replaces it. See
+[Settings Reference](/usage/settings).
+
 When the daemon is offline, `settings list` still prints local keys and marks core keys as
 `unknown`; `settings get <core-key>` exits with code `3`. If the running core predates anti-DPI,
 the eight `anti-dpi.*` keys report `unsupported` and `settings set` exits with an explicit error

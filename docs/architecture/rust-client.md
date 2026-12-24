@@ -175,8 +175,9 @@ The `pending` meaning encoded in `WarpState` matches the core formula (owned by
 [IPC & Wire Protocol](/reference/protocol#warp-state)): `false` whenever
 `connection-status.connection != "connected"`; otherwise `saved.enabled !=
 active` or (when both are `true`) the saved record differs from the active
-session's original `WarpRecord` (not the resolved endpoint). Both the TUI row and
-`whoisthat warp status` surface `pending` as `saved, applies on next connect`.
+session's original `WarpRecord` (not the resolved endpoint). `whoisthat warp
+status` surfaces `pending` as `saved, applies on next connect`; the TUI row uses
+the shorter ` · pending reconnect`.
 
 **TUI path.** `CoreClient::set_warp(enabled: Option<bool>, wireguard_config:
 Option<String>, clear: bool)` in `src/core_client/commands.rs` sends `set-warp`
@@ -231,16 +232,20 @@ rows total) has four rows:
 3. `not configured` when `!configured`;
 4. otherwise `● on`/`○ off` from saved `enabled`, plus ` · active` when the
    running session has probe-verified WARP; pending appends
-   ` (saved, applies on next connect)`, except disabling WARP while the old
-   session is still active appends ` · off after reconnect`.
+   ` · pending reconnect`, except disabling WARP while the old session is still
+   active appends ` · off after reconnect`.
 
 Caution/action footnotes for high-impact settings (WARP, Profile, Import/Clear
-profile, TUN MTU, Kill Switch, Split Tunnel, DNS servers and anti-DPI enable
-toggles) live in `setting_note` in `src/ui/settings.rs` and are rendered by
-`render_footer` with `s_warn()` into the existing `Length(1)` footer bar when the
-selected item has a note (wide/compact views pass `current_id`, search passes the
-selected match); without a note the default keybinding help renders there, so
-`item_rows` and mouse/list geometry never shift.
+profile, TUN MTU, Kill Switch, Split Tunnel, DNS servers, Reset HWID and
+anti-DPI enable toggles) live in `setting_note` in `src/ui/settings.rs` and are
+rendered by `render_footer` with `s_warn()` into the fixed two-line
+`SETTINGS_FOOTER_H` footer bar (with wrap) when the selected item has a note
+(wide/compact views pass `current_id`, search passes the selected match); when a
+`Cycle` row holds a value outside the TUI presets (set via CLI/config), the same
+footer shows a custom-value warning instead. Without a note or custom warning the
+default keybinding help renders there. `settings_layout`,
+`settings_is_compact`, and `SETTINGS_FOOTER_H` are shared with the mouse handler
+so `item_rows` and click geometry never drift.
 
 **CLI path.** `Session::set_warp` in `src/cli/client.rs` sends `set-warp` and waits
 request-scoped for `warp-updated` via `Reply::Id { expect: ["warp-updated"],

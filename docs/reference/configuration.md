@@ -63,7 +63,10 @@ terminal = ""
 # Latency test method: tcp, http-get, http-head
 test_method = "http-get"
 
-# Test engine parameters (mirrored to the core over IPC)
+# Test engine parameters (mirrored to the core over IPC).
+# The TUI cycles fixed presets for samples/concurrency/timeout/endpoint;
+# CLI or direct config edits accept other valid values (e.g. timeout 1..120,
+# any http(s) endpoint). See docs/usage/settings.md.
 test_concurrency = 16
 test_timeout_seconds = 5
 test_samples = 3

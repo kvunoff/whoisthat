@@ -99,11 +99,12 @@ Tab Switcher. For the full CLI surface see the [CLI Reference](/reference/cli).
 | <kbd>Enter</kbd> / <kbd>Space</kbd> | Setting | Toggle, cycle, open the text editor, or run the action |
 | <kbd>h</kbd> / <kbd>l</kbd>, <kbd>←</kbd> / <kbd>→</kbd> | Tree | Collapse / expand the highlighted section |
 | <kbd>h</kbd> / <kbd>l</kbd>, <kbd>←</kbd> / <kbd>→</kbd> | Theme row | Cycle the palette backward / forward with live preview |
-| <kbd>/</kbd> | Settings | Search all settings by name, section, or group; <kbd>Enter</kbd> jumps to the match, <kbd>Esc</kbd> clears |
+| <kbd>/</kbd> | Settings | Search all settings by name, section, group or CLI key (case/separator-insensitive); results show their path, <kbd>Enter</kbd> jumps to the match, <kbd>Esc</kbd> clears; clicking a result selects it |
 | <kbd>Esc</kbd> | Settings | Return focus to the tree, or clear the search |
 
-On terminals narrower than 60 columns the tree is hidden and the settings are
-shown as one list; <kbd>Tab</kbd> does nothing there.
+On terminals narrower than 80 columns the tree is hidden and the settings are
+shown as one list; <kbd>Tab</kbd> does nothing there. The threshold matches the
+compact width tier used by the rest of the TUI (`WidthTier::Compact`).
 
 ---
 
