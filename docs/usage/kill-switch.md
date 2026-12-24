@@ -97,10 +97,15 @@ Behavior with the switch armed:
   core and the new Xray fails to start, the session becomes `disconnected` with
   `warp.active: false` (and the kill-switch block stays up as usual).
 
-Verification status: rule generation and `noKernelTun: true` config properties
-are covered by unit/config tests. Privileged network-namespace, container or VM
-verification of an armed kill-switch with live WARP traffic (and confirming no
-direct leak with an unreachable endpoint) is planned for the hardening stage.
+Verification status: rule generation, `noKernelTun: true` config properties,
+production `Connect`/reload IP wiring and fail-closed code paths are covered by
+unit/config tests. Low-level TUN route and kill-switch allowlist isolation is
+covered by the privileged netns integration test
+(`TestNetnsWarpTunAndKillSwitchIsolation`).
+
+Live WARP traffic on a real carrier and packet-capture leak checks with an
+unreachable endpoint were manual verification, not automated CI checks — see
+[Cloudflare WARP Overlay](/networking/warp#verification-status).
 
 ## Include-mode incompatibility
 

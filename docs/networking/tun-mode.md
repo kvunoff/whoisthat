@@ -101,8 +101,11 @@ whoisthattun → tun-in → Xray routing → warp-out (wireguard, noKernelTun: t
   the chain without leaking direct. TUN activation errors before the Xray swap
   leave WARP running in proxy mode (`enable-tun-failed`).
 
-These kernel-side properties are unit/config checked so far; network-namespace
-and real-WARP end-to-end runs are part of the hardening stage.
+Unit/config tests cover the chain properties and production connect/reload IP
+wiring, and the privileged netns test covers low-level TUN/kill-switch route
+isolation; live real-carrier WARP and real end-to-end runs were manual
+verification — see
+[Cloudflare WARP Overlay](/networking/warp#verification-status).
 
 ---
 

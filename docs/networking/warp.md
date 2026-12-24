@@ -20,14 +20,15 @@ packet flow is unchanged.
 ::: note Verification scope
 WARP is experimental as of client `0.21.0`. You can manage it from the CLI
 (`whoisthat warp`, `whoisthat settings ... warp`) and the TUI
-(**Network → WARP → WARP**), or over IPC `set-warp`. Proxy-mode WARP traffic
-through a UDP-capable `socks` carrier has been verified live up to
-`cdn-cgi/trace` returning `warp=on`, automatic ingress-IP rotation on reconnect
-has been verified live against a local UDP relay, and TUN/kill-switch isolation
-is covered by a privileged netns integration test
-(`TestNetnsWarpTunAndKillSwitchIsolation`). Other live VPN server carriers,
-call/UDP quality, throughput and a live interactive TUI session still require
-manual verification — see [Verification status](#verification-status).
+(**Network → WARP → WARP**), or over IPC `set-warp`. Unit/contract tests cover
+the chain rewrites, lifecycle and production connect/reload IP wiring, and a
+privileged netns test covers low-level TUN/kill-switch IP isolation. Live
+proxy-mode WARP traffic through a UDP-capable `socks` carrier (up to
+`cdn-cgi/trace` returning `warp=on`), automatic ingress-IP rotation on reconnect
+and real-host proxy/TUN runs were verified manually during development, not in
+CI. Other live VPN server carriers, call/UDP quality, throughput and a live
+interactive TUI session still require manual verification — see
+[Verification status](#verification-status).
 :::
 
 ## The VPN → WARP chain
@@ -456,9 +457,13 @@ Three `application-state.warp` fields describe this (full schema in
 - `active` — WARP is applied in the currently running Xray session (lock-free
   runtime snapshot **and** `connection-status.connection == "connected"`).
   It is published after Xray `Start` succeeds before status becomes `connected`,
-  and cleared on `disconnect`/stop, unexpected Xray exit, failed `connect` after
-  the old core stopped, and failed reload `Start` after the core stopped. It is
-  read without the connection mutex, so `get-application-state` does not block
+  cleared after the old Xray stops during a reload core swap and restored only
+  after the replacement `Start` succeeds, and cleared on `disconnect`/stop,
+  unexpected Xray exit, failed `connect` after the old core stopped, and failed
+  reload `Start` after the core stopped. While a reload swaps cores,
+  `connection` can still read `connected` with `active: false` (so `pending` can
+  briefly read `true` until the replacement `Start` succeeds). It is read
+  without the connection mutex, so `get-application-state` does not block
   behind an in-flight `connect`.
 - `pending` — `false` whenever `connection != "connected"`; when connected:
   `saved.Enabled != activeBool || (saved.Enabled && activeBool && savedRecord != activeRecord)`
@@ -507,6 +512,12 @@ WARP is fail-closed: there is never a silent fallback to VPN-without-WARP or to
 | Preflight failure (`injectRoutingConfig`, `buildPreflightConfig` or `xray run -test` error) with WARP active | Fatal — never "warn and skip validation". Same cleanup as above for `connect`. |
 | `reloadCoreLocked` preflight/`ApplyWarp` error **before** `p.core.Stop()` | Old Xray keeps running with its old config, `active`/`activeWarp` intact; only the newly allocated `apiPort` is released. TUN activation errors surface as existing `enable-tun-failed`. |
 | Reload failure **after** `p.core.Stop()` (e.g. new `Start` fails) | Session becomes `disconnected`, `active: false`, `apiPort`/`statsApiPort` released and reset. |
+
+Preflight caveat: `xray run -test` preflight runs only when a verified managed
+Xray binary is available. While the runtime is still downloading (or after a
+failed verification), preflight validation is skipped and a malformed config
+fails at Xray `Start` instead; `connect`/reload still fail closed with the same
+cleanup.
 
 ### Corrupted `warp.json`
 
@@ -596,7 +607,6 @@ new broadcast notification type:
   "data": {
     "state": {
       "enabled": true,
-      "active": false,
       "configured": true,
       "endpoint": "engage.cloudflareclient.com:2408",
       "addresses": ["172.16.0.2/32", "2606:4700:110:8::2/128"],
@@ -648,7 +658,7 @@ receives `warp-updated` unless it sends `set-warp` itself.
 
 ## Verification status
 
-Verified by automated checks (core and client unit/contract tests):
+### Automated checks in this repository
 
 - Unit tests for INI parsing/validation, key/endpoint/MTU/dual-stack rules, strict
   `ciphertext` storage, degraded DB vs `clear` behavior, snapshots/hardlinks,
@@ -666,6 +676,32 @@ Verified by automated checks (core and client unit/contract tests):
   `xray run -test`, while `http`, `h2`, `h3` and `quic` fail (the WARP allowlist
   rejects `kcp`/`hysteria` on policy grounds even though Xray still parses them).
   JSON tests also assert `noKernelTun: true` and the absence of `domainStrategy`.
+- Production-wired unit test
+  `TestWarpOfficialIngressRotationKeepsEndpointOutOfVPNIPs` exercises `Connect`,
+  `ReloadRouting` and a second `Connect` with an official-domain WARP profile:
+  the pre-start/kill-switch hook, `profileIPs` and `GetProxyIPs` receive only the
+  VPN server IP, the generated config passed to `Start` carries the rotated
+  literal endpoint, and reload keeps the pinned endpoint.
+- WARP TUN/kill-switch netns integration test
+  (`TestNetnsWarpTunAndKillSwitchIsolation`, `make integration`; CI runs it in the
+  privileged netns job) drives the low-level TUN manager and
+  `SetupKillSwitchBlock` with carrier-only inputs against real `ip`/`nftables`
+  state in a throwaway network namespace, asserting WARP ingress IPs get no TUN
+  bypass route and no allowlist entry. It does not start Xray or send packets;
+  production `Connect`/reload wiring is covered by the unit test above:
+  - with TUN and kill-switch armed, the carrier IP gets the physical `phys0`
+    bypass route, while WARP ingress IPs `188.114.97.1` and `162.159.192.1` route
+    via the TUN interface and have **no** `/32` physical bypass route;
+  - calling `SetupKillSwitchBlock` again with the same carrier-only list (the
+    re-arm input used by routing reloads) keeps the invariant: the allowlist
+    accepts the carrier IP and TUN interface but contains neither WARP ingress
+    IP;
+  - in proxy mode (TUN stopped, kill-switch armed), WARP ingress resolves via
+    `phys0` and is not allowlisted, while the carrier allow rule remains.
+
+### Manual verification recorded during development
+
+These checks were run by hand during development and are not automated in CI.
 
 - Live WARP chain checks on pinned Xray `v26.11.9` (proxy mode, synthetic
   `wgcf` 2.3.1 profile — real tool format confirmed: single-line comma-separated
@@ -693,22 +729,10 @@ Verified by automated checks (core and client unit/contract tests):
   `application-state.warp` reporting `endpoint: engage.cloudflareclient.com:2408`,
   `active: true`, `pending: false` in every session, and a strict DNS query on
   each `connect`.
-- Kernel netns check in an isolated container network namespace with the live
-  pinned Xray binary and a generated `ApplyWarp` config: Xray ran with **no**
-  `wg*` interface and unchanged IPv4/IPv6 route tables and `rp_filter`
+- One-off kernel netns check in an isolated container network namespace with the
+  live pinned Xray binary and a generated `ApplyWarp` config: Xray ran with
+  **no** `wg*` interface and unchanged IPv4/IPv6 route tables and `rp_filter`
   (confirming `noKernelTun: true` does not create a second TUN or touch sysctl).
-- WARP TUN/kill-switch netns integration test
-  (`TestNetnsWarpTunAndKillSwitchIsolation`, privileged podman with `/dev/net/tun`)
-  against real `ip`/`nftables` state:
-  - with TUN and kill-switch armed, the carrier IP gets the physical `phys0`
-    bypass route, while WARP ingress IPs `188.114.97.1` and `162.159.192.1` route
-    via the TUN interface and have **no** `/32` physical bypass route;
-  - the armed kill-switch allowlist accepts the carrier IP and TUN interface but
-    does **not** contain either WARP ingress IP; re-arming after a routing
-    reload keeps that invariant;
-  - in proxy mode (TUN stopped, kill-switch armed), WARP ingress resolves via
-    `phys0` and is not allowlisted, while the carrier allow rule remains.
-
 - Real host testing (unprivileged proxy/TUN via user systemd dev core, no Xray
   wrapper) with a live `vless` over WebSocket+TLS carrier profile (single proxy
   outbound, managed JSON, no balancers):
@@ -727,7 +751,7 @@ Verified by automated checks (core and client unit/contract tests):
     `pending: false`, working system DNS in TUN and no `wg*` interfaces. Host WAN
     connectivity was verified restored after each automatic disconnect.
 
-**Not yet verified** (planned for the hardening stage):
+### Not yet verified
 
 - Other live VPN carrier protocols/transports against real servers (VMess, Trojan,
   Shadowsocks, SOCKS5 UDP on remote servers, VLESS Reality/TCP/gRPC — currently
@@ -737,9 +761,10 @@ Verified by automated checks (core and client unit/contract tests):
 - Split `include`/`exclude` combinations with WARP, FakeDNS with WARP, explicit
   unreachable-endpoint packet-leak checks via packet capture in a privileged
   netns/VM, and a live interactive TUI session. Rules and routes for the armed
-  kill-switch with TUN and proxy mode are covered by the netns test above; TUI
-  unit/event tests (including caution footnotes and row rendering) and IPC tests
-  pass, and lazy-handshake fail-closed behavior is verified in code.
+  kill-switch with TUN and proxy mode are covered by the netns test above,
+  production reload re-arm input by the unit test, TUI unit/event tests
+  (including caution footnotes and row rendering) and IPC tests pass, and
+  lazy-handshake fail-closed behavior is verified in code.
 
 ## Source map
 

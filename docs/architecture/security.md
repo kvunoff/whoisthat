@@ -76,9 +76,10 @@ file-format enforcement:
   hijack intentionally still reaches configured `dns-servers` via the physical
   gateway outside WARP in stage 1.
 
-Unit and JSON configuration tests cover these invariants; privileged
-container/network-namespace/VM verification of runtime kill-switch and no-leak
-behavior with WARP is part of the hardening stage.
+Unit and netns tests cover config invariants, production connect/reload IP
+wiring and low-level TUN/kill-switch allowlist isolation; live WARP traffic on
+real carriers and packet-capture leak checks remain manual verification recorded
+in [Cloudflare WARP Overlay](/networking/warp#verification-status).
 
 ---
 

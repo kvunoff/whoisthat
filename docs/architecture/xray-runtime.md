@@ -88,10 +88,14 @@ outbound tag — a balancer tag is never valid there. `ApplyWarp` emits no
 Preflight (`validateXrayConfig`, i.e. `xray run -test` on the exact same chain
 including `warp-out` and the routing rewrite/catch-all) is **fail-closed** when
 WARP is enabled/active: a `buildPreflightConfig` or `xray run -test` failure is
-fatal and is never downgraded to "warning and skip validation". `xray run -test`
-validates JSON schema and references only — it does not prove that Xray creates
-no kernel `wg*` interface at runtime (the `noKernelTun: true` JSON assertion and
-netns/VM tests cover that).
+fatal and is never downgraded to "warning and skip validation". When no verified
+managed Xray binary is available yet, preflight is skipped and a malformed
+config still fails closed at Xray `Start`. `xray run -test` validates JSON
+schema and references only — it does not prove that Xray creates no kernel `wg*`
+interface at runtime (covered by the `noKernelTun: true` JSON assertion and a
+one-off live Xray kernel netns check recorded in
+[Cloudflare WARP Overlay](/networking/warp#verification-status), not automated
+in CI).
 
 `make test-xray` runs `TestWarpConfigWithXray` (in `core/core/lib/xrayjson`)
 alongside the finalmask and TUN MTU tests with `WHOISTHAT_XRAY_REQUIRE_PIN=1`:
