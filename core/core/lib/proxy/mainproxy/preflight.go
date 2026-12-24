@@ -41,6 +41,7 @@ var buildPreflightConfig = func(
 	tunActive bool,
 	rawConfig json.RawMessage,
 	warpProf *structs.WarpProfile,
+	probePort int,
 ) ([]byte, error) {
 	var cfg []byte
 	var err error
@@ -74,6 +75,10 @@ var buildPreflightConfig = func(
 			if err != nil {
 				return nil, fmt.Errorf("warp preflight config: %w", err)
 			}
+			cfg, err = xrayjson.ApplyWarpProbe(cfg, probePort)
+			if err != nil {
+				return nil, fmt.Errorf("warp preflight probe config: %w", err)
+			}
 		}
 		return cfg, nil
 	}
@@ -99,6 +104,10 @@ var buildPreflightConfig = func(
 		cfg, err = xrayjson.ApplyWarp(cfg, *warpProf, "proxy")
 		if err != nil {
 			return nil, fmt.Errorf("warp preflight config: %w", err)
+		}
+		cfg, err = xrayjson.ApplyWarpProbe(cfg, probePort)
+		if err != nil {
+			return nil, fmt.Errorf("warp preflight probe config: %w", err)
 		}
 	}
 
