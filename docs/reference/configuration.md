@@ -311,10 +311,13 @@ Properties of `warp.json`:
 - **Client and IPC management**: clients read state from `application-state.warp`
   and write through IPC `set-warp` (wire schemas in
   [IPC & Wire Protocol](/reference/protocol)). The CLI and TUI expose it as:
-  - `whoisthat settings get/set/toggle/list warp` and the TUI **Network → WARP →
-    WARP** toggle: this `warp` key is a `CoreOptional` core setting backed by
-    `warp.json`, **not** a key in `config.json` or `config.toml`. On an old core
-    without `application-state.warp` the client prechecks support before sending
+  - `whoisthat settings get/set/toggle/list warp` and the TUI **Network → WARP**
+    group (toggle plus Profile display, Import profile and Clear profile
+    actions): this `warp` key is a `CoreOptional` core setting backed by
+    `warp.json`, **not** a key in `config.json` or `config.toml`. The TUI import
+    action reads a local path (max 16 KiB, keys never displayed); API
+    registration is not built in. On an old core without
+    `application-state.warp` the client prechecks support before sending
     `set-warp` and reports `unsupported` (CLI) or `unsupported (core)` (TUI).
   - `whoisthat warp import <file>` (or `whoisthat warp import -` for stdin):
     validates non-empty, ≤ 16 KiB input before connecting, then imports it with

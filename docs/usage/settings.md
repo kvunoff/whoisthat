@@ -64,26 +64,38 @@ Provider masks always win. The mask fields and their precedence are owned by
 
 ### WARP
 
-The **WARP** group in **Network** holds one toggle, **WARP** (CLI key `warp`),
-for the optional [Cloudflare WARP overlay](/networking/warp) (`VPN → WARP`).
-Profile import is **not** done in the TUI: import a WireGuard profile from the
-CLI with `whoisthat warp import <file>` first, then enable it here or with
-`whoisthat settings set warp on`.
+The **WARP** group in **Network** contains everything for the optional
+[Cloudflare WARP overlay](/networking/warp) (`VPN → WARP`):
 
-The row shows these values, in priority order:
+| Row | Kind | Meaning |
+| :--- | :--- | :--- |
+| **WARP** (CLI key `warp`) | toggle | Saved enable intent. Toggle with <kbd>Enter</kbd>/<kbd>Space</kbd>; it is not optimistic and updates from the core reply (`saved, applies on next connect` when pending). With no saved profile, toggling opens the import popup instead of sending a doomed request. |
+| **Profile** | display | Saved endpoint and MTU (`engage.cloudflareclient.com:2408 · MTU 1280`), `not configured`, or `error`. |
+| **Import profile** | action | Opens a path-entry popup for a local WireGuard `.conf` (`wgcf`/`wg-quick`, max 16 KiB). The path is validated locally (UTF-8, non-empty, size) before sending `set-warp`; invalid files keep the popup open for correction. Private keys are never displayed or logged. A first import starts WARP **off**; re-importing keeps the saved on/off intent. |
+| **Clear profile** | action | Asks for confirmation, then sends `set-warp` `clear: true`: deletes `warp.json` and disables WARP on the next connect. Also works for a corrupted/undecryptable profile (where import is blocked until cleared or restored). The current session keeps WARP until reconnect. |
 
-| Row value | Meaning |
+You can still import from the CLI with `whoisthat warp import <file>` first,
+then enable WARP here or with `whoisthat settings set warp on`. Cloudflare API
+registration is not built in; import uses your own WireGuard config file.
+
+The WARP row shows these values, in priority order:
+
+| WARP row value | Meaning |
 | :--- | :--- |
-| `unsupported (core)` | The running core predates WARP (`application-state.warp` is absent), even if it already supports TUN/DNS network settings. The toggle cannot be activated and never sends `set-warp` to that core. Restart the core with a newer binary. |
-| `error: <message>` | The saved `warp.json` could not be read, decrypted or validated. Shown ahead of `on`/`off` or `not configured`. Recover with `whoisthat warp clear` (see [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson)). |
-| `not configured` | Supported core, but no WARP profile is saved. Run `whoisthat warp import <file>` in a terminal. |
+| `unsupported (core)` | The running core predates WARP (`application-state.warp` is absent), even if it already supports TUN/DNS network settings. WARP/profile/import/clear rows cannot be used and never send `set-warp` to that core. Restart the core with a newer binary. |
+| `error: <message>` | The saved `warp.json` could not be read, decrypted or validated. Shown ahead of `on`/`off` or `not configured`. Recover with **Clear profile** or `whoisthat warp clear` (see [Configuration Files Reference](/reference/configuration#recovering-a-corrupted-warpjson)). |
+| `not configured` | Supported core, but no WARP profile is saved. Use **Import profile** (or `whoisthat warp import <file>`). |
 | `○ off` / `● on` | Saved enable intent (`off` or `on`). You can toggle `on` only after importing a profile. |
+| `● on · active` / `○ off · active` | The running session has WARP applied and the connect/reload handshake probe succeeded (`active` is true). |
+| `... (saved, applies on next connect)` | Saved setting differs from the running session and will apply on the next `connect`. |
+| `○ off · active · off after reconnect` | WARP was disabled in saved settings while the current session still uses WARP; reconnect to turn it off. |
 
 When connected and the saved setting or profile differs from the active session,
 the row appends `(saved, applies on next connect)`. Changes apply on your **next
 `connect`**: an active connection keeps its `connect`-time WARP snapshot, and
 live reloads (TUN toggle, routing reload, split-tunnel changes) keep using that
-snapshot. After you reconnect, `active` updates and the pending note clears.
+snapshot while re-probing the handshake. After you reconnect, `active` updates
+and the pending note clears.
 
 Think before enabling WARP: the overlay adds latency and overhead and is a poor
 fit for calls and games, and shared Cloudflare CGNAT IPs can trigger CAPTCHAs and
@@ -96,12 +108,14 @@ and practical caveats live in
 [Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). TUI
 profile latency tests measure the VPN profile only, not the WARP chain.
 
-Toggling with <kbd>Enter</kbd> or <kbd>Space</kbd> sends `set-warp` without
-optimistically changing the row: the value updates when the core's reply or
-`application-state` arrives, and the TUI confirms with `WARP updated (applies on
-next connect)`. If the core rejects the change with `set-warp-failed` (for example
-enabling before importing a profile, or in a read-only database), the row stays
-at the core's real value and a `Warning: ...` toast shows the reason.
+Toggling or importing sends `set-warp` without optimistically changing the row:
+the value updates when the core's reply or `application-state` arrives, and the
+TUI confirms with `WARP updated (applies on next connect)` (or `WARP profile
+cleared (WARP disabled)` after clear). If the core rejects the change with
+`set-warp-failed` (for example an invalid profile, or a read-only database), the
+row stays at the core's real value and a `Warning: ...` toast shows the reason.
+A `connect-failed` warning whose cause is `warp handshake probe failed` appends
+the hint `check VPN UDP relay or turn WARP off`.
 
 `● on` reflects saved intent, while session `active` additionally means the
 connect/reload handshake probe succeeded (real `warp=on` trace through WARP); it
@@ -130,7 +144,7 @@ The caution footnotes are:
 
 | Setting | Footnote shown | Meaning |
 | :--- | :--- | :--- |
-| **WARP** (`Network → WARP`) | `Enable only if you know why: VPN->WARP adds latency, bad for calls/games` | WARP chains VPN → WARP for privacy only; hurts real-time traffic and only applies on next connect. See [Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). |
+| **WARP**, **Profile**, **Import profile**, **Clear profile** (`Network → WARP`) | `Experimental: needs UDP relay, hurts calls/games, applies on next connect` + action-specific notes | WARP chains VPN → WARP for privacy only; hurts real-time traffic and applies on next connect. Profile/Import/Clear notes explain encrypted storage, the 16 KiB local file bound, and that clearing disables WARP on the next connect. See [Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). |
 | **TUN MTU** (`Network → Interface`) | `Change only if you know why: wrong MTU stalls downloads (next connect)` | Changing TUN MTU without a reason can cause packet-size black holes or slow stalls; takes effect on next connect/reload, not a hot per-packet tweak. |
 | **Kill Switch** (`Network → Leak protection`) | `Blocks non-VPN traffic and stays armed after disconnect` | Reminder that firewall blocking persists after disconnect until explicitly turned off or reconnected. |
 | **Split tunnel** (`Network → Leak protection`) | `include conflicts with kill-switch; exclude bypasses VPN` | `include` is incompatible with the armed kill-switch, and `exclude` sends listed apps direct outside the VPN. |
