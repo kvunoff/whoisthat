@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"whoisthat-core/db"
 	"whoisthat-core/lib"
+	"whoisthat-core/lib/logger"
 	"whoisthat-core/lib/proxy/mainproxy"
 	tunmode "whoisthat-core/lib/proxy/tun"
 	"whoisthat-core/lib/warp"
@@ -646,5 +648,40 @@ func TestSetWarpWithoutReplyBroadcastsState(t *testing.T) {
 	}
 	if !data.Warp.Configured || !data.Warp.Enabled || data.Warp.Active || data.Warp.Pending {
 		t.Fatalf("broadcast warp state = %+v", data.Warp)
+	}
+}
+
+func TestSetWarpLogsDoNotContainKeyMaterial(t *testing.T) {
+	oldWriter := log.Writer()
+	oldFlags := log.Flags()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	logger.SetLevel("debug")
+	t.Cleanup(func() {
+		log.SetOutput(oldWriter)
+		log.SetFlags(oldFlags)
+		logger.SetLevel("")
+	})
+
+	env := newWarpCmdEnv(t, nil)
+	prof := warpEnvProfile(t, "162.159.192.1:2408")
+	env.cmd.SetWarp(structs.SetWarpData{WireGuardConfig: warpEnvINI(prof)}, env.pm, env.tm)
+	env.cmd.SetWarp(structs.SetWarpData{Enabled: warpBoolPtr(true)}, env.pm, env.tm)
+	env.cmd.SetWarp(structs.SetWarpData{Clear: true}, env.pm, env.tm)
+	sentinel := "SENTINEL-PRIVATE-KEY-MATERIAL"
+	env.cmd.SetWarp(structs.SetWarpData{WireGuardConfig: "[Interface]\nPrivateKey = " + sentinel + "\n"}, env.pm, env.tm)
+
+	logs := buf.String()
+	if !strings.Contains(logs, "warp: import") || !strings.Contains(logs, "warp: clear") {
+		t.Fatalf("expected import/clear INFO logs, got %q", logs)
+	}
+	if !strings.Contains(logs, "warp: toggle") {
+		t.Fatalf("expected toggle DEBUG log, got %q", logs)
+	}
+	for _, secret := range []string{prof.PrivateKey, prof.PeerPublicKey, sentinel} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("warp log leaked %q: %s", secret, logs)
+		}
 	}
 }

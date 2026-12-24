@@ -584,9 +584,12 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 			}
 			if err := warpProbeFunc(nc, probePort, candidateDeadline); err != nil {
 				lastProbeErr = err
+				logger.Debugf("warp: reload candidate %d/%d %s probe failed: %s",
+					j+1, attempts, prof.Endpoint, safeWarpError(err))
 				nc.Stop()
 				continue
 			}
+			logger.Infof("warp: reload handshake probe verified via %s", prof.Endpoint)
 			selected = true
 			selectedProfile = prof
 			selectedConfig = cfg
@@ -594,9 +597,9 @@ func (p *ProxyManager) reloadCoreLocked(tunName string) error {
 		}
 		if !selected {
 			if lastProbeErr != nil {
-				return failAfterStop(fmt.Errorf("failed to restart xray: warp handshake probe failed: %w", lastProbeErr))
+				return failAfterStop(fmt.Errorf("failed to restart xray: warp handshake probe failed after %d attempt(s): %w", attempts, lastProbeErr))
 			}
-			return failAfterStop(fmt.Errorf("failed to restart xray: warp handshake probe failed"))
+			return failAfterStop(fmt.Errorf("failed to restart xray: warp handshake probe failed after %d attempt(s)", attempts))
 		}
 		finalConfig = selectedConfig
 		// Publish a new immutable snapshot (never mutate the old one); record
