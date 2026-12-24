@@ -40,6 +40,9 @@ pub enum SettingsId {
     TunMtu,
     DnsServers,
     Warp,
+    WarpProfile,
+    WarpImport,
+    WarpClear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -500,6 +503,39 @@ pub static REGISTRY: &[SettingDef] = &[
         options: &[],
         hook: Hook::None,
     },
+    SettingDef {
+        id: SettingsId::WarpProfile,
+        section: SectionId::Network,
+        group: GroupId::Warp,
+        label: "Profile",
+        kind: Kind::Display,
+        source: Source::Core,
+        cli_key: "",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::WarpImport,
+        section: SectionId::Network,
+        group: GroupId::Warp,
+        label: "Import profile",
+        kind: Kind::Action,
+        source: Source::Core,
+        cli_key: "",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::WarpClear,
+        section: SectionId::Network,
+        group: GroupId::Warp,
+        label: "Clear profile",
+        kind: Kind::Action,
+        source: Source::Core,
+        cli_key: "",
+        options: &[],
+        hook: Hook::None,
+    },
 ];
 
 pub static SECTIONS: &[SectionDef] = &[
@@ -714,8 +750,8 @@ mod tests {
 
     #[test]
     fn registry_has_all_rows() {
-        assert_eq!(REGISTRY.len(), 32);
-        assert_eq!(ids().len(), 32);
+        assert_eq!(REGISTRY.len(), 35);
+        assert_eq!(ids().len(), 35);
     }
 
     fn ids() -> Vec<SettingsId> {

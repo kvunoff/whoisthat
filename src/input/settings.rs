@@ -255,6 +255,19 @@ async fn toggle_warp(app: &mut App, client: &CoreClient) {
         unsupported_optional(app, registry::by_id(SettingsId::Warp));
         return;
     };
+    if !w.error.is_empty() {
+        app.msg("WARP profile has an error; clear or restore it first");
+        return;
+    }
+    if !w.configured {
+        app.msg("Import a WARP profile first");
+        app.popup = Some(Popup::WarpImport {
+            input: String::new(),
+            cursor: 0,
+        });
+        app.focus = Focus::Popup;
+        return;
+    }
     if let Err(e) = client.set_warp(Some(!w.enabled), None, false).await {
         app.msg(format!("Error: {e}"));
     }
@@ -441,6 +454,33 @@ fn apply_editable(app: &mut App, def: &SettingDef) {
 
 async fn apply_action(app: &mut App, def: &SettingDef, client: &CoreClient) {
     match def.id {
+        SettingsId::WarpImport => {
+            let Some(w) = app.warp.as_ref() else {
+                app.msg("Running core does not support WARP; update whoisthat-core");
+                return;
+            };
+            if !w.error.is_empty() {
+                app.msg("WARP profile has an error; clear or restore it first");
+                return;
+            }
+            app.popup = Some(Popup::WarpImport {
+                input: String::new(),
+                cursor: 0,
+            });
+            app.focus = Focus::Popup;
+        }
+        SettingsId::WarpClear => {
+            let Some(w) = app.warp.as_ref() else {
+                app.msg("Running core does not support WARP; update whoisthat-core");
+                return;
+            };
+            if !w.configured && w.error.is_empty() {
+                app.msg("No saved WARP profile to clear");
+                return;
+            }
+            app.popup = Some(Popup::ConfirmClearWarp);
+            app.focus = Focus::Popup;
+        }
         SettingsId::Autostart => {
             if !app.autostart_available {
                 app.msg("Autostart unavailable: no backend detected");
@@ -601,5 +641,114 @@ mod tests {
         assert_eq!(msg.msg, "set-warp");
         assert_eq!(msg.data["enabled"], false);
         assert!(app.warp.as_ref().unwrap().enabled);
+    }
+
+    #[tokio::test]
+    async fn warp_toggle_without_profile_opens_import_popup() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let mut app = make_app();
+        app.warp = Some(WarpState {
+            configured: false,
+            ..warp(false)
+        });
+
+        toggle_warp(&mut app, &client).await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), peer_read.recv())
+                .await
+                .is_err(),
+            "set-warp must not be sent without a saved profile"
+        );
+        assert!(matches!(app.popup, Some(Popup::WarpImport { .. })));
+        assert_eq!(app.focus, Focus::Popup);
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("Import a WARP profile first"))
+        );
+    }
+
+    #[tokio::test]
+    async fn warp_toggle_with_error_profile_does_not_open_import() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let mut app = make_app();
+        app.warp = Some(WarpState {
+            configured: false,
+            error: "decrypt failed".into(),
+            ..warp(false)
+        });
+
+        toggle_warp(&mut app, &client).await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), peer_read.recv())
+                .await
+                .is_err()
+        );
+        assert!(app.popup.is_none());
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("clear or restore it first"))
+        );
+    }
+
+    #[tokio::test]
+    async fn warp_actions_open_import_and_clear_popups() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let mut app = make_app();
+        let import_def = registry::by_id(SettingsId::WarpImport);
+        let clear_def = registry::by_id(SettingsId::WarpClear);
+
+        // Unsupported core: no popup, actionable message.
+        apply_action(&mut app, import_def, &client).await;
+        assert!(app.popup.is_none());
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("does not support WARP"))
+        );
+
+        app.warp = Some(warp(false));
+        apply_action(&mut app, import_def, &client).await;
+        assert!(matches!(app.popup, Some(Popup::WarpImport { .. })));
+        assert_eq!(app.focus, Focus::Popup);
+
+        // Corrupted profile cannot be replaced by import; clear/restore first.
+        app.popup = None;
+        app.warp = Some(WarpState {
+            configured: false,
+            error: "decrypt failed".into(),
+            ..warp(false)
+        });
+        apply_action(&mut app, import_def, &client).await;
+        assert!(app.popup.is_none());
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("clear or restore it first"))
+        );
+
+        app.warp = Some(warp(false));
+        app.popup = None;
+        app.focus = Focus::RightPanel;
+        apply_action(&mut app, clear_def, &client).await;
+        assert!(matches!(app.popup, Some(Popup::ConfirmClearWarp)));
+        assert_eq!(app.focus, Focus::Popup);
+
+        // Configured false with no error: nothing to clear.
+        app.popup = None;
+        app.warp = Some(WarpState {
+            configured: false,
+            ..warp(false)
+        });
+        apply_action(&mut app, clear_def, &client).await;
+        assert!(app.popup.is_none());
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("No saved WARP profile"))
+        );
     }
 }

@@ -396,26 +396,27 @@ pub(crate) fn install_panic_hook(logger: &'static FileLogger) {
 }
 
 #[cfg(test)]
+pub(crate) fn tmp_logger(name: &str) -> (&'static FileLogger, PathBuf) {
+    let dir =
+        std::env::temp_dir().join(format!("whoisthat-logger-{}-{}", std::process::id(), name));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tui.log");
+    let logger: &'static FileLogger = Box::leak(Box::new(FileLogger {
+        inner: Mutex::new(Inner {
+            file: open_log(&path).unwrap(),
+            path: path.clone(),
+            written: 0,
+            degraded: false,
+        }),
+        level: AtomicU8::new(filter_rank(LevelFilter::Trace)),
+        path: path.clone(),
+    }));
+    (logger, path)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tmp_logger(name: &str) -> (&'static FileLogger, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("whoisthat-logger-{}-{}", std::process::id(), name));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tui.log");
-        let logger: &'static FileLogger = Box::leak(Box::new(FileLogger {
-            inner: Mutex::new(Inner {
-                file: open_log(&path).unwrap(),
-                path: path.clone(),
-                written: 0,
-                degraded: false,
-            }),
-            level: AtomicU8::new(filter_rank(LevelFilter::Trace)),
-            path: path.clone(),
-        }));
-        (logger, path)
-    }
 
     #[test]
     fn writes_the_shared_format_and_tightens_permissions() {

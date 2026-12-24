@@ -74,6 +74,13 @@ pub enum Popup {
         db: bool,
         day: String,
     },
+    /// Path entry for importing a WARP WireGuard config (wgcf/wg-quick).
+    WarpImport {
+        input: String,
+        cursor: usize,
+    },
+    /// Destructive action: delete saved WARP profile and disable WARP.
+    ConfirmClearWarp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
