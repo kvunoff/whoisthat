@@ -32,7 +32,8 @@ func ResolveDomain(domain string, dnsServers []string) (*ResolvedIPs, error) {
 	ipSet6 := make(map[string]bool)
 
 	// A single unreachable resolver (e.g. an IPv6 server on a v4-only host) is
-	// routine; only the aggregate failure below is worth a warning.
+	// routine; a successful fallback below is debug-level. Callers report an
+	// error if the system resolver fails too.
 	for _, server := range dnsServers {
 		addr := dnsServerAddr(server)
 		v4, err := queryDNSServer(domain, addr, dns.TypeA)
@@ -64,7 +65,7 @@ func ResolveDomain(domain string, dnsServers []string) (*ResolvedIPs, error) {
 	sort.Strings(result.IPv6)
 
 	if len(result.IPv4) == 0 && len(result.IPv6) == 0 {
-		logger.Warn("No IPs found via DNS servers, falling back to system resolver")
+		logger.Debug("No IPs found via DNS servers, falling back to system resolver")
 		systemIPs, err := ResolveDomainSystem(domain)
 		if err != nil {
 			return nil, fmt.Errorf("DNS servers and system resolver both failed: %w", err)

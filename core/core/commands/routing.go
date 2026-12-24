@@ -50,6 +50,7 @@ func (cmd *Cmd) UpdateRouting(data structs.UpdateRoutingData, proxy_manager *pro
 
 	groupID := data.GroupId
 	if groupID < 0 {
+		logger.Warnf("routing: invalid group id %d", groupID)
 		cmd.warn("update-routing-failed", "Invalid group id")
 		return
 	}
@@ -63,6 +64,7 @@ func (cmd *Cmd) UpdateRouting(data structs.UpdateRoutingData, proxy_manager *pro
 	} else {
 		group, err := cmd.DB.LoadGroupConfig(groupID)
 		if err != nil {
+			logger.Warnf("routing: group %d not found for update", groupID)
 			cmd.warn("update-routing-failed", "Group not found")
 			return
 		}
@@ -98,6 +100,7 @@ func (cmd *Cmd) SetManualRoutingSource(data structs.SetManualRoutingSourceData, 
 	defer ConnectionMutex.Unlock()
 
 	if data.GroupId == 0 {
+		logger.Warn("set-manual-routing-source: global routing has no manual source")
 		cmd.warn("set-manual-routing-source-failed", "Global routing has no manual source")
 		return
 	}

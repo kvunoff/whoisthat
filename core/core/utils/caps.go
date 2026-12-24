@@ -3,7 +3,6 @@ package utils
 import (
 	"bytes"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +10,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"whoisthat-core/lib/logger"
 )
 
 // RunWithoutAmbientCaps runs cmd on a locked OS thread with ambient
@@ -82,7 +83,7 @@ func RaiseAmbientCaps() {
 	hdr.Pid = 0
 	var data [2]unix.CapUserData
 	if err := unix.Capget(&hdr, &data[0]); err != nil {
-		log.Printf("[WARN] RaiseAmbientCaps: capget failed: %v", err)
+		logger.Warnf("RaiseAmbientCaps: capget failed: %v", err)
 		return
 	}
 
@@ -95,13 +96,13 @@ func RaiseAmbientCaps() {
 	}
 
 	if err := unix.Capset(&hdr, &data[0]); err != nil {
-		log.Printf("[WARN] RaiseAmbientCaps: capset failed: %v", err)
+		logger.Warnf("RaiseAmbientCaps: capset failed: %v", err)
 		return
 	}
 
 	for _, cap := range caps {
 		if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE, cap, 0, 0); err != nil {
-			log.Printf("[WARN] RaiseAmbientCaps: prctl PR_CAP_AMBIENT_RAISE for cap %d failed: %v", cap, err)
+			logger.Warnf("RaiseAmbientCaps: prctl PR_CAP_AMBIENT_RAISE for cap %d failed: %v", cap, err)
 		}
 	}
 }

@@ -19,14 +19,23 @@ func (cmd *Cmd) DisableTun(data structs.DisableTunData, proxy_manager *proxy.Pro
 
 	if proxy_manager != nil && proxy_manager.TunEnabled() {
 		if err := proxy_manager.SetTunMode(appconfig.GetConfig().TunName, false); err != nil {
+			logger.Warn("tun: failed to disable:", err)
 			cmd.warn("disable-tun-failed", err.Error())
 			if proxy_manager.GetStatus().Connection == "connected" {
 				return err
 			}
-			return errors.Join(err, tun_manager.Stop())
+			if stopErr := tun_manager.Stop(); stopErr != nil {
+				logger.Warn("tun: failed to stop:", stopErr)
+				return errors.Join(err, stopErr)
+			}
+			return err
 		}
 	}
-	return tun_manager.Stop()
+	if err := tun_manager.Stop(); err != nil {
+		logger.Warn("tun: failed to stop:", err)
+		return err
+	}
+	return nil
 }
 
 func (cmd *Cmd) EnableTun(data structs.EnableTunData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (err error) {
@@ -34,7 +43,7 @@ func (cmd *Cmd) EnableTun(data structs.EnableTunData, proxy_manager *proxy.Proxy
 	defer ConnectionMutex.Unlock()
 	defer func() { cmd.finishOperation("enable-tun", err, proxy_manager, tun_manager) }()
 
-	status := proxy_manager.GetStatus()
+	status := proxyStatus(proxy_manager)
 	if status.Connection != "connected" {
 		return cmd.tunFailure(errors.New("a profile must be connected for TUN mode to operate"))
 	}
@@ -42,22 +51,26 @@ func (cmd *Cmd) EnableTun(data structs.EnableTunData, proxy_manager *proxy.Proxy
 		return cmd.tunFailure(errors.New("TUN mode is already enabled"))
 	}
 
-	return cmd.enableTun(status.Profile, proxy_manager, tun_manager)
+	err = cmd.enableTun(status.Profile, proxy_manager, tun_manager)
+	if err != nil {
+		logger.Warn("tun: failed to enable:", err)
+	}
+	return err
 }
 
-func (cmd *Cmd) EnableTunForProfile(profile structs.Profile, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) {
+func (cmd *Cmd) EnableTunForProfile(profile structs.Profile, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) error {
 	ConnectionMutex.Lock()
 	defer ConnectionMutex.Unlock()
 	status := proxyStatus(proxy_manager)
 	if status.Connection != "connected" ||
 		status.Profile.Id != profile.Id ||
 		status.Profile.GroupId != profile.GroupId {
-		return
+		return nil
 	}
 	if tun_manager.IsEnabledLocked() {
-		return
+		return nil
 	}
-	cmd.enableTun(profile, proxy_manager, tun_manager)
+	return cmd.enableTun(profile, proxy_manager, tun_manager)
 }
 
 func pickDns(dnsServers []string) (dns4, dns6 string) {
@@ -176,11 +189,9 @@ func (cmd *Cmd) enableTun(profile structs.Profile, proxy_manager *proxy.ProxyMan
 		resolved, err = resolveHostAndAddress(profile, appconfig.GetConfig().DnsServers)
 	}
 	if err != nil {
-		logger.Warn("tun: failed to resolve:", err)
 		return cmd.tunFailure(fmt.Errorf("failed to resolve profile host: %w", err))
 	}
 	if len(resolved.IPv4) == 0 && len(resolved.IPv6) == 0 {
-		logger.Warn("tun: failed to resolve: no proxy server IPs")
 		return cmd.tunFailure(errors.New("failed to resolve proxy server IPs"))
 	}
 
@@ -202,6 +213,7 @@ func (cmd *Cmd) tunFailure(err error) error {
 
 func (cmd *Cmd) SetTunName(data structs.SetTunNameData) {
 	if err := appconfig.SetTunName(data.TunName); err != nil {
+		logger.Warn("tun: invalid tun name:", err)
 		cmd.warn("set-tun-name-failed", err.Error())
 		return
 	}

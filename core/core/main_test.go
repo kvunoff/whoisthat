@@ -1,15 +1,21 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	cmd "whoisthat-core/commands"
+	"whoisthat-core/db"
 	appconfig "whoisthat-core/lib/AppConfig"
 	"whoisthat-core/lib/TCPServer"
+	"whoisthat-core/lib/logger"
 	proxy "whoisthat-core/lib/proxy/mainproxy"
 	tunmode "whoisthat-core/lib/proxy/tun"
 	"whoisthat-core/structs"
@@ -120,5 +126,76 @@ func TestBootAutoconnectSkipsExistingConnectionBeforeTun(t *testing.T) {
 	}
 	if canTunCalls != 0 {
 		t.Fatalf("CanTun calls = %d, want 0 (skipped branch must return before TUN)", canTunCalls)
+	}
+}
+
+func TestBootAutoconnectTunRetriesLogFinalErrorOnce(t *testing.T) {
+	oldSleep, oldConnect, oldCanTun, oldEnable := bootAutoconnectSleep, bootAutoconnectConnect, bootAutoconnectCanTun, bootAutoconnectEnableTun
+	t.Cleanup(func() {
+		bootAutoconnectSleep, bootAutoconnectConnect, bootAutoconnectCanTun, bootAutoconnectEnableTun = oldSleep, oldConnect, oldCanTun, oldEnable
+	})
+
+	oldWriter, oldFlags := log.Writer(), log.Flags()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	logger.SetLevel("debug")
+	t.Cleanup(func() {
+		log.SetOutput(oldWriter)
+		log.SetFlags(oldFlags)
+		logger.SetLevel("")
+	})
+
+	sleeps := 0
+	bootAutoconnectSleep = func(time.Duration) { sleeps++ }
+	bootAutoconnectConnect = func(*cmd.Cmd, structs.ConnectData, *proxy.ProxyManager, *tunmode.TunModeManager) (bool, error) {
+		return false, nil
+	}
+	bootAutoconnectCanTun = func() bool { return true }
+	tunErr := errors.New("tun start boom")
+	attempts := 0
+	bootAutoconnectEnableTun = func(*cmd.Cmd, structs.Profile, *proxy.ProxyManager, *tunmode.TunModeManager) error {
+		attempts++
+		return tunErr
+	}
+
+	database := &db.DB{Path: t.TempDir()}
+	database.Initialize()
+	group, err := database.AddGroup("boot", "")
+	if err != nil {
+		t.Fatalf("AddGroup: %v", err)
+	}
+	profile, err := database.AddProfile(structs.DBAddProfileData{
+		GroupId: group.Id, Name: "p", Protocol: "vless", Address: "example.com",
+	})
+	if err != nil {
+		t.Fatalf("AddProfile: %v", err)
+	}
+	cfg := appconfig.AppConfig{
+		AutoconnectEnabled:   true,
+		AutoconnectProfileId: profile.Id,
+		AutoconnectGroupId:   group.Id,
+		AutoconnectMode:      "tun",
+	}
+	bootAutoconnectWithConfig(cfg, database, &proxy.ProxyManager{}, &tunmode.TunModeManager{}, &TCPServer.Server{})
+
+	if attempts != 5 {
+		t.Fatalf("TUN attempts = %d, want 5", attempts)
+	}
+	if sleeps != 6 {
+		t.Fatalf("sleeps = %d, want 6 (startup delay + 5 TUN retries)", sleeps)
+	}
+	logs := buf.String()
+	if strings.Count(logs, "[WARN] boot-autoconnect: all tun attempts failed") != 1 {
+		t.Fatalf("want exactly one final TUN WARN, got %q", logs)
+	}
+	if !strings.Contains(logs, "tun start boom") {
+		t.Fatalf("final WARN missing last error, got %q", logs)
+	}
+	if strings.Contains(logs, "[WARN] boot-autoconnect: tun attempt") {
+		t.Fatalf("per-attempt TUN failures must not log WARN, got %q", logs)
+	}
+	if strings.Count(logs, "boot-autoconnect: tun attempt") != 5 {
+		t.Fatalf("want 5 debug TUN attempt lines, got %q", logs)
 	}
 }

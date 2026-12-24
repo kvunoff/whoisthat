@@ -479,7 +479,10 @@ var (
 	bootAutoconnectConnect = func(command_handler *cmd.Cmd, data structs.ConnectData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) (bool, error) {
 		return command_handler.ConnectIfIdle(data, proxy_manager, tun_manager)
 	}
-	bootAutoconnectCanTun = utils.CanTun
+	bootAutoconnectCanTun    = utils.CanTun
+	bootAutoconnectEnableTun = func(command_handler *cmd.Cmd, profile structs.Profile, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) error {
+		return command_handler.EnableTunForProfile(profile, proxy_manager, tun_manager)
+	}
 )
 
 func bootAutoconnect(database *db.DB, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager, server *TCPServer.Server) {
@@ -502,17 +505,19 @@ func bootAutoconnectWithConfig(cfg appconfig.AppConfig, database *db.DB, proxy_m
 	}
 
 	connected := false
+	var lastConnectErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		logger.Infof("boot-autoconnect: connect attempt %d (gid=%d pid=%d)", attempt+1, cfg.AutoconnectGroupId, cfg.AutoconnectProfileId)
+		logger.Debugf("boot-autoconnect: connect attempt %d (gid=%d pid=%d)", attempt+1, cfg.AutoconnectGroupId, cfg.AutoconnectProfileId)
 		skipped, err := bootAutoconnectConnect(&command_handler, connectData, proxy_manager, tun_manager)
 		switch {
 		case skipped:
 			status := proxy_manager.GetStatus()
-			logger.Infof("boot-autoconnect: already connected to gid=%d pid=%d, leaving it alone",
+			logger.Debugf("boot-autoconnect: already connected to gid=%d pid=%d, leaving it alone",
 				status.Profile.GroupId, status.Profile.Id)
 			return
 		case err != nil:
-			logger.Warnf("boot-autoconnect: attempt %d failed: %v", attempt+1, err)
+			lastConnectErr = err
+			logger.Debugf("boot-autoconnect: attempt %d failed: %v", attempt+1, err)
 			bootAutoconnectSleep(5 * time.Second)
 		default:
 			logger.Info("boot-autoconnect: connected")
@@ -524,7 +529,11 @@ func bootAutoconnectWithConfig(cfg appconfig.AppConfig, database *db.DB, proxy_m
 	}
 
 	if !connected {
-		logger.Warn("boot-autoconnect: all connect attempts failed")
+		if lastConnectErr != nil {
+			logger.Warnf("boot-autoconnect: all 3 connect attempts failed: %v", lastConnectErr)
+		} else {
+			logger.Warn("boot-autoconnect: all 3 connect attempts failed")
+		}
 		return
 	}
 
@@ -545,19 +554,28 @@ func bootAutoconnectWithConfig(cfg appconfig.AppConfig, database *db.DB, proxy_m
 		return
 	}
 
+	var lastTunErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		if tun_manager.IsEnabledLocked() {
 			logger.Info("boot-autoconnect: tun mode enabled")
 			return
 		}
-		logger.Infof("boot-autoconnect: tun attempt %d", attempt+1)
-		command_handler.EnableTunForProfile(profile, proxy_manager, tun_manager)
+		err := bootAutoconnectEnableTun(&command_handler, profile, proxy_manager, tun_manager)
 		if tun_manager.IsEnabledLocked() {
 			logger.Info("boot-autoconnect: tun mode enabled")
 			return
 		}
-		logger.Warnf("boot-autoconnect: tun attempt %d failed, retrying in 5s", attempt+1)
+		if err != nil {
+			lastTunErr = err
+			logger.Debugf("boot-autoconnect: tun attempt %d failed: %v", attempt+1, err)
+		} else {
+			logger.Debugf("boot-autoconnect: tun attempt %d failed, retrying in 5s", attempt+1)
+		}
 		bootAutoconnectSleep(5 * time.Second)
 	}
-	logger.Warn("boot-autoconnect: all tun attempts failed")
+	if lastTunErr != nil {
+		logger.Warnf("boot-autoconnect: all tun attempts failed: %v", lastTunErr)
+	} else {
+		logger.Warn("boot-autoconnect: all tun attempts failed")
+	}
 }

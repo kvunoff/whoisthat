@@ -171,7 +171,10 @@ func TestEnableTunForProfileMatchingConnectedEntersEnableTun(t *testing.T) {
 	}
 	t.Cleanup(func() { hasNetAdmin = oldHasNetAdmin })
 
-	cmd.EnableTunForProfile(profile, pm, tm)
+	err := cmd.EnableTunForProfile(profile, pm, tm)
+	if err == nil || !strings.Contains(err.Error(), "TUN unavailable") {
+		t.Fatalf("EnableTunForProfile error = %v, want TUN unavailable", err)
+	}
 	if capabilityChecks != 1 {
 		t.Fatalf("capability checks = %d, want 1", capabilityChecks)
 	}

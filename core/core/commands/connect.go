@@ -17,6 +17,9 @@ func (cmd *Cmd) Disconnect(data structs.DisconnectData, proxy_manager *proxy.Pro
 
 	proxy_manager.Stop()
 	err = tun_manager.Stop()
+	if err != nil {
+		logger.Warn("disconnect: failed to stop TUN:", err)
+	}
 	// The kill-switch block (when enabled) is deliberately left in place: with
 	// no connection the machine must not leak, and removing the TUN device
 	// already disables its allowlist rule.
@@ -65,6 +68,7 @@ func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.Pro
 		proxy_manager.Stop()
 	}
 	if err := tun_manager.StopIfActive(); err != nil {
+		logger.Warn("connect: failed to stop TUN:", err)
 		cmd.warn("connect-failed", err.Error())
 		return err
 	}
@@ -89,7 +93,11 @@ func (cmd *Cmd) connectLocked(data structs.ConnectData, proxy_manager *proxy.Pro
 	}
 
 	if was_tun_enabled {
-		return cmd.enableTun(profile, proxy_manager, tun_manager)
+		err := cmd.enableTun(profile, proxy_manager, tun_manager)
+		if err != nil {
+			logger.Warn("connect: failed to enable TUN:", err)
+		}
+		return err
 	}
 	return nil
 }

@@ -188,12 +188,14 @@ func EnsureAssets(dir string) (string, error) {
 		writeGeoTags(dir, ipTag, siteTag)
 	}
 
-	if validFile(geoIPPath, minGeoIPSize) && verifyGeoIP(geoIPPath) {
-		logger.Info("geo: geoip.dat verified OK")
-		setStatus(StatusReady)
-	} else if validFile(geoIPPath, minGeoIPSize) {
-		logger.Warn("geo: geoip.dat failed xray verification, geo rules will not work")
-		setStatus(StatusFailed)
+	if validFile(geoIPPath, minGeoIPSize) {
+		if err := verifyGeoIP(geoIPPath); err != nil {
+			logger.Warnf("geo: geoip.dat failed xray verification (%v); geo rules will not work", err)
+			setStatus(StatusFailed)
+		} else {
+			logger.Info("geo: geoip.dat verified OK")
+			setStatus(StatusReady)
+		}
 	} else {
 		logger.Warn("geo: no valid geoip.dat available, geo rules will not work")
 		setStatus(StatusFailed)
@@ -256,18 +258,19 @@ func downloadWithRetry(urls []string, dest string, minSize int64) error {
 			if attempt > 0 {
 				time.Sleep(time.Duration(1<<attempt) * time.Second)
 			}
-			logger.Infof("geo: downloading %s (attempt %d)", url, attempt+1)
+			logger.Debugf("geo: downloading %s (attempt %d)", url, attempt+1)
 			if err := download(url, dest, minSize); err != nil {
 				lastErr = err
-				logger.Warnf("geo: download failed: %v", err)
+				logger.Debugf("geo: download failed: %v", err)
 				continue
 			}
-			if verifyGeoIP(dest) {
-				return nil
+			if verifyErr := verifyGeoIP(dest); verifyErr != nil {
+				logger.Debugf("geo: %s failed xray verification: %v", dest, verifyErr)
+				os.Remove(dest)
+				lastErr = fmt.Errorf("verification failed: %w", verifyErr)
+				continue
 			}
-			logger.Warnf("geo: %s failed xray verification, retrying", dest)
-			os.Remove(dest)
-			lastErr = fmt.Errorf("verification failed")
+			return nil
 		}
 	}
 	return fmt.Errorf("all download attempts failed: %w", lastErr)
@@ -325,14 +328,13 @@ func resolveXrayBin() (string, error) {
 	return "", fmt.Errorf("no verified xray runtime available")
 }
 
-func verifyGeoIP(path string) bool {
+func verifyGeoIP(path string) error {
 	xrayBin, err := resolveXrayBin()
 	if err != nil {
 		// Without xray we cannot run the verification test at all. Returning
 		// true here would silently bless any file (including a malicious one).
 		// Fail closed: the caller falls back to "no geo rules" mode.
-		logger.Warnf("geo: cannot verify geoip.dat: xray not found: %v", err)
-		return false
+		return fmt.Errorf("xray not found: %w", err)
 	}
 
 	cfg := map[string]interface{}{
@@ -365,16 +367,13 @@ func verifyGeoIP(path string) bool {
 		if ctx.Err() != nil {
 			// Verification timed out — inconclusive, NOT a pass. A slow-to-fail
 			// malformed file shouldn't slip through because of a 5s budget.
-			logger.Warnf("geo: xray verification timed out after %s — treating as failure", verifyTimeout)
-			return false
+			return fmt.Errorf("xray verification timed out after %s", verifyTimeout)
 		}
-		errOutput := strings.TrimSpace(stderrBuf.String())
+		errOutput := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), "\n", " | ")
 		if errOutput != "" {
-			logger.Warnf("geo: xray verification failed: %v (%s)", err, errOutput)
-		} else {
-			logger.Warnf("geo: xray verification failed: %v", err)
+			return fmt.Errorf("xray verification failed: %v (%s)", err, errOutput)
 		}
-		return false
+		return fmt.Errorf("xray verification failed: %w", err)
 	}
-	return true
+	return nil
 }

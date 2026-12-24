@@ -53,7 +53,7 @@ func (db *DB) ensureDBConfigExistance() {
 	db_config_path := db.GetDBConfigFile()
 
 	if _, err := os.Stat(db_config_path); err == nil {
-		logger.Info("using existing DB config")
+		logger.Debug("using existing DB config")
 	} else if !os.IsNotExist(err) {
 		logger.Fatal("error checking for database config " + db_config_path + ": " + err.Error())
 	} else {
