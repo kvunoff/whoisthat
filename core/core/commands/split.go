@@ -15,6 +15,7 @@ import (
 // reflects any coercion.
 func (cmd *Cmd) SetSplitTunnel(data structs.SetSplitTunnelData, proxy_manager *proxy.ProxyManager, tun_manager *tunmode.TunModeManager) {
 	if data.Mode == "include" && appconfig.GetConfig().KillSwitchEnabled {
+		logger.Warn("split: cannot enable include mode while kill-switch is enabled")
 		cmd.warn("set-split-tunnel-failed", "split-tunnel include mode is incompatible with kill-switch; disable kill-switch first")
 		cmd.send("split-tunnel-updated", structs.SetSplitTunnelData{Mode: appconfig.GetConfig().SplitTunnel.Mode})
 		return
@@ -24,6 +25,7 @@ func (cmd *Cmd) SetSplitTunnel(data structs.SetSplitTunnelData, proxy_manager *p
 	// Validate before persisting: a mode that cannot work must not survive a
 	// restart and break TUN autoconnect later.
 	if err := tunmode.ValidateSplitUid(data.Mode, utils.RealUserUid()); err != nil {
+		logger.Warnf("split: invalid split-tunnel mode: %v", err)
 		cmd.warn("set-split-tunnel-failed", err.Error())
 		cmd.send("split-tunnel-updated", structs.SetSplitTunnelData{Mode: oldMode})
 		return

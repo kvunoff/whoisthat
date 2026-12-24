@@ -107,6 +107,7 @@ func (cmd *Cmd) UpdateProfile(data structs.UpdateProfileData) {
 
 func (cmd *Cmd) UpdateGroup(data structs.UpdateGroupData, proxy_manager *mainproxy.ProxyManager) {
 	if data.UpdateInterval != nil && (*data.UpdateInterval < 0 || *data.UpdateInterval > maxUpdateIntervalSeconds) {
+		logger.Warnf("update-group: group %d: update interval out of range", data.Id)
 		cmd.warn("update-group-failed", "Update interval must be between 0 and 8760 hours")
 		return
 	}

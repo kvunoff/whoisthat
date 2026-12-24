@@ -37,6 +37,7 @@ func (cmd *Cmd) SetKillSwitch(data structs.SetKillSwitchData, proxy_manager kill
 	}
 
 	if data.Enabled && appconfig.GetConfig().SplitTunnel.Mode == "include" {
+		logger.Warn("kill-switch: cannot enable while split-tunnel include mode is active")
 		cmd.warn("set-kill-switch-failed", "kill-switch is incompatible with split-tunnel include mode; switch to exclude/off first")
 		cmd.send("kill-switch-updated", cmd.killSwitchState())
 		return

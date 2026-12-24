@@ -19,9 +19,8 @@ func TestVerifyGeoIP(t *testing.T) {
 		t.Skipf("no verified xray runtime available: %v", err)
 	}
 
-	ok := verifyGeoIP(geoPath)
-	if !ok {
-		t.Errorf("verifyGeoIP(%q) = false, want true", geoPath)
+	if err := verifyGeoIP(geoPath); err != nil {
+		t.Errorf("verifyGeoIP(%q) = %v, want nil", geoPath, err)
 	}
 }
 

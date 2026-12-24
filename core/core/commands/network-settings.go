@@ -10,6 +10,7 @@ import (
 // connections keep their current config; the next Connect/reload picks it up.
 func (cmd *Cmd) SetNetworkSettings(data structs.SetNetworkSettingsData) {
 	if err := appconfig.SetNetworkSettings(data.Config); err != nil {
+		logger.Warn("network-settings: invalid value:", err)
 		cmd.warn("set-network-settings-failed", err.Error())
 		return
 	}

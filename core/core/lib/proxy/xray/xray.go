@@ -134,7 +134,7 @@ func (x *XrayCore) Start(stdinPipe []byte, assetDir string) error {
 			Uid: uint32(uid),
 			Gid: uint32(gid),
 		}
-		logger.Infof("xray will run as uid=%d gid=%d", uid, gid)
+		logger.Debugf("xray will run as uid=%d gid=%d", uid, gid)
 	}
 
 	targetAssetDir := assetDir
@@ -148,12 +148,12 @@ func (x *XrayCore) Start(stdinPipe []byte, assetDir string) error {
 		}
 		if assetDir != "" || geo.IsReady() {
 			cmd.Env = setOrReplaceEnv(os.Environ(), "XRAY_LOCATION_ASSET", targetAssetDir)
-			logger.Infof("xray XRAY_LOCATION_ASSET=%s", targetAssetDir)
+			logger.Debugf("xray XRAY_LOCATION_ASSET=%s", targetAssetDir)
 		} else if _, err := os.Stat(filepath.Join(targetAssetDir, "geoip.dat")); err == nil {
 			cmd.Env = setOrReplaceEnv(os.Environ(), "XRAY_LOCATION_ASSET", targetAssetDir)
-			logger.Infof("xray XRAY_LOCATION_ASSET=%s (fallback: files exist)", targetAssetDir)
+			logger.Debugf("xray XRAY_LOCATION_ASSET=%s (fallback: files exist)", targetAssetDir)
 		} else {
-			logger.Warn("xray: geo assets not ready, skipping XRAY_LOCATION_ASSET")
+			logger.Debug("xray: geo assets not ready, skipping XRAY_LOCATION_ASSET")
 		}
 	}
 

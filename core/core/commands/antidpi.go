@@ -10,6 +10,7 @@ import (
 // keep their current masks; the next Connect/reload picks up the new config.
 func (cmd *Cmd) SetAntiDPI(data structs.SetAntiDPIData) {
 	if err := appconfig.SetAntiDPI(data.Config); err != nil {
+		logger.Warn("anti-dpi: invalid value:", err)
 		cmd.warn("set-anti-dpi-failed", err.Error())
 		return
 	}
