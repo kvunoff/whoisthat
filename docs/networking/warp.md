@@ -213,8 +213,9 @@ get no internet/DNS:
 2. Once a session works, the chosen literal endpoint IP is **pinned in that
    session's snapshot**: TUN on/off and routing reloads keep that same endpoint
    and do not jump to another IP. `application-state.warp.pending` stays `false`
-   on such reconnects because `pending` compares your saved record (original
-   `Endpoint` hostname), not the resolved literal IP, and
+   on such reconnects and across reload swaps because `pending` compares your
+   saved record (original `Endpoint` hostname) and the preserved session
+   snapshot, not the resolved literal IP, and
    `application-state.warp.endpoint` continues to display the saved endpoint.
 3. If rotation through all official candidates still leaves you with no traffic,
    your VPN provider's UDP relay/path to Cloudflare is the bottleneck — try
@@ -444,7 +445,8 @@ Kill-switch specifics are in [Kill-Switch](/usage/kill-switch).
 `set-warp` updates only the **saved** profile and intent in the encrypted
 database. An active connection keeps the WARP snapshot captured at `connect`
 (original `WarpRecord`, `resolvedProfile` with literal endpoint, and
-`bootstrapHosts`).
+`bootstrapHosts`); the snapshot stays published in memory during a reload core
+swap so `active` and `pending` stay accurate.
 
 Live reloads (`reloadCoreLocked`: routing reload, enabling/disabling TUN, split
 changes) rebuild from that active snapshot and its bootstrap hosts. New `set-warp`
@@ -455,23 +457,25 @@ Three `application-state.warp` fields describe this (full schema in
 
 - `enabled` — saved intent in `warp.json`.
 - `active` — WARP is applied in the currently running Xray session (lock-free
-  runtime snapshot **and** `connection-status.connection == "connected"`).
-  It is published after Xray `Start` succeeds before status becomes `connected`,
-  cleared after the old Xray stops during a reload core swap and restored only
-  after the replacement `Start` succeeds, and cleared on `disconnect`/stop,
-  unexpected Xray exit, failed `connect` after the old core stopped, and failed
-  reload `Start` after the core stopped. While a reload swaps cores,
-  `connection` can still read `connected` with `active: false` (so `pending` can
-  briefly read `true` until the replacement `Start` succeeds). It is read
-  without the connection mutex, so `get-application-state` does not block
-  behind an in-flight `connect`.
+  runtime snapshot, `connection-status.connection == "connected"`, and not in a
+  core-swap reload). It is published after Xray `Start` succeeds before status
+  becomes `connected`, is `false` while a reload replaces the running core even
+  though the preserved session snapshot is still present, and is cleared on
+  `disconnect`/stop, unexpected Xray exit, failed `connect` after the old core
+  stopped, and failed reload `Start` after the core stopped. It is read without
+  the connection mutex, so `get-application-state` does not block behind an
+  in-flight `connect`.
 - `pending` — `false` whenever `connection != "connected"`; when connected:
-  `saved.Enabled != activeBool || (saved.Enabled && activeBool && savedRecord != activeRecord)`
-  where `activeBool` is the active WARP snapshot flag and the comparison uses the
-  **original `WarpRecord`** (`Enabled` and `Profile`), not the resolved endpoint.
-  Examples: connected without WARP + saved `enabled: true` → `pending: true`;
-  replacing the profile or toggling while connected with WARP → `pending: true`;
-  domain endpoint resolved to a literal IP in the session → `pending: false`.
+  `saved.Enabled != hasSnapshot || (saved.Enabled && hasSnapshot &&
+  savedRecord != snapshotRecord)` where `hasSnapshot` is whether the session
+  still holds its `connect`-time WARP snapshot (preserved across a reload swap)
+  and the comparison uses the **original `WarpRecord`** (`Enabled` and
+  `Profile`), not the resolved endpoint. So a matching reload swap reports
+  `active: false` with `pending: false`, while a genuine settings change saved
+  during the swap still shows `pending: true`. Examples: connected without WARP
+  + saved `enabled: true` → `pending: true`; replacing the profile or toggling
+  while connected with WARP → `pending: true`; domain endpoint resolved to a
+  literal IP in the session → `pending: false`.
 
 ## Lazy WireGuard handshake and health
 

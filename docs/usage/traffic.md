@@ -57,9 +57,12 @@ byte twice (once as inner WireGuard traffic and again inside VPN encapsulation),
 the core classifies `warp-out` as `proxy` and a carrier used purely as that
 `dialerProxy` transport — not targeted by any routing rule or balancer and
 covered for defaults by a catch-all — as `other` (excluded from `proxy_up`/
-`proxy_down`). Provider JSON configs that use `dialerProxy` **without** WARP keep
-their previous classification, `direct` is unchanged, and profile latency tests
-(`test-profile`/`test-group`) measure the VPN profile directly without WARP.
+`proxy_down`). This rewrite is gated by an explicit per-session `warpApplied`
+flag passed by the proxy manager, not guessed from outbound tags: a provider
+JSON config that uses `dialerProxy` or even a `warp-out` tag **without** WARP
+keeps its previous classification (`direct` is unchanged), and profile latency
+tests (`test-profile`/`test-group`) measure the VPN profile directly without
+WARP.
 
 ### Interface & TUN Footer
 

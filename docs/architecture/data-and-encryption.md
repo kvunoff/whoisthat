@@ -94,9 +94,19 @@ Differences from general DB file handling:
   `fsync`, rename, directory `fsync`, mode `0600`), so an invalid profile never
   overwrites a valid `warp.json`. `UpdateWarp` runs its read-modify-write
   callback under a single `db.mu` (`loadWarpLocked`/`saveWarpLocked` without
-  re-locking), and `write=false` is a no-op that neither creates nor modifies
-  the file (used by `enabled: false` when no profile is saved). All public DB
-  methods acquire `db.mu`.
+  re-locking) on deep-copied slices, and `write=false` is a no-op that neither
+  creates nor modifies the file (used by `enabled: false` when no profile is
+  saved). All public DB methods acquire `db.mu`.
+- **In-memory cache and invalidation.** Decoded `LoadWarp` results and errors
+  are cached under `db.mu`; `LoadWarp`/`loadWarpLocked` return deep copies of
+  `Addresses`, `Reserved` and `AllowedIPs` so callers cannot mutate the cached
+  record. The cache is invalidated by `saveWarpLocked` (every write attempt,
+  including failed validation/write), `DeleteWarp` (including `IsNotExist` and
+  `fsyncDir` errors), `UpdateWarp` write attempts, the start of
+  `RestoreSnapshot` (covering every exit path, including failed/recovery
+  restore), `restoreSuccess`, and `Initialize`. A manual edit of `warp.json`
+  while the core is running is therefore not observed until the core restarts
+  or one of those commands invalidates the cache.
 - **Absent vs broken.** `LoadWarp` returns `found=false, err=nil` **only** for
   `os.ErrNotExist` (no `warp.error`, WARP simply unconfigured). An existing file
   that fails parsing, decryption, or validation returns `err != nil`.
@@ -126,7 +136,10 @@ gives a recovery path from a corrupt WARP file. `DeleteWarp` itself does **not**
 call `LoadWarp`/`markDegraded` and does **not** clear an already-set degraded
 flag: after a ciphertext decrypt failure, `db_status` remains `read-only` until
 the core restarts (`Initialize` with a clean/absent `warp.json`) or a snapshot
-restore replaces the database.
+restore replaces the database. `DeleteWarp` does invalidate the cached WARP
+result, so after `clear` the application state reports WARP as unconfigured
+(while `db_status` may remain `read-only`); restore invalidates the cache and
+clears the degraded flag on success.
 
 ## Bulk group updates
 
