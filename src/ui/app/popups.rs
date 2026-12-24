@@ -28,6 +28,7 @@ impl App {
                 area,
             ),
             Popup::ConfirmClearWarp => self.render_warp_clear_popup(f, area),
+            Popup::ConfirmResetHwid => self.render_reset_hwid_popup(f, area),
             Popup::EditSetting { id, input, .. } => {
                 let (title, hint) = match id {
                     SettingsId::TunName => (
@@ -377,6 +378,39 @@ impl App {
         );
         f.render_widget(
             Paragraph::new(" Enter clear | Esc cancel ")
+                .style(s_accent())
+                .alignment(Alignment::Center),
+            chunks[1],
+        );
+    }
+
+    fn render_reset_hwid_popup(&self, f: &mut Frame, area: Rect) {
+        let pa = responsive_rect(58, 8, 90, 40, area);
+        f.render_widget(Clear, pa);
+
+        let block = Block::default()
+            .title(" Reset HWID ")
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(error()))
+            .style(s_surface());
+
+        let inner = block.inner(pa);
+        f.render_widget(block, pa);
+
+        let msg = "Reset the device HWID?\nThe core generates a new HWID immediately;\nsubscriptions may need a refresh afterwards.";
+        let chunks =
+            Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).split(inner);
+
+        f.render_widget(
+            Paragraph::new(msg)
+                .style(s_text())
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            chunks[0],
+        );
+        f.render_widget(
+            Paragraph::new(" Enter reset | Esc cancel ")
                 .style(s_accent())
                 .alignment(Alignment::Center),
             chunks[1],

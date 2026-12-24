@@ -180,25 +180,40 @@ pub(crate) async fn handle_popup_input(
                 let value = input.trim().to_string();
                 let keep_popup = match id {
                     SettingsId::TunName => {
-                        if !value.is_empty() {
+                        if value.is_empty() {
+                            app.msg("TUN name cannot be empty");
+                            true
+                        } else {
                             // The daemon owns the value: the UI follows
                             // `tun-name-updated` instead of an optimistic edit.
-                            if let Err(e) = client.set_tun_name(&value).await {
-                                app.msg(format!("Error: {e}"));
+                            match client.set_tun_name(&value).await {
+                                Ok(()) => false,
+                                Err(e) => {
+                                    app.msg(format!("Error: {e}"));
+                                    true
+                                }
                             }
                         }
-                        false
                     }
                     SettingsId::UserAgent => {
-                        if !value.is_empty() {
-                            let _ = client
+                        if value.is_empty() {
+                            app.msg("User-Agent cannot be empty");
+                            true
+                        } else {
+                            match client
                                 .set_hwid(&SetHwidData {
                                     user_agent: Some(value),
                                     ..Default::default()
                                 })
-                                .await;
+                                .await
+                            {
+                                Ok(()) => false,
+                                Err(e) => {
+                                    app.msg(format!("Error: {e}"));
+                                    true
+                                }
+                            }
                         }
-                        false
                     }
                     SettingsId::TunMtu | SettingsId::DnsServers => {
                         match app.network_settings.clone() {
@@ -347,6 +362,32 @@ pub(crate) async fn handle_popup_input(
             }
             _ => {
                 app.popup = Some(Popup::ConfirmClearWarp);
+                return false;
+            }
+        },
+        Some(Popup::ConfirmResetHwid) => match key.code {
+            KeyCode::Enter => match client
+                .set_hwid(&SetHwidData {
+                    reset: true,
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(()) => {
+                    app.msg("Resetting HWID...");
+                    app.focus = Focus::RightPanel;
+                }
+                Err(e) => {
+                    app.msg(format!("Error: {e}"));
+                    app.popup = Some(Popup::ConfirmResetHwid);
+                    app.focus = Focus::Popup;
+                }
+            },
+            KeyCode::Esc => {
+                app.focus = Focus::RightPanel;
+            }
+            _ => {
+                app.popup = Some(Popup::ConfirmResetHwid);
                 return false;
             }
         },
@@ -653,6 +694,83 @@ mod tests {
             Some("Clearing WARP profile...")
         );
 
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn reset_hwid_popup_confirms_and_cancels_without_sending_on_esc() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("reset-hwid-popup");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+
+        app.popup = Some(Popup::ConfirmResetHwid);
+        handle_popup_input(&mut app, &client, key(KeyCode::Char('x')), &mut cfg, logger).await;
+        assert!(matches!(app.popup, Some(Popup::ConfirmResetHwid)));
+
+        app.popup = Some(Popup::ConfirmResetHwid);
+        handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+
+        app.popup = Some(Popup::ConfirmResetHwid);
+        app.focus = Focus::Popup;
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for set-hwid reset")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-hwid");
+        assert_eq!(msg.data["reset"], true);
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert_eq!(
+            app.last_msg.as_ref().map(|(m, _)| m.as_str()),
+            Some("Resetting HWID...")
+        );
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn edit_setting_rejects_empty_values_and_keeps_popup_open() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("edit-setting-empty");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+
+        for (id, needle) in [
+            (SettingsId::TunName, "TUN name cannot be empty"),
+            (SettingsId::UserAgent, "User-Agent cannot be empty"),
+        ] {
+            app.popup = Some(Popup::EditSetting {
+                id,
+                input: "   ".into(),
+                cursor: 3,
+            });
+            app.focus = Focus::Popup;
+            handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+            assert!(matches!(
+                app.popup,
+                Some(Popup::EditSetting { id: kept, .. }) if kept == id
+            ));
+            assert!(
+                app.last_msg
+                    .as_ref()
+                    .is_some_and(|(m, _)| m.contains(needle)),
+                "missing message for {id:?}: {:?}",
+                app.last_msg
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                    .await
+                    .is_err()
+            );
+        }
         std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
     }
 }

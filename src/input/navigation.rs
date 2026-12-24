@@ -74,7 +74,12 @@ pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient
                 if app.search_mode || app.search_query.is_some() {
                     app.cancel_search();
                     app.settings_state.search_cursor = 0;
-                } else if app.focus == Focus::RightPanel && app.last_area.width >= 60 {
+                } else if app.focus == Focus::RightPanel
+                    && !crate::ui::settings::settings_is_compact(
+                        app.last_area.width,
+                        app.layout.width_tier,
+                    )
+                {
                     app.focus = Focus::LeftPanel;
                 }
             } else if app.focus == Focus::RightPanel {
@@ -106,7 +111,10 @@ pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient
                     }
                 }
                 ActiveTab::Settings => {
-                    let compact = app.last_area.width < 60;
+                    let compact = crate::ui::settings::settings_is_compact(
+                        app.last_area.width,
+                        app.layout.width_tier,
+                    );
                     if compact || app.focus == Focus::RightPanel {
                         app.settings_state.item_down(compact);
                     } else {
@@ -129,7 +137,10 @@ pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient
                     app.routing_cursor = app.routing_cursor.saturating_sub(1);
                 }
                 ActiveTab::Settings => {
-                    let compact = app.last_area.width < 60;
+                    let compact = crate::ui::settings::settings_is_compact(
+                        app.last_area.width,
+                        app.layout.width_tier,
+                    );
                     if compact || app.focus == Focus::RightPanel {
                         app.settings_state.item_up(compact);
                     } else {

@@ -567,7 +567,7 @@ mod tests {
         .await;
         let w = app.warp.as_ref().unwrap();
         assert!(w.enabled && w.pending && !w.active);
-        assert!(value_for(SettingsId::Warp, &app).contains("saved, applies on next connect"));
+        assert!(value_for(SettingsId::Warp, &app).contains("pending reconnect"));
         assert!(
             app.last_msg
                 .as_ref()

@@ -13,7 +13,7 @@ use crate::settings::registry::{self, GroupId, Kind, SettingDef, SettingsId, Sou
 use crate::testing::persist_and_sync_test_config;
 use crate::ui::App;
 use crate::ui::app::{ActiveTab, Focus, Popup};
-use crate::ui::settings::{SettingsTreeRow, next_split_tunnel_mode};
+use crate::ui::settings::{SettingsTreeRow, next_split_tunnel_mode, settings_is_compact};
 
 async fn send_anti_dpi(app: &mut App, client: &CoreClient, cfg: AntiDPIConfig) {
     if let Err(e) = client.set_anti_dpi(&cfg).await {
@@ -37,8 +37,12 @@ fn save(app: &mut App, cfg: &config::AppConfig) -> bool {
 }
 
 fn current(app: &App) -> &'static SettingDef {
-    let compact = app.last_area.width < 60;
+    let compact = settings_is_compact(app.last_area.width, app.layout.width_tier);
     registry::by_id(app.settings_state.current_id(compact))
+}
+
+fn is_compact(app: &App) -> bool {
+    settings_is_compact(app.last_area.width, app.layout.width_tier)
 }
 
 fn unsupported_optional(app: &mut App, def: &SettingDef) -> bool {
@@ -83,7 +87,7 @@ pub(super) async fn handle(
             false
         }
         AppAction::SettingsPrev => {
-            let compact = app.last_area.width < 60;
+            let compact = is_compact(app);
             if !compact && app.focus == Focus::LeftPanel {
                 app.settings_state.collapse_or_expand(false);
             } else if current(app).id == SettingsId::Theme {
@@ -96,7 +100,7 @@ pub(super) async fn handle(
             false
         }
         AppAction::SettingsNext => {
-            let compact = app.last_area.width < 60;
+            let compact = is_compact(app);
             if !compact && app.focus == Focus::LeftPanel {
                 app.settings_state.collapse_or_expand(true);
             } else if current(app).id == SettingsId::Theme {
@@ -109,7 +113,7 @@ pub(super) async fn handle(
             false
         }
         AppAction::SettingsActivate => {
-            let compact = app.last_area.width < 60;
+            let compact = is_compact(app);
             if !compact && app.focus == Focus::LeftPanel {
                 let row = app
                     .settings_state
@@ -127,7 +131,7 @@ pub(super) async fn handle(
                 Kind::Toggle => apply_toggle(app, cfg, def, client, logger, ip_tx).await,
                 Kind::Cycle => apply_cycle(app, cfg, def, client, logger).await,
                 Kind::Editable => apply_editable(app, def),
-                Kind::Action => apply_action(app, def, client).await,
+                Kind::Action => apply_action(app, def).await,
                 Kind::Display => {}
             }
             false
@@ -169,9 +173,12 @@ async fn apply_toggle(
                     return;
                 }
             }
-            let _ = client
+            if let Err(e) = client
                 .set_autoconnect(enabled, group_id, id, &app.autoconnect_mode)
-                .await;
+                .await
+            {
+                app.msg(format!("Error: {e}"));
+            }
         }
         SettingsId::ShowIp => {
             app.show_ip = !app.show_ip;
@@ -199,6 +206,10 @@ async fn apply_toggle(
             }
         }
         SettingsId::KillSwitch => {
+            if !app.kill_switch_enabled && app.split_tunnel == "include" {
+                app.msg("Disable split-tunnel include mode before enabling kill-switch");
+                return;
+            }
             // Wait for `kill-switch-updated` before changing what the UI shows:
             // an unconfirmed optimistic toggle made settings look "reset".
             if let Err(e) = client.set_kill_switch(!app.kill_switch_enabled).await {
@@ -212,13 +223,15 @@ async fn apply_toggle(
             persist_and_sync_test_config(app, cfg, client).await;
         }
         SettingsId::HwidEnabled => {
-            if let Some(ref hw) = app.hwid_info {
-                let _ = client
+            if let Some(ref hw) = app.hwid_info
+                && let Err(e) = client
                     .set_hwid(&SetHwidData {
                         enabled: Some(!hw.enabled),
                         ..Default::default()
                     })
-                    .await;
+                    .await
+            {
+                app.msg(format!("Error: {e}"));
             }
         }
         SettingsId::CheckUpdates => {
@@ -292,9 +305,12 @@ async fn apply_cycle(
                 .unwrap_or(0);
             let new_mode = modes[(current + 1) % modes.len()];
             let (group_id, id) = saved_autoconnect_target(app, cfg);
-            let _ = client
+            if let Err(e) = client
                 .set_autoconnect(app.autoconnect_enabled, group_id, id, new_mode)
-                .await;
+                .await
+            {
+                app.msg(format!("Error: {e}"));
+            }
         }
         SettingsId::Theme => {
             let next_theme = crate::ui::theme::cycle_theme();
@@ -324,6 +340,10 @@ async fn apply_cycle(
         }
         SettingsId::SplitTunnel => {
             let next = next_split_tunnel_mode(&app.split_tunnel);
+            if next == "include" && app.kill_switch_enabled {
+                app.msg("Disable kill-switch before enabling include mode");
+                return;
+            }
             if let Err(e) = client.set_split_tunnel(next).await {
                 app.msg(format!("Error: {e}"));
             }
@@ -452,7 +472,7 @@ fn apply_editable(app: &mut App, def: &SettingDef) {
     app.focus = Focus::Popup;
 }
 
-async fn apply_action(app: &mut App, def: &SettingDef, client: &CoreClient) {
+async fn apply_action(app: &mut App, def: &SettingDef) {
     match def.id {
         SettingsId::WarpImport => {
             let Some(w) = app.warp.as_ref() else {
@@ -520,12 +540,8 @@ async fn apply_action(app: &mut App, def: &SettingDef, client: &CoreClient) {
             }
         }
         SettingsId::ResetHwid => {
-            let _ = client
-                .set_hwid(&SetHwidData {
-                    reset: true,
-                    ..Default::default()
-                })
-                .await;
+            app.popup = Some(Popup::ConfirmResetHwid);
+            app.focus = Focus::Popup;
         }
         _ => unreachable!("non-action id in apply_action"),
     }
@@ -696,13 +712,13 @@ mod tests {
 
     #[tokio::test]
     async fn warp_actions_open_import_and_clear_popups() {
-        let (client, _client_read, _peer_read) = fake_client();
+        let (_client, _client_read, _peer_read) = fake_client();
         let mut app = make_app();
         let import_def = registry::by_id(SettingsId::WarpImport);
         let clear_def = registry::by_id(SettingsId::WarpClear);
 
         // Unsupported core: no popup, actionable message.
-        apply_action(&mut app, import_def, &client).await;
+        apply_action(&mut app, import_def).await;
         assert!(app.popup.is_none());
         assert!(
             app.last_msg
@@ -711,7 +727,7 @@ mod tests {
         );
 
         app.warp = Some(warp(false));
-        apply_action(&mut app, import_def, &client).await;
+        apply_action(&mut app, import_def).await;
         assert!(matches!(app.popup, Some(Popup::WarpImport { .. })));
         assert_eq!(app.focus, Focus::Popup);
 
@@ -722,7 +738,7 @@ mod tests {
             error: "decrypt failed".into(),
             ..warp(false)
         });
-        apply_action(&mut app, import_def, &client).await;
+        apply_action(&mut app, import_def).await;
         assert!(app.popup.is_none());
         assert!(
             app.last_msg
@@ -733,7 +749,7 @@ mod tests {
         app.warp = Some(warp(false));
         app.popup = None;
         app.focus = Focus::RightPanel;
-        apply_action(&mut app, clear_def, &client).await;
+        apply_action(&mut app, clear_def).await;
         assert!(matches!(app.popup, Some(Popup::ConfirmClearWarp)));
         assert_eq!(app.focus, Focus::Popup);
 
@@ -743,12 +759,151 @@ mod tests {
             configured: false,
             ..warp(false)
         });
-        apply_action(&mut app, clear_def, &client).await;
+        apply_action(&mut app, clear_def).await;
         assert!(app.popup.is_none());
         assert!(
             app.last_msg
                 .as_ref()
                 .is_some_and(|(m, _)| m.contains("No saved WARP profile"))
         );
+    }
+
+    #[tokio::test]
+    async fn compact_activation_at_70_columns_edits_the_visible_row() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let (logger, log_path) = crate::logger::tmp_logger("settings-compact-70");
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let mut cfg = config::AppConfig::default();
+        app.tab = ActiveTab::Settings;
+        app.focus = Focus::LeftPanel;
+        app.last_area = ratatui::layout::Rect::new(0, 0, 70, 30);
+        app.settings_state.compact_cursor =
+            crate::ui::settings::value_index(SettingsId::CheckUpdates);
+        let initial = app.check_updates;
+
+        handle(
+            AppAction::SettingsActivate,
+            &mut app,
+            &client,
+            &mut cfg,
+            logger,
+            &ip_tx,
+        )
+        .await;
+
+        assert_eq!(app.check_updates, !initial);
+        assert_eq!(app.settings_state.tree_cursor, 1);
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn settings_ipc_errors_are_surfaced() {
+        let (client, _client_read, peer_read) = fake_client();
+        let (logger, log_path) = crate::logger::tmp_logger("settings-ipc-error");
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let mut cfg = config::AppConfig::default();
+        app.hwid_info = Some(crate::core_client::protocol::HwidData {
+            enabled: true,
+            hwid: "test".into(),
+            user_agent: "test".into(),
+            platform: String::new(),
+            kernel: String::new(),
+            model: String::new(),
+        });
+        drop(peer_read);
+
+        apply_toggle(
+            &mut app,
+            &mut cfg,
+            registry::by_id(SettingsId::HwidEnabled),
+            &client,
+            logger,
+            &ip_tx,
+        )
+        .await;
+
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.starts_with("Error:")),
+            "missing IPC error message: {:?}",
+            app.last_msg
+        );
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn kill_switch_and_include_conflict_is_rejected_in_tui() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (logger, log_path) = crate::logger::tmp_logger("settings-conflict");
+        let (ip_tx, _ip_rx) = mpsc::unbounded_channel();
+        let mut app = make_app();
+        let mut cfg = config::AppConfig::default();
+        app.kill_switch_enabled = true;
+        app.split_tunnel = "exclude".into();
+
+        apply_cycle(
+            &mut app,
+            &mut cfg,
+            registry::by_id(SettingsId::SplitTunnel),
+            &client,
+            logger,
+        )
+        .await;
+
+        assert_eq!(app.split_tunnel, "exclude");
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("Disable kill-switch"))
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+
+        app.kill_switch_enabled = false;
+        app.split_tunnel = "include".into();
+        app.last_msg = None;
+        apply_toggle(
+            &mut app,
+            &mut cfg,
+            registry::by_id(SettingsId::KillSwitch),
+            &client,
+            logger,
+            &ip_tx,
+        )
+        .await;
+        assert!(!app.kill_switch_enabled);
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("include mode"))
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn reset_hwid_action_opens_confirmation_popup() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let mut app = make_app();
+        let def = registry::by_id(SettingsId::ResetHwid);
+        apply_action(&mut app, def).await;
+        assert!(matches!(app.popup, Some(Popup::ConfirmResetHwid)));
+        assert_eq!(app.focus, Focus::Popup);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+        let _ = client;
     }
 }

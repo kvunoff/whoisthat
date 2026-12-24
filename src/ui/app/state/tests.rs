@@ -353,7 +353,18 @@ fn compact_settings_keeps_focus_on_the_items_panel() {
     assert_eq!(app.focus, Focus::RightPanel);
     app.toggle_focus();
     assert_eq!(app.focus, Focus::RightPanel);
+
+    // 60-79 columns use the single-list compact layout too.
+    app.last_area = Rect::new(0, 0, 70, 20);
+    app.layout.width_tier = crate::ui::layout::WidthTier::Compact;
+    app.focus = Focus::LeftPanel;
+    app.normalize_settings_focus();
+    assert_eq!(app.focus, Focus::RightPanel);
+    app.toggle_focus();
+    assert_eq!(app.focus, Focus::RightPanel);
+
     app.last_area = Rect::new(0, 0, 100, 30);
+    app.layout.width_tier = crate::ui::layout::WidthTier::Medium;
     app.toggle_focus();
     assert_eq!(app.focus, Focus::LeftPanel);
 }

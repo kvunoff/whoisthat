@@ -339,7 +339,10 @@ impl App {
     pub fn normalize_settings_focus(&mut self) {
         if self.tab != ActiveTab::Settings {
             self.focus = Focus::LeftPanel;
-        } else if self.last_area.width < 60 {
+        } else if crate::ui::settings::settings_is_compact(
+            self.last_area.width,
+            self.layout.width_tier,
+        ) {
             // Compact renders a single list: the tree panel does not exist.
             self.focus = Focus::RightPanel;
         } else if !matches!(self.focus, Focus::LeftPanel | Focus::RightPanel) {
@@ -363,7 +366,10 @@ impl App {
                 };
             }
             ActiveTab::Settings => {
-                if self.last_area.width < 60 {
+                if crate::ui::settings::settings_is_compact(
+                    self.last_area.width,
+                    self.layout.width_tier,
+                ) {
                     return;
                 }
                 self.focus = match self.focus {
