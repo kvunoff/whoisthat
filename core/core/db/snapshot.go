@@ -711,6 +711,9 @@ func (db *DB) RestoreSnapshot(requestedDay string) (string, error) {
 	defer unlockMaintenance()
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	// Invalidate up front: RestoreSnapshot can swap directories on failure
+	// paths too, so any cached warp.json must be re-read afterwards.
+	db.invalidateWarpCacheLocked()
 
 	if err := db.reconcileRestoreStaging(true); err != nil {
 		return "", fmt.Errorf("cannot prepare the database for restore: %w", err)
@@ -827,6 +830,7 @@ func (db *DB) RestoreSnapshot(requestedDay string) (string, error) {
 }
 
 func (db *DB) restoreSuccess(day, previousPath string) (string, error) {
+	db.invalidateWarpCacheLocked()
 	db.degraded.Store(false)
 	db.degradedErr.Store("")
 	if previousPath == "" {

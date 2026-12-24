@@ -30,6 +30,11 @@ type DB struct {
 	// key (or a backup) could still recover.
 	degraded    atomic.Bool
 	degradedErr atomic.Value
+
+	// warpCache caches the decoded warp.json under mu. GetApplicationState is
+	// hot, and re-reading/decrypting the file on every state frame was pure
+	// overhead. All mutations and restores invalidate it.
+	warpCache warpCacheState
 }
 
 // Status reports whether the database can be written and which daily snapshot
