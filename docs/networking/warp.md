@@ -576,8 +576,9 @@ allows deleting only `warp.json`.
 
 ### Recovery sequence
 
-1. Run `whoisthat warp clear` (or send IPC `set-warp` with `{"clear": true}` from a
-   custom IPC client). Clear is handled **before** `LoadWarp`, is idempotent, works
+1. Run `whoisthat warp clear`, use the TUI **Network → WARP → Clear profile**
+   action (or send IPC `set-warp` with `{"clear": true}` from a custom IPC
+   client). Clear is handled **before** `LoadWarp`, is idempotent, works
    on corrupted or undecryptable `warp.json` (even in a degraded DB), and deletes
    only `warp.json`. Over raw IPC it cannot be combined with any `enabled` field
    (even `false`) or non-empty `wireguard_config`.
@@ -585,8 +586,9 @@ allows deleting only `warp.json`.
    flag — restart the core (`whoisthat core restart`, or re-initialization with a
    clean state) **or** restore a database snapshot (`restore-db` / **Repair
    WhoisThat**) first.
-3. Import a valid WireGuard profile again with `whoisthat warp import <file>` (and
-   `whoisthat settings set warp on` if you want it enabled).
+3. Import a valid WireGuard profile again with `whoisthat warp import <file>` or
+   the TUI **Network → WARP → Import profile** action (and `whoisthat settings
+   set warp on` if you want it enabled).
 
 See [Configuration Files Reference](/reference/configuration) for where the
 record lives and [Maintenance](/guide/maintenance) for snapshot restore.
@@ -594,8 +596,9 @@ record lives and [Maintenance](/guide/maintenance) for snapshot restore.
 ## IPC usage summary
 
 Most users do not need raw IPC — use `whoisthat warp` and `whoisthat settings`
-above, or the TUI **Network → WARP** toggle. The reference Rust client uses the
-contract below directly: CLI `Session::set_warp` correlates the request-scoped
+above, or the TUI **Network → WARP** rows (toggle, Profile, Import profile,
+Clear profile). The reference Rust client uses the contract below directly: CLI
+`Session::set_warp` correlates the request-scoped
 `warp-updated` reply by request `id` (and fails fast on `set-warp-failed`), while
 the TUI consumes request-scoped `warp-updated` on its shared connection and also
 applies the follow-up broadcast `application-state`.
