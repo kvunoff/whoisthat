@@ -58,12 +58,10 @@ func (p *ProxyManager) clearActiveWarp() {
 // called from GetApplicationState, which must never wait on a running Connect.
 func (p *ProxyManager) GetWarpState() structs.WarpState {
 	connected := p.GetStatus().Connection == "connected"
-	var activeRec *structs.WarpRecord
-	if snap := p.getActiveWarp(); snap != nil && connected {
-		rec := snap.record
-		activeRec = &rec
-	}
-	active := activeRec != nil
+	snap := p.getActiveWarp()
+	// The snapshot survives a reload swap, but Active is only true while a
+	// replacement core is live (not mid-swap/reload-probe).
+	active := snap != nil && connected && !p.reloading.Load()
 
 	if p.DB == nil {
 		return structs.WarpState{Active: active}
@@ -77,13 +75,14 @@ func (p *ProxyManager) GetWarpState() structs.WarpState {
 		}
 	}
 
-	savedEnabled := false
-	if found {
-		savedEnabled = rec.Enabled
-	}
+	savedEnabled := found && rec.Enabled
 	pending := false
 	if connected {
-		pending = savedEnabled != active || (savedEnabled && active && !reflect.DeepEqual(rec, *activeRec))
+		// Compare saved intent against the preserved session snapshot, not
+		// Active, so a reload swap keeps real pending changes visible while
+		// matching state does not briefly flip to pending.
+		hasSnap := snap != nil
+		pending = savedEnabled != hasSnap || (savedEnabled && hasSnap && !reflect.DeepEqual(rec, snap.record))
 	}
 
 	if !found {

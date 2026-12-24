@@ -148,7 +148,7 @@ func TestClassifyOutboundsWarpChain(t *testing.T) {
 			{"type":"field","network":"tcp,udp","outboundTag":"warp-out"}
 		]}
 	}`
-	got, err := ClassifyOutbounds([]byte(base))
+	got, err := ClassifyOutboundsForSession([]byte(base), true)
 	if err != nil {
 		t.Fatalf("ClassifyOutbounds: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestClassifyOutboundsWarpChain(t *testing.T) {
 		cfg := strings.Replace(base,
 			`{"type":"field","network":"tcp,udp","outboundTag":"warp-out"}`,
 			`{"type":"field","network":"tcp,udp","outboundTag":"direct"}`, 1)
-		got, err := ClassifyOutbounds([]byte(cfg))
+		got, err := ClassifyOutboundsForSession([]byte(cfg), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +182,7 @@ func TestClassifyOutboundsWarpChain(t *testing.T) {
 		}
 		for name, extraRule := range cases {
 			cfg := strings.Replace(base, `"rules":[`, `"rules":[`+extraRule+`,`, 1)
-			got, err := ClassifyOutbounds([]byte(cfg))
+			got, err := ClassifyOutboundsForSession([]byte(cfg), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -194,7 +194,7 @@ func TestClassifyOutboundsWarpChain(t *testing.T) {
 
 	t.Run("carrier referenced by balancer stays proxy", func(t *testing.T) {
 		cfg := strings.Replace(base, `"routing":{`, `"routing":{"balancers":[{"tag":"b","selector":"pro","fallbackTag":"proxy"}],`, 1)
-		got, err := ClassifyOutbounds([]byte(cfg))
+		got, err := ClassifyOutboundsForSession([]byte(cfg), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +205,7 @@ func TestClassifyOutboundsWarpChain(t *testing.T) {
 
 	t.Run("default carrier without catch-all stays proxy", func(t *testing.T) {
 		cfg := strings.Replace(base, `{"type":"field","network":"tcp,udp","outboundTag":"warp-out"}`, `{"type":"field","port":"443","outboundTag":"warp-out"}`, 1)
-		got, err := ClassifyOutbounds([]byte(cfg))
+		got, err := ClassifyOutboundsForSession([]byte(cfg), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,6 +229,12 @@ func TestClassifyOutboundsNonWarpDialerProxyUnchanged(t *testing.T) {
 			{"tag":"proxy","protocol":"vless"},
 			{"tag":"warp-out","protocol":"wireguard"}
 		]}`,
+		// WARP-shaped config from a provider while the session did not apply WARP:
+		// the explicit flag keeps both outbounds as regular proxy candidates.
+		`{"outbounds":[
+			{"tag":"proxy","protocol":"vless"},
+			{"tag":"warp-out","protocol":"wireguard","streamSettings":{"sockopt":{"dialerProxy":"proxy"}}}
+		],"routing":{"rules":[{"type":"field","network":"tcp,udp","outboundTag":"warp-out"}]}}`,
 	}
 	for i, raw := range cases {
 		got, err := ClassifyOutbounds([]byte(raw))
@@ -258,13 +264,13 @@ func TestXraySourceWarpSkipsCarrierCounters(t *testing.T) {
 	go func() { _ = srv.Serve(lis) }()
 	defer srv.Stop()
 
-	categories, err := ClassifyOutbounds([]byte(`{
+	categories, err := ClassifyOutboundsForSession([]byte(`{
 		"outbounds":[
 			{"tag":"proxy","protocol":"vless"},
 			{"tag":"warp-out","protocol":"wireguard","streamSettings":{"sockopt":{"dialerProxy":"proxy"}}}
 		],
 		"routing":{"rules":[{"type":"field","network":"tcp,udp","outboundTag":"warp-out"}]}
-	}`))
+	}`), true)
 	if err != nil {
 		t.Fatal(err)
 	}
