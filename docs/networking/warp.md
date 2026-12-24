@@ -3,6 +3,8 @@ title: "Cloudflare WARP Overlay"
 description: "How the optional Cloudflare WARP overlay chains inside your VPN connection, how to manage it from CLI or TUI, and its limits."
 audience: "user"
 type: "explanation"
+status: "experimental"
+since: "0.21.0"
 ---
 
 # Cloudflare WARP Overlay
@@ -16,13 +18,16 @@ changes no kernel routes or firewall rules. With WARP disabled or not configured
 packet flow is unchanged.
 
 ::: note Verification scope
-You can manage WARP from the CLI (`whoisthat warp`, `whoisthat settings ... warp`)
-and the TUI (**Network → WARP → WARP**), or over IPC `set-warp`. Proxy-mode WARP
-traffic through a UDP-capable `socks` carrier has been verified live up to
-`cdn-cgi/trace` returning `warp=on`, and the TUI controls are covered by unit
-tests. TUN/kill-switch netns scenarios and non-SOCKS VPN server carriers still
-require hardening-stage verification — see
-[Verification status](#verification-status) and test manually on your host.
+WARP is experimental as of client `0.21.0`. You can manage it from the CLI
+(`whoisthat warp`, `whoisthat settings ... warp`) and the TUI
+(**Network → WARP → WARP**), or over IPC `set-warp`. Proxy-mode WARP traffic
+through a UDP-capable `socks` carrier has been verified live up to
+`cdn-cgi/trace` returning `warp=on`, automatic ingress-IP rotation on reconnect
+has been verified live against a local UDP relay, and TUN/kill-switch isolation
+is covered by a privileged netns integration test
+(`TestNetnsWarpTunAndKillSwitchIsolation`). Other live VPN server carriers,
+call/UDP quality, throughput and a live interactive TUI session still require
+manual verification — see [Verification status](#verification-status).
 :::
 
 ## The VPN → WARP chain
@@ -678,10 +683,31 @@ Verified by automated checks (core and client unit/contract tests):
   recovery via `warp clear`, and `warp status` not spawning an offline core
   (repeated in three consecutive runs). IPC `set-warp` smoke is also covered in
   `make test-e2e` and `make test-core-e2e`.
+- Live automatic ingress rotation check in an unprivileged rootless podman
+  container with the real `whoisthat-core` and pinned Xray `v26.11.9`, a local
+  strict-DNS server for `engage.cloudflareclient.com` (answering
+  `162.159.192.1`) and a local UDP-capable SOCKS5 carrier: five
+  `connect`/`disconnect` cycles observed WireGuard handshake datagrams
+  (`msg_type = 1`) at `162.159.192.1:2408 → 188.114.97.1:2408 →
+  188.114.96.1:2408 → 188.114.99.1:2408 → 162.159.192.1:2408`, with
+  `application-state.warp` reporting `endpoint: engage.cloudflareclient.com:2408`,
+  `active: true`, `pending: false` in every session, and a strict DNS query on
+  each `connect`.
 - Kernel netns check in an isolated container network namespace with the live
   pinned Xray binary and a generated `ApplyWarp` config: Xray ran with **no**
   `wg*` interface and unchanged IPv4/IPv6 route tables and `rp_filter`
   (confirming `noKernelTun: true` does not create a second TUN or touch sysctl).
+- WARP TUN/kill-switch netns integration test
+  (`TestNetnsWarpTunAndKillSwitchIsolation`, privileged podman with `/dev/net/tun`)
+  against real `ip`/`nftables` state:
+  - with TUN and kill-switch armed, the carrier IP gets the physical `phys0`
+    bypass route, while WARP ingress IPs `188.114.97.1` and `162.159.192.1` route
+    via the TUN interface and have **no** `/32` physical bypass route;
+  - the armed kill-switch allowlist accepts the carrier IP and TUN interface but
+    does **not** contain either WARP ingress IP; re-arming after a routing
+    reload keeps that invariant;
+  - in proxy mode (TUN stopped, kill-switch armed), WARP ingress resolves via
+    `phys0` and is not allowlisted, while the carrier allow rule remains.
 
 - Real host testing (unprivileged proxy/TUN via user systemd dev core, no Xray
   wrapper) with a live `vless` over WebSocket+TLS carrier profile (single proxy
@@ -708,12 +734,12 @@ Verified by automated checks (core and client unit/contract tests):
   checked via `xray run -test` on the pinned binary unless listed above), inner UDP
   flows like STUN/RTP for real calls, UDP under load, double-tunnel throughput and
   MTU/PMTU behavior with large transfers.
-- Armed kill-switch with WARP, split `include`/`exclude` combinations, FakeDNS and
-  explicit unreachable-endpoint leak checks (routes/tables 100/200 in a
-  privileged netns/VM — host TUN traffic worked, but table-level leak tests were
-  not run), plus a live interactive TUI session. The TUI unit/event tests
-  (including caution footnotes and row rendering) and IPC tests pass, and
-  lazy-handshake fail-closed behavior is verified in code.
+- Split `include`/`exclude` combinations with WARP, FakeDNS with WARP, explicit
+  unreachable-endpoint packet-leak checks via packet capture in a privileged
+  netns/VM, and a live interactive TUI session. Rules and routes for the armed
+  kill-switch with TUN and proxy mode are covered by the netns test above; TUI
+  unit/event tests (including caution footnotes and row rendering) and IPC tests
+  pass, and lazy-handshake fail-closed behavior is verified in code.
 
 ## Source map
 
