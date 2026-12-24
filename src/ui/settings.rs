@@ -468,13 +468,11 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
             }
             Some(_) => "not configured".into(),
         },
-        SettingsId::WarpImport => {
-            if app.warp.is_none() {
-                unsupported()
-            } else {
-                "⏎".into()
-            }
-        }
+        SettingsId::WarpImport => match app.warp.as_ref() {
+            None => unsupported(),
+            Some(w) if !w.error.is_empty() => "error".into(),
+            Some(_) => "⏎".into(),
+        },
         SettingsId::WarpClear => match app.warp.as_ref() {
             None => unsupported(),
             Some(w) if w.configured || !w.error.is_empty() => "⏎".into(),
@@ -1109,6 +1107,20 @@ mod tests {
         assert_eq!(value_for(SettingsId::WarpImport, &app), "⏎");
         assert_eq!(value_for(SettingsId::WarpClear, &app), "none");
 
+        // Cleared while the old session still uses WARP.
+        app.warp = Some(crate::core_client::protocol::WarpState {
+            enabled: false,
+            active: true,
+            pending: true,
+            configured: false,
+            ..warp_state()
+        });
+        assert_eq!(
+            value_for(SettingsId::Warp, &app),
+            "not configured · active · off after reconnect"
+        );
+        app.warp = Some(warp_state());
+
         let w = app.warp.as_mut().unwrap();
         w.configured = true;
         w.endpoint = "engage.cloudflareclient.com:2408".into();
@@ -1157,7 +1169,8 @@ mod tests {
             "{pending_clear}"
         );
 
-        // Error state hides profile/clear actions (clear remains available via core).
+        // Error state: Profile shows `error`, Import is blocked, Clear stays
+        // available for recovery.
         app.warp = Some(crate::core_client::protocol::WarpState {
             enabled: false,
             configured: false,
@@ -1165,6 +1178,7 @@ mod tests {
             ..warp_state()
         });
         assert_eq!(value_for(SettingsId::WarpProfile, &app), "error");
+        assert_eq!(value_for(SettingsId::WarpImport, &app), "error");
         assert_eq!(value_for(SettingsId::WarpClear, &app), "⏎");
     }
 

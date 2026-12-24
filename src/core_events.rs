@@ -241,8 +241,10 @@ pub(crate) async fn handle_core_event(
                 .to_ascii_lowercase()
                 .contains("warp handshake probe failed")
             {
+                // Put the short hint first so 200-char toast truncation cannot
+                // clip the actionable part behind a long probe error.
                 app.msg(format!(
-                    "Warning: {content} — check VPN UDP relay or turn WARP off"
+                    "Warning: check VPN UDP relay or turn WARP off — {content}"
                 ));
             } else {
                 app.msg(format!("Warning: {}", content));
@@ -689,6 +691,39 @@ mod tests {
                 .is_some_and(|(m, _)| m.contains("check VPN UDP relay or turn WARP off")),
             "{:?}",
             app.last_msg
+        );
+
+        // Case-insensitive match; unrelated warnings keep the plain shape.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::Warning {
+                key: "update-routing-failed".into(),
+                content: "WARP Handshake Probe Failed: timed out".into(),
+            },
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.starts_with("Warning: check VPN UDP relay"))
+        );
+        send(
+            &mut app,
+            &client,
+            CoreEvent::Warning {
+                key: "other".into(),
+                content: "synthetic unrelated warning".into(),
+            },
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        assert_eq!(
+            app.last_msg.as_ref().map(|(m, _)| m.as_str()),
+            Some("Warning: synthetic unrelated warning")
         );
 
         // Clearing the profile reports a clear message, not "applies on connect".

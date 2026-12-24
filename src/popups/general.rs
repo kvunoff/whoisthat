@@ -331,14 +331,17 @@ pub(crate) async fn handle_popup_input(
             }
         },
         Some(Popup::ConfirmClearWarp) => match key.code {
-            KeyCode::Enter => {
-                if let Err(e) = client.set_warp(None, None, true).await {
-                    app.msg(format!("Error: {e}"));
-                } else {
+            KeyCode::Enter => match client.set_warp(None, None, true).await {
+                Ok(()) => {
                     app.msg("Clearing WARP profile...");
+                    app.focus = Focus::RightPanel;
                 }
-                app.focus = Focus::RightPanel;
-            }
+                Err(e) => {
+                    app.msg(format!("Error: {e}"));
+                    app.popup = Some(Popup::ConfirmClearWarp);
+                    app.focus = Focus::Popup;
+                }
+            },
             KeyCode::Esc => {
                 app.focus = Focus::RightPanel;
             }
@@ -584,7 +587,25 @@ mod tests {
                 .is_err()
         );
 
+        // Empty/whitespace input closes without sending.
+        app.popup = Some(Popup::WarpImport {
+            input: "   ".into(),
+            cursor: 3,
+        });
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+
         // Escape closes without sending.
+        app.popup = Some(Popup::WarpImport {
+            input: "ignored".into(),
+            cursor: 7,
+        });
         handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;
         assert!(app.popup.is_none());
         assert_eq!(app.focus, Focus::RightPanel);
@@ -599,6 +620,11 @@ mod tests {
         let (logger, log_path) = tmp_logger("warp-clear-popup");
         let mut cfg = crate::config::AppConfig::default();
         let mut app = make_app();
+
+        // Non-Enter/Esc keys keep the confirmation popup open.
+        app.popup = Some(Popup::ConfirmClearWarp);
+        handle_popup_input(&mut app, &client, key(KeyCode::Char('x')), &mut cfg, logger).await;
+        assert!(matches!(app.popup, Some(Popup::ConfirmClearWarp)));
 
         app.popup = Some(Popup::ConfirmClearWarp);
         handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;

@@ -23,7 +23,7 @@ impl App {
             Popup::WarpImport { input, .. } => self.render_text_popup(
                 f,
                 " Import WARP Profile ",
-                "Enter path to a WireGuard config (wgcf/wg-quick INI, max 16 KiB):",
+                "Path to WireGuard .conf (wgcf/wg-quick, max 16 KiB):",
                 input,
                 area,
             ),
@@ -364,7 +364,7 @@ impl App {
         let inner = block.inner(pa);
         f.render_widget(block, pa);
 
-        let msg = "Delete the saved WARP profile and disable WARP?\nThe private key is removed from warp.json.\nThe current session keeps WARP until reconnect.";
+        let msg = "Delete the saved WARP profile and disable WARP?\nwarp.json (including its private key) is deleted.\nThe current session keeps WARP until reconnect.";
         let chunks =
             Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)]).split(inner);
 
