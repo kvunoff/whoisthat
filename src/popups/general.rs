@@ -291,6 +291,62 @@ pub(crate) async fn handle_popup_input(
                 app.popup = Some(Popup::EditSetting { id, input, cursor });
             }
         },
+        Some(Popup::WarpImport {
+            mut input,
+            mut cursor,
+        }) => match key.code {
+            KeyCode::Esc => {
+                app.popup = None;
+                app.focus = Focus::RightPanel;
+            }
+            KeyCode::Enter => {
+                let path = input.trim().to_string();
+                if path.is_empty() {
+                    app.popup = None;
+                    app.focus = Focus::RightPanel;
+                } else {
+                    match editors::read_warp_config_file(&path) {
+                        Ok(text) => {
+                            if let Err(e) = client.set_warp(None, Some(text), false).await {
+                                app.msg(format!("Error: {e}"));
+                                app.popup = Some(Popup::WarpImport { input, cursor });
+                                app.focus = Focus::Popup;
+                            } else {
+                                app.popup = None;
+                                app.focus = Focus::RightPanel;
+                                app.msg("Importing WARP profile...");
+                            }
+                        }
+                        Err(e) => {
+                            app.msg(format!("Error: {e}"));
+                            app.popup = Some(Popup::WarpImport { input, cursor });
+                            app.focus = Focus::Popup;
+                        }
+                    }
+                }
+            }
+            _ => {
+                edit_text_field(&mut input, &mut cursor, key);
+                app.popup = Some(Popup::WarpImport { input, cursor });
+            }
+        },
+        Some(Popup::ConfirmClearWarp) => match key.code {
+            KeyCode::Enter => {
+                if let Err(e) = client.set_warp(None, None, true).await {
+                    app.msg(format!("Error: {e}"));
+                } else {
+                    app.msg("Clearing WARP profile...");
+                }
+                app.focus = Focus::RightPanel;
+            }
+            KeyCode::Esc => {
+                app.focus = Focus::RightPanel;
+            }
+            _ => {
+                app.popup = Some(Popup::ConfirmClearWarp);
+                return false;
+            }
+        },
         Some(Popup::EditProfileName {
             mut input,
             mut cursor,
@@ -424,4 +480,153 @@ pub(crate) async fn handle_popup_input(
         None => {}
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_client::connection::{CoreConnection, CoreReadHalf};
+    use crate::core_client::protocol::TestConfig;
+    use crate::logger::tmp_logger;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::time::Duration;
+    use tokio::net::UnixStream;
+
+    fn make_app() -> App {
+        App::new(
+            false,
+            false,
+            "warn".into(),
+            "http-get".into(),
+            "whoisthattun".into(),
+            false,
+            TestConfig::default(),
+        )
+    }
+
+    fn fake_client() -> (CoreClient, CoreReadHalf, CoreReadHalf) {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client_read, write) = CoreConnection::from_unix(client_stream).into_split();
+        let (peer_read, _) = CoreConnection::from_unix(server_stream).into_split();
+        (CoreClient::new(write), client_read, peer_read)
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn temp_warp_file(content: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "whoisthat-warp-popup-{}-{}.conf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn warp_import_popup_validates_locally_and_sends_set_warp() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("warp-popup");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+        let content = "[Interface]\nPrivateKey = synthetic-test-value\n";
+        let path = temp_warp_file(content.as_bytes());
+
+        app.popup = Some(Popup::WarpImport {
+            input: path.to_string_lossy().into_owned(),
+            cursor: path.to_string_lossy().chars().count(),
+        });
+        app.focus = Focus::Popup;
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for set-warp")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-warp");
+        assert_eq!(msg.data["wireguard_config"], content);
+        assert!(msg.data.get("clear").is_none());
+        assert!(msg.data.get("enabled").is_none());
+        assert!(
+            !app.last_msg
+                .as_ref()
+                .map(|(m, _)| m.contains("PrivateKey"))
+                .unwrap_or(false)
+        );
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert_eq!(
+            app.last_msg.as_ref().map(|(m, _)| m.as_str()),
+            Some("Importing WARP profile...")
+        );
+
+        // Missing file: keep the popup open for correction and send nothing.
+        let missing = path.with_extension("missing");
+        app.popup = Some(Popup::WarpImport {
+            input: missing.to_string_lossy().into_owned(),
+            cursor: missing.to_string_lossy().chars().count(),
+        });
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+        assert!(matches!(app.popup, Some(Popup::WarpImport { .. })));
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("cannot open WARP config"))
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+
+        // Escape closes without sending.
+        handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+
+        std::fs::remove_file(path).ok();
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn warp_clear_popup_confirms_and_cancels_without_sending_on_esc() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("warp-clear-popup");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+
+        app.popup = Some(Popup::ConfirmClearWarp);
+        handle_popup_input(&mut app, &client, key(KeyCode::Esc), &mut cfg, logger).await;
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+
+        app.popup = Some(Popup::ConfirmClearWarp);
+        app.focus = Focus::Popup;
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for set-warp clear")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-warp");
+        assert_eq!(msg.data["clear"], true);
+        assert!(msg.data.get("wireguard_config").is_none());
+        assert!(app.popup.is_none());
+        assert_eq!(app.focus, Focus::RightPanel);
+        assert_eq!(
+            app.last_msg.as_ref().map(|(m, _)| m.as_str()),
+            Some("Clearing WARP profile...")
+        );
+
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
 }

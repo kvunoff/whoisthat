@@ -442,11 +442,43 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
                 } else {
                     "not configured".to_string()
                 };
+                if w.active {
+                    text.push_str(" · active");
+                }
                 if w.pending {
-                    text.push_str(" (saved, applies on next connect)");
+                    if w.active && !w.enabled {
+                        text.push_str(" · off after reconnect");
+                    } else {
+                        text.push_str(" (saved, applies on next connect)");
+                    }
                 }
                 text
             }
+        },
+        SettingsId::WarpProfile => match app.warp.as_ref() {
+            None => unsupported(),
+            Some(w) if !w.error.is_empty() => "error".into(),
+            Some(w) if w.configured => {
+                let endpoint = crate::ui::app::clean_label(&w.endpoint);
+                if w.mtu > 0 {
+                    format!("{endpoint} · MTU {}", w.mtu)
+                } else {
+                    endpoint
+                }
+            }
+            Some(_) => "not configured".into(),
+        },
+        SettingsId::WarpImport => {
+            if app.warp.is_none() {
+                unsupported()
+            } else {
+                "⏎".into()
+            }
+        }
+        SettingsId::WarpClear => match app.warp.as_ref() {
+            None => unsupported(),
+            Some(w) if w.configured || !w.error.is_empty() => "⏎".into(),
+            Some(_) => "none".into(),
         },
     }
 }
@@ -458,7 +490,16 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
 fn setting_note(id: SettingsId) -> Option<&'static str> {
     match id {
         SettingsId::Warp => {
-            Some("Enable only if you know why: VPN->WARP adds latency, bad for calls/games")
+            Some("Experimental: needs UDP relay, hurts calls/games, applies on next connect")
+        }
+        SettingsId::WarpProfile => {
+            Some("WARP profile is stored encrypted; private keys are never displayed")
+        }
+        SettingsId::WarpImport => {
+            Some("Reads a local wgcf/WireGuard .conf (max 16 KiB); private keys stay hidden")
+        }
+        SettingsId::WarpClear => {
+            Some("Deletes the saved WARP profile and disables WARP on next connect")
         }
         SettingsId::TunMtu => {
             Some("Change only if you know why: wrong MTU stalls downloads (next connect)")
@@ -835,6 +876,9 @@ mod tests {
     fn setting_notes_cover_risky_settings_without_control_chars() {
         for id in [
             SettingsId::Warp,
+            SettingsId::WarpProfile,
+            SettingsId::WarpImport,
+            SettingsId::WarpClear,
             SettingsId::TunMtu,
             SettingsId::KillSwitch,
             SettingsId::SplitTunnel,
@@ -849,7 +893,7 @@ mod tests {
         assert!(
             setting_note(SettingsId::Warp)
                 .unwrap()
-                .contains("Enable only if you know why")
+                .contains("Experimental")
         );
         assert!(setting_note(SettingsId::Theme).is_none());
         assert!(setting_note(SettingsId::ShowIp).is_none());
@@ -885,7 +929,7 @@ mod tests {
             rows_text.push('\n');
         }
         assert!(
-            rows_text.contains("Enable only if you know why"),
+            rows_text.contains("Experimental: needs UDP relay"),
             "footer missing WARP caution note:\n{rows_text}"
         );
 
@@ -924,7 +968,7 @@ mod tests {
             compact_text.push('\n');
         }
         assert!(
-            compact_text.contains("Enable only if you know why"),
+            compact_text.contains("Experimental: needs UDP relay"),
             "{compact_text}"
         );
     }
@@ -1049,28 +1093,59 @@ mod tests {
     fn warp_value_reflects_core_state() {
         let mut app = app();
         assert_eq!(value_for(SettingsId::Warp, &app), "unsupported (core)");
+        assert_eq!(
+            value_for(SettingsId::WarpProfile, &app),
+            "unsupported (core)"
+        );
+        assert_eq!(
+            value_for(SettingsId::WarpImport, &app),
+            "unsupported (core)"
+        );
+        assert_eq!(value_for(SettingsId::WarpClear, &app), "unsupported (core)");
 
         app.warp = Some(warp_state());
         assert_eq!(value_for(SettingsId::Warp, &app), "not configured");
+        assert_eq!(value_for(SettingsId::WarpProfile, &app), "not configured");
+        assert_eq!(value_for(SettingsId::WarpImport, &app), "⏎");
+        assert_eq!(value_for(SettingsId::WarpClear, &app), "none");
 
         let w = app.warp.as_mut().unwrap();
         w.configured = true;
+        w.endpoint = "engage.cloudflareclient.com:2408".into();
+        w.mtu = 1280;
         assert_eq!(value_for(SettingsId::Warp, &app), "○ off");
+        assert_eq!(
+            value_for(SettingsId::WarpProfile, &app),
+            "engage.cloudflareclient.com:2408 · MTU 1280"
+        );
+        assert_eq!(value_for(SettingsId::WarpClear, &app), "⏎");
 
         app.warp.as_mut().unwrap().enabled = true;
         assert_eq!(value_for(SettingsId::Warp, &app), "● on");
 
+        app.warp.as_mut().unwrap().active = true;
+        assert_eq!(value_for(SettingsId::Warp, &app), "● on · active");
+
         app.warp.as_mut().unwrap().pending = true;
         let pending = value_for(SettingsId::Warp, &app);
-        assert!(pending.starts_with("● on"), "{pending}");
+        assert!(pending.starts_with("● on · active"), "{pending}");
         assert!(
             pending.contains("saved, applies on next connect"),
             "{pending}"
         );
 
-        // Active WARP cleared while connected: not configured yet still pending.
+        // Saved off while the old session is still active: show it clearly.
         let w = app.warp.as_mut().unwrap();
         w.enabled = false;
+        let disabled_while_active = value_for(SettingsId::Warp, &app);
+        assert_eq!(
+            disabled_while_active,
+            "○ off · active · off after reconnect"
+        );
+
+        // Active WARP cleared while connected: not configured yet still pending.
+        let w = app.warp.as_mut().unwrap();
+        w.active = false;
         w.configured = false;
         let pending_clear = value_for(SettingsId::Warp, &app);
         assert!(
@@ -1081,6 +1156,16 @@ mod tests {
             pending_clear.contains("saved, applies on next connect"),
             "{pending_clear}"
         );
+
+        // Error state hides profile/clear actions (clear remains available via core).
+        app.warp = Some(crate::core_client::protocol::WarpState {
+            enabled: false,
+            configured: false,
+            error: "decrypt failed".into(),
+            ..warp_state()
+        });
+        assert_eq!(value_for(SettingsId::WarpProfile, &app), "error");
+        assert_eq!(value_for(SettingsId::WarpClear, &app), "⏎");
     }
 
     #[test]
@@ -1109,8 +1194,15 @@ mod tests {
     #[test]
     fn warp_row_is_in_network_group_tree_and_search() {
         let items: Vec<_> = registry::items(SectionId::Network, GroupId::Warp).collect();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].id, SettingsId::Warp);
+        assert_eq!(
+            items.iter().map(|d| d.id).collect::<Vec<_>>(),
+            vec![
+                SettingsId::Warp,
+                SettingsId::WarpProfile,
+                SettingsId::WarpImport,
+                SettingsId::WarpClear,
+            ]
+        );
         assert_eq!(items[0].label, "WARP");
         assert!(
             registry::groups(SectionId::Network)
@@ -1120,10 +1212,12 @@ mod tests {
 
         let mut s = SettingsState::new();
         assert!(s.search_matches("warp").contains(&SettingsId::Warp));
+        assert!(s.search_matches("warp").contains(&SettingsId::WarpImport));
         s.apply_search_result(SettingsId::Warp);
         assert_eq!(s.section, SectionId::Network);
         assert_eq!(s.group, GroupId::Warp);
         assert_eq!(s.current_id(false), SettingsId::Warp);
         assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::Warp)));
+        assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::WarpImport)));
     }
 }

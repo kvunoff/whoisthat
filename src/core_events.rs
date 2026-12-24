@@ -237,7 +237,16 @@ pub(crate) async fn handle_core_event(
         // request-scoped `warn` frame, which dispatch maps to `Warning`.
         CoreEvent::Warning { content, .. } => {
             log::warn!("core warning: {content}");
-            app.msg(format!("Warning: {}", content));
+            if content
+                .to_ascii_lowercase()
+                .contains("warp handshake probe failed")
+            {
+                app.msg(format!(
+                    "Warning: {content} — check VPN UDP relay or turn WARP off"
+                ));
+            } else {
+                app.msg(format!("Warning: {}", content));
+            }
         }
 
         CoreEvent::Error(e) => {
@@ -392,8 +401,13 @@ pub(crate) async fn handle_core_event(
             app.msg("Network settings updated (applies on next connect)");
         }
         CoreEvent::WarpUpdated(w) => {
+            let message = if !w.configured && w.error.is_empty() {
+                "WARP profile cleared (WARP disabled)"
+            } else {
+                "WARP updated (applies on next connect)"
+            };
             app.apply_warp_state(w);
-            app.msg("WARP updated (applies on next connect)");
+            app.msg(message);
         }
         CoreEvent::XrayProgress(p) => {
             let ver = if p.version.is_empty() {
@@ -569,7 +583,7 @@ mod tests {
         let w = app.warp.as_ref().unwrap();
         assert!(w.enabled && w.active && !w.pending);
         let shown = value_for(SettingsId::Warp, &app);
-        assert_eq!(shown, "● on");
+        assert_eq!(shown, "● on · active");
 
         // 4. Disconnect: active clears.
         send(
@@ -656,6 +670,41 @@ mod tests {
                 .as_ref()
                 .is_some_and(|(m, _)| m.starts_with("Warning: WARP is not configured"))
         );
+
+        // Handshake probe failure adds an actionable hint for the TUI toast.
+        send(
+            &mut app,
+            &client,
+            CoreEvent::Warning {
+                key: "connect-failed".into(),
+                content: "warp handshake probe failed: warp probe timed out".into(),
+            },
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("check VPN UDP relay or turn WARP off")),
+            "{:?}",
+            app.last_msg
+        );
+
+        // Clearing the profile reports a clear message, not "applies on connect".
+        send(
+            &mut app,
+            &client,
+            CoreEvent::WarpUpdated(warp(false, false, false, false)),
+            &mut cfg,
+            &ip_tx,
+        )
+        .await;
+        assert_eq!(
+            app.last_msg.as_ref().map(|(m, _)| m.as_str()),
+            Some("WARP profile cleared (WARP disabled)")
+        );
+        assert_eq!(value_for(SettingsId::Warp, &app), "not configured");
     }
 
     #[tokio::test]
