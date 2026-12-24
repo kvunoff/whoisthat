@@ -69,6 +69,8 @@ The TUI backup (`tui.log.1`) is removed at startup when older than a week. Files
 
 Xray stderr is no longer left in `/tmp`. When xray exits unexpectedly (including a rejected config), the last ~4 KB of its stderr are written to `core.log` as one `[ERRO]` line and the temporary file is deleted.
 
+Normal IPC client disconnects (`EOF`, connection reset, or a closed socket, including before the TCP `hello` handshake) are recorded only at debug level. Unexpected read or parse errors still appear as `[WARN]` lines.
+
 ---
 
 ## Clearing Logs
