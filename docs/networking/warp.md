@@ -659,7 +659,9 @@ receives `warp-updated` unless it sends `set-warp` itself.
   same config fails rather than renaming with suffixes).
 - Pre-existing inbound/outbound/rule using the reserved probe tag
   `warp-probe-in`, or a provider inbound already bound to the probe port
-  (`ApplyWarpProbe` rejects collisions instead of replacing them).
+  (`ApplyWarpProbe` rejects collisions instead of replacing them, including
+  numeric strings and `from-to`/comma port lists; `env:`-based inbound ports are
+  rejected because the resolved port cannot be checked).
 - WARP over **MASQUE** — pinned Xray v26.11.9 includes `masque` outbound/inbound,
   but WARP-over-MASQUE is not supported here. WARP+ licenses and the official
   `warp-cli` client are also out of scope (it conflicts with WhoisThat TUN and
