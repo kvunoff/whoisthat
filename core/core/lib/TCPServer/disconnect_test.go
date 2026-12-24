@@ -12,8 +12,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"whoisthat-core/lib/logger"
+	"whoisthat-core/lib/version"
 )
 
 func TestIsExpectedDisconnect(t *testing.T) {
@@ -109,6 +111,20 @@ func TestHandleConnectionUnexpectedReadErrorStillWarns(t *testing.T) {
 	}
 }
 
+func TestHandleConnectionNetClosedDoesNotWarn(t *testing.T) {
+	buf := captureLogs(t)
+
+	server, client := net.Pipe()
+	defer client.Close()
+	cc := newClientConn(errReadConn{Conn: server, err: net.ErrClosed})
+	s := newTestServer()
+	s.handleConnection(cc, "closed", false)
+
+	if strings.Contains(buf.String(), "[WARN]") {
+		t.Fatalf("closed connection must not log WARN, got %q", buf.String())
+	}
+}
+
 func TestTCPAuthExpectedDisconnectDoesNotWarn(t *testing.T) {
 	buf := captureLogs(t)
 	logger.SetLevel("warn")
@@ -116,6 +132,7 @@ func TestTCPAuthExpectedDisconnectDoesNotWarn(t *testing.T) {
 	server, client := net.Pipe()
 	defer client.Close()
 	cc := newClientConn(errReadConn{Conn: server, err: syscall.ECONNRESET})
+	defer closeClient(cc)
 	s := &Server{tcpToken: "secret"}
 	if s.authenticateTCP(cc, bufio.NewReader(cc.conn)) {
 		t.Fatal("authenticateTCP accepted a reset connection")
@@ -132,13 +149,18 @@ func TestTCPAuthInvalidTokenStillWarns(t *testing.T) {
 	server, client := net.Pipe()
 	defer client.Close()
 	cc := newClientConn(server)
+	defer closeClient(cc)
 	s := &Server{tcpToken: "secret"}
 
 	done := make(chan bool, 1)
 	go func() {
 		done <- s.authenticateTCP(cc, bufio.NewReader(server))
 	}()
-	writeFramed(t, client, []byte(`{"msg":"hello","data":{"token":"wrong","protocol_version":1}}`))
+	writeFramed(t, client, []byte(fmt.Sprintf(
+		`{"msg":"hello","data":{"token":"wrong","protocol_version":%d}}`, version.ProtocolVersion)))
+	if payload, ok := readFramed(t, client, time.Second); !ok || !strings.Contains(string(payload), "hello-error") {
+		t.Fatalf("auth response = %q, want hello-error", payload)
+	}
 	if <-done {
 		t.Fatal("authenticateTCP accepted an invalid token")
 	}

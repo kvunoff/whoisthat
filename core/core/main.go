@@ -530,7 +530,7 @@ func bootAutoconnectWithConfig(cfg appconfig.AppConfig, database *db.DB, proxy_m
 
 	if !connected {
 		if lastConnectErr != nil {
-			logger.Warnf("boot-autoconnect: all 3 connect attempts failed: %v", lastConnectErr)
+			logger.Warnf("boot-autoconnect: all 3 connect attempts failed (last error: %v)", lastConnectErr)
 		} else {
 			logger.Warn("boot-autoconnect: all 3 connect attempts failed")
 		}
@@ -569,13 +569,14 @@ func bootAutoconnectWithConfig(cfg appconfig.AppConfig, database *db.DB, proxy_m
 			lastTunErr = err
 			logger.Debugf("boot-autoconnect: tun attempt %d failed: %v", attempt+1, err)
 		} else {
+			lastTunErr = nil
 			logger.Debugf("boot-autoconnect: tun attempt %d failed, retrying in 5s", attempt+1)
 		}
 		bootAutoconnectSleep(5 * time.Second)
 	}
 	if lastTunErr != nil {
-		logger.Warnf("boot-autoconnect: all tun attempts failed: %v", lastTunErr)
+		logger.Warnf("boot-autoconnect: all 5 tun attempts failed (last error: %v)", lastTunErr)
 	} else {
-		logger.Warn("boot-autoconnect: all tun attempts failed")
+		logger.Warn("boot-autoconnect: all 5 tun attempts failed")
 	}
 }

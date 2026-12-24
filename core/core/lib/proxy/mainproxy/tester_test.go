@@ -90,6 +90,23 @@ func TestSendTestResult_NonBlocking_DropsOnFull(t *testing.T) {
 // TestCancelTests_BumpsEpoch verifies that CancelTests increments the
 // package-global testEpoch so in-flight goroutines and listenForTests
 // skip their (already cancelled) work.
+func TestCancelTestsClearsActiveProgress(t *testing.T) {
+	p := &ProxyManager{}
+	p.Init()
+	p.SeedTestProgress(7, 0)
+	if _, _, ok := p.IncrementTestProgress(7); ok {
+		t.Fatal("zero-total seed must not create an active batch")
+	}
+	p.SeedTestProgress(7, 2)
+	if n, total, ok := p.IncrementTestProgress(7); !ok || n != 1 || total != 2 {
+		t.Fatalf("active batch progress = (%d, %d, %v), want (1, 2, true)", n, total, ok)
+	}
+	p.CancelTests()
+	if _, _, ok := p.IncrementTestProgress(7); ok {
+		t.Fatal("CancelTests must clear active batch progress")
+	}
+}
+
 func TestCancelTests_BumpsEpoch(t *testing.T) {
 	before := testEpoch.Load()
 	p := &ProxyManager{}

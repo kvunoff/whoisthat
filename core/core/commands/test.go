@@ -34,7 +34,7 @@ func (cmd *Cmd) TestGroup(data structs.TestGroupData, proxy_manager *proxy.Proxy
 			cmd.warn("test-group-failed", err.Error())
 			return
 		}
-		logger.Info("test-group: no profiles in group")
+		logger.Infof("test-group: group %d not found", data.GroupId)
 		cmd.warn("test-group-failed", "no profiles in group")
 		return
 	}
