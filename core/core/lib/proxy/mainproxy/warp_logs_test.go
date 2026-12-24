@@ -13,7 +13,8 @@ import (
 	"whoisthat-core/structs"
 )
 
-func TestWarpCandidateLogsDoNotContainKeyMaterial(t *testing.T) {
+func captureMainproxyLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
 	oldWriter, oldFlags := log.Writer(), log.Flags()
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
@@ -24,6 +25,11 @@ func TestWarpCandidateLogsDoNotContainKeyMaterial(t *testing.T) {
 		log.SetFlags(oldFlags)
 		logger.SetLevel("")
 	})
+	return &buf
+}
+
+func TestWarpCandidateLogsDoNotContainKeyMaterial(t *testing.T) {
+	buf := captureMainproxyLogs(t)
 
 	stubOfficialWarpDNS(t, "162.159.192.1")
 	d := newWarpTestDB(t)

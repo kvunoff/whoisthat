@@ -481,6 +481,7 @@ func TestWarpConnectNonWarpConfigHasNoProbe(t *testing.T) {
 }
 
 func TestWarpReloadProbeRotationAndImmutableSnapshot(t *testing.T) {
+	buf := captureMainproxyLogs(t)
 	dnsCalls := stubOfficialWarpDNS(t, "162.159.192.1")
 	d := newWarpTestDB(t)
 	rec := structs.WarpRecord{Enabled: true, Profile: warpTestProfile(t, officialWarpHost+":2408")}
@@ -518,6 +519,18 @@ func TestWarpReloadProbeRotationAndImmutableSnapshot(t *testing.T) {
 
 	if err := p.ReloadRouting(""); err != nil {
 		t.Fatalf("ReloadRouting: %v", err)
+	}
+	logs := buf.String()
+	if !strings.Contains(logs, "[DEBU] warp: reload candidate 1/") {
+		t.Fatalf("missing DEBUG reload candidate failure log, got %q", logs)
+	}
+	if !strings.Contains(logs, "[INFO] warp: reload handshake probe verified via") {
+		t.Fatalf("missing INFO reload verified endpoint log, got %q", logs)
+	}
+	for _, secret := range []string{rec.Profile.PrivateKey, rec.Profile.PeerPublicKey} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("WARP reload log leaked key material: %s", logs)
+		}
 	}
 	if len(probeCores) != 3 || probeCores[1] != fcPinned || probeCores[2] != fcNext {
 		t.Fatalf("probe cores = %v, want [connect pinned next]", probeCores)
