@@ -65,7 +65,7 @@ Older files with `12:00:00 [WARN] ...` (core) or `12:00:00 WARN  ...` (TUI) are 
 
 The TUI backup (`tui.log.1`) is removed at startup when older than a week. Files are `0600`; the per-user fallback directory is `0700`.
 
-`tui.log` contains only records from WhoisThat itself; records emitted by third-party crates are filtered out. Core warnings that the TUI receives over IPC are mirrored at `info` level, so they appear only when the TUI log level is `info`/`debug` (or via `WHOISTHAT_LOG_LEVEL`/`RUST_LOG`); **Verbose TUI log** alone does not show them while `log_level = "warn"`.
+`tui.log` contains only records from WhoisThat itself (third-party crate records are filtered out; panic records are always written). Core warnings received over IPC are mirrored at `info` level and appear when the effective TUI log level is `info`, `debug`, or `trace` (`log_level` plus **Verbose TUI log**, or `WHOISTHAT_LOG_LEVEL`/`RUST_LOG`); **Verbose TUI log** alone does not show them while `log_level = "warn"`.
 
 `core-crash.log` is rotated only at core startup, when it exceeds 1 MB. Crash output is written while the process is dying, so a live rotation cannot bound a dump that ends the process; the startup check bounds crash loops instead.
 

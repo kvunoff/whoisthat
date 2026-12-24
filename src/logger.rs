@@ -440,6 +440,14 @@ mod tests {
         assert!(!logger.enabled(&meta(Level::Error, "arboard")));
         assert!(!logger.enabled(&meta(Level::Warn, "whoisthat_other")));
 
+        // Panic records bypass the target/level filter.
+        logger
+            .level
+            .store(filter_rank(LevelFilter::Off), Ordering::Relaxed);
+        logger.log_always(Level::Error, format_args!("panic survives filter"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[ERRO] panic survives filter"));
+
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
