@@ -103,6 +103,31 @@ use_tcp = false
 `log_enabled`/`log_level` for the current session and applies the level to the
 core; nothing is written back to this file.
 
+### Saving, backup and recovery
+
+The TUI and CLI update `config.toml` with a read-modify-write under an advisory
+lock (`config.toml.lock`, mode `0600`), changing only the fields you edited so
+concurrent TUI and CLI changes do not overwrite each other. Known keys are
+updated in place: comments, key order and unknown keys are preserved. Unknown
+keys are reported as a warning (stderr in the CLI, a startup warning in the
+TUI) and ignored for behavior. The file is written atomically with mode `0600`.
+
+Before a valid `config.toml` is replaced, its previous contents are kept as
+`~/.config/whoisthat/config.toml.bak` (last known good copy). If `config.toml`
+cannot be parsed:
+
+- the TUI starts with in-memory defaults, leaves the damaged file untouched and
+  shows **Repair Settings**: <kbd>Enter</kbd> restores `config.toml.bak` when a
+  valid backup exists, <kbd>Esc</kbd> continues with defaults;
+- the CLI prints a warning to stderr and local mutating settings commands (for
+  example `whoisthat settings set theme=...`) refuse to overwrite the invalid
+  file.
+
+Manual recovery works the same way: copy `config.toml.bak` over `config.toml`
+only after confirming the backup parses, or remove the damaged file to start
+from defaults. Clearing the cache with `config.toml.bak` absent means defaults
+only; no backup is invented from the broken file.
+
 Set `check_updates = false`, run `whoisthat settings set check-updates=off`, or
 set `WHOISTHAT_NO_UPDATE_CHECK=1` to disable the GitHub release check. The
 environment override is session-only and is not written to `config.toml`.

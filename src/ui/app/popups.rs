@@ -107,7 +107,61 @@ impl App {
             Popup::Recovery { config, db, day } => {
                 self.render_recovery_popup(f, *config, *db, day, area)
             }
+            Popup::ConfigRecovery {
+                can_restore,
+                problem,
+            } => self.render_config_recovery_popup(f, *can_restore, problem, area),
         }
+    }
+
+    fn render_config_recovery_popup(
+        &self,
+        f: &mut Frame,
+        can_restore: bool,
+        problem: &str,
+        area: Rect,
+    ) {
+        let pa = responsive_rect(62, 10, 94, 60, area);
+        f.render_widget(Clear, pa);
+
+        let block = Block::default()
+            .title(" Repair Settings ")
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(error()))
+            .style(s_surface());
+
+        let inner = block.inner(pa);
+        f.render_widget(block, pa);
+
+        let mut msg = format!(
+            "Could not read ~/.config/whoisthat/config.toml:\n{problem}\n\nThe damaged file was kept."
+        );
+        if can_restore {
+            msg.push_str("\nA valid backup is available.");
+        } else {
+            msg.push_str("\nNo valid backup is available.");
+        }
+        let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(2)]).split(inner);
+
+        f.render_widget(
+            Paragraph::new(msg)
+                .style(s_text())
+                .alignment(Alignment::Left)
+                .wrap(Wrap { trim: true }),
+            chunks[0],
+        );
+        let hint = if can_restore {
+            " Enter restore backup | Esc continue with defaults "
+        } else {
+            " Esc continue with defaults "
+        };
+        f.render_widget(
+            Paragraph::new(hint)
+                .style(s_accent())
+                .alignment(Alignment::Center),
+            chunks[1],
+        );
     }
 
     fn render_tab_switcher_popup(&self, f: &mut Frame, cursor: usize, area: Rect) {

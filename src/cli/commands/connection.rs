@@ -72,9 +72,22 @@ pub async fn connect(
         );
     }
     let mut cfg = session.cfg.clone();
-    cfg.last_group_id = group_id;
-    cfg.last_profile_id = profile_id;
-    config::save_config(&cfg);
+    if let Some(updated) = match config::update_config(|c| {
+        c.last_group_id = group_id;
+        c.last_profile_id = profile_id;
+    }) {
+        Ok(updated) => Some(updated),
+        Err(e) => {
+            log::warn!("failed to save last profile: {e}");
+            None
+        }
+    } {
+        session.cfg = updated;
+    } else {
+        cfg.last_group_id = group_id;
+        cfg.last_profile_id = profile_id;
+        session.cfg = cfg;
+    }
 
     session.flush_warnings(&out);
     Ok(())

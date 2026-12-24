@@ -92,7 +92,7 @@ async fn main() -> io::Result<()> {
     let logger = init_logger();
     install_panic_hook(logger);
 
-    let mut cfg = config::load_config();
+    let (mut cfg, config_problem) = config::load_config_with_status();
     if let Some(err) = config::runtime_base_error() {
         eprintln!("whoisthat: {err}");
         std::process::exit(1);
@@ -104,9 +104,11 @@ async fn main() -> io::Result<()> {
     // A deliberate env override turns file logging on for this session and is
     // not written back, so it also drives the core spawn/IPC level below.
     let env_override = env_log_level();
+    let mut log_enabled = cfg.log_enabled;
+    let mut log_level = cfg.log_level.clone();
     if let Some((level, _)) = env_override {
-        cfg.log_enabled = true;
-        cfg.log_level = filter_name(level).to_string();
+        log_enabled = true;
+        log_level = filter_name(level).to_string();
     }
     if !ui::theme::set_theme(&cfg.theme) {
         let fallback = ui::theme::current_theme().id.to_string();
@@ -115,10 +117,15 @@ async fn main() -> io::Result<()> {
             cfg.theme,
             fallback
         );
-        cfg.theme = fallback;
-        config::save_config(&cfg);
+        match config::update_config(|c| c.theme = fallback.clone()) {
+            Ok(updated) => cfg = updated,
+            Err(e) => {
+                log::warn!("failed to save theme fallback: {e}");
+                cfg.theme = fallback;
+            }
+        }
     }
-    configure_logger(logger, cfg.log_enabled, &cfg.log_level);
+    configure_logger(logger, log_enabled, &log_level);
     if systemd_is_enabled() {
         crate::systemd::migrate_systemd_unit();
     }
@@ -126,8 +133,8 @@ async fn main() -> io::Result<()> {
     log::info!(
         "tui v{} started (verbose log: {}, level: {})",
         tui_version,
-        cfg.log_enabled,
-        cfg.log_level
+        log_enabled,
+        log_level
     );
     if let Some((_, var)) = env_override {
         log::info!("log level overridden by {var} (session only)");
@@ -166,8 +173,11 @@ async fn main() -> io::Result<()> {
             if !current.state.core_version.is_empty()
                 && cfg.core_version != current.state.core_version
             {
-                cfg.core_version = current.state.core_version.clone();
-                config::save_config(&cfg);
+                let version = current.state.core_version.clone();
+                match config::update_config(|c| c.core_version = version) {
+                    Ok(updated) => cfg = updated,
+                    Err(e) => log::warn!("failed to save core version: {e}"),
+                }
             }
             core_alive = true;
         } else {
@@ -201,7 +211,7 @@ async fn main() -> io::Result<()> {
 
     if !core_alive {
         log::info!("Spawning fresh core for tui v{tui_version}");
-        core_spawn::spawn_core(&cfg.log_level)?;
+        core_spawn::spawn_core(&log_level)?;
         let mut retries = 0u32;
         loop {
             if CoreConnection::connect_endpoint(&endpoint).await.is_ok() {
@@ -228,8 +238,11 @@ async fn main() -> io::Result<()> {
         };
         if let Some(current) = attach.as_ref() {
             if !current.state.core_version.is_empty() {
-                cfg.core_version = current.state.core_version.clone();
-                config::save_config(&cfg);
+                let version = current.state.core_version.clone();
+                match config::update_config(|c| c.core_version = version) {
+                    Ok(updated) => cfg = updated,
+                    Err(e) => log::warn!("failed to save core version: {e}"),
+                }
             }
             if !core_protocol_matches(current.state.protocol_version) {
                 return Err(io::Error::new(
@@ -256,13 +269,13 @@ async fn main() -> io::Result<()> {
     let client = CoreClient::new(attach.write);
     // Best effort: an older core ignores the unknown message, and the level
     // still comes from WHOISTHAT_LOG_LEVEL at spawn time.
-    let _ = client.set_log_level(&cfg.log_level).await;
+    let _ = client.set_log_level(&log_level).await;
 
     let mut core_rx = core_client::spawn_read_loop(
         attach.read,
         client.clone_ref(),
         endpoint.clone(),
-        cfg.log_level.clone(),
+        log_level.clone(),
         attach.events,
     );
     let _ = client.get_routing(0).await;
@@ -275,8 +288,8 @@ async fn main() -> io::Result<()> {
 
     let mut app = App::new(
         cfg.show_ip,
-        cfg.log_enabled,
-        cfg.log_level.clone(),
+        log_enabled,
+        log_level.clone(),
         cfg.test_method.clone(),
         cfg.tun_name.clone(),
         cfg.kill_switch_enabled,
@@ -293,6 +306,19 @@ async fn main() -> io::Result<()> {
     app.autostart_enabled = autostart.enabled;
     app.autostart_available = !autostart.available.is_empty();
     app.check_updates = cfg.check_updates;
+
+    if let Some(problem) = config_problem {
+        if problem.is_fatal() {
+            let can_restore = config::load_config_backup().is_some();
+            app.popup = Some(ui::app::Popup::ConfigRecovery {
+                can_restore,
+                problem: problem.to_string(),
+            });
+            app.focus = ui::app::Focus::Popup;
+        } else {
+            app.msg(format!("Warning: {problem}"));
+        }
+    }
 
     if let Some(warning) = check_sudo_env() {
         app.msg(warning);
@@ -335,10 +361,13 @@ async fn main() -> io::Result<()> {
     let due =
         allowed && update_check::should_check_cheap(true, now, cfg.last_update_check, false, false);
     if due {
-        cfg.last_update_check = now;
         // Persist before the request so a crash cannot trigger a check storm.
-        if let Err(e) = config::try_save_config(&cfg) {
-            log::warn!("failed to save update check time: {e}");
+        match config::update_config(|c| c.last_update_check = now) {
+            Ok(updated) => cfg = updated,
+            Err(e) => {
+                log::warn!("failed to save update check time: {e}");
+                cfg.last_update_check = now;
+            }
         }
         update_check::spawn(
             true,
@@ -400,8 +429,6 @@ async fn main() -> io::Result<()> {
 
     let mut stdout = io::stdout();
     let _ = stdout.flush();
-
-    config::save_config(&cfg);
 
     match res {
         Ok(_) => std::process::exit(0),

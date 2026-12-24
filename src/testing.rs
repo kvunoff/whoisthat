@@ -80,15 +80,19 @@ pub(crate) async fn persist_and_sync_test_config(
     cfg: &mut config::AppConfig,
     client: &CoreClient,
 ) {
-    cfg.test_concurrency = app.test_config.concurrency;
-    cfg.test_timeout_seconds = app.test_config.timeout_seconds;
-    cfg.test_samples = app.test_config.samples_per_test;
-    cfg.test_endpoint = app.test_config.test_endpoint.clone();
-    cfg.auto_test_on_subscribe = app.test_config.auto_test_on_subscribe;
-    if let Err(e) = config::try_save_config(cfg) {
-        app.msg(format!("Config not saved: {e}"));
+    let tc = app.test_config.clone();
+    let update = tc.clone();
+    match config::update_config(move |c| {
+        c.test_concurrency = update.concurrency;
+        c.test_timeout_seconds = update.timeout_seconds;
+        c.test_samples = update.samples_per_test;
+        c.test_endpoint = update.test_endpoint.clone();
+        c.auto_test_on_subscribe = update.auto_test_on_subscribe;
+    }) {
+        Ok(updated) => *cfg = updated,
+        Err(e) => app.msg(format!("Config not saved: {e}")),
     }
-    if let Err(e) = client.set_test_config(&app.test_config).await {
+    if let Err(e) = client.set_test_config(&tc).await {
         app.msg(format!("Error: {e}"));
     }
 }

@@ -25,6 +25,16 @@ const EXTRA_LOCAL_KEYS: &[&str] = &[
 /// Reported by the core but not settable (the daemon owns the kernel state).
 const READONLY_KEYS: &[&str] = &["kill-switch-armed"];
 
+fn save_mirror(change: impl FnOnce(&mut config::AppConfig)) -> Option<config::AppConfig> {
+    match config::update_config(change) {
+        Ok(updated) => Some(updated),
+        Err(e) => {
+            log::warn!("failed to save config: {e}");
+            None
+        }
+    }
+}
+
 fn core_keys() -> Vec<&'static str> {
     registry::all()
         .filter(|d| {
@@ -284,12 +294,21 @@ async fn set_values(g: &GlobalArgs, assignments: &[String], force: bool) -> Resu
     }
 
     if !local_jobs.is_empty() {
-        // Re-read just before writing so a running TUI's changes are not clobbered.
-        let mut cfg = config::load_config();
-        for (key, value) in &local_jobs {
-            apply_local(&mut cfg, key, value)?;
+        // Read-modify-write under the config lock so a running TUI's changes to
+        // other fields are preserved; an invalid config.toml is not overwritten.
+        let mut local_error = None;
+        let updated = config::update_config(|cfg| {
+            for (key, value) in &local_jobs {
+                if let Err(e) = apply_local(cfg, key, value) {
+                    local_error = Some(e);
+                    break;
+                }
+            }
+        })?;
+        if let Some(e) = local_error {
+            return Err(e);
         }
-        config::try_save_config(&cfg)?;
+        let _ = updated;
         if !g.json {
             for (key, value) in local_jobs {
                 out.line(format!("{key}={value}"));
@@ -346,9 +365,12 @@ async fn apply_core(
                 }));
             }
             let mut cfg = session.cfg.clone();
-            cfg.kill_switch_enabled = reply.enabled;
-            config::save_config(&cfg);
-            session.cfg = cfg;
+            if let Some(updated) = save_mirror(|c| c.kill_switch_enabled = reply.enabled) {
+                session.cfg = updated;
+            } else {
+                cfg.kill_switch_enabled = reply.enabled;
+                session.cfg = cfg;
+            }
             out.line(format!(
                 "kill-switch={} armed={}",
                 reply.enabled, reply.armed
@@ -416,10 +438,11 @@ async fn apply_core(
             if reply.enabled != enabled {
                 return Err(CliError::Core("autoconnect was not applied".into()));
             }
-            let mut cfg = session.cfg.clone();
-            cfg.autoconnect = reply.enabled;
-            config::save_config(&cfg);
-            session.cfg = cfg;
+            if let Some(updated) = save_mirror(|c| c.autoconnect = reply.enabled) {
+                session.cfg = updated;
+            } else {
+                session.cfg.autoconnect = reply.enabled;
+            }
             out.line(format!(
                 "autoconnect={} profile={}:{} mode={}",
                 reply.enabled, group_id, profile_id, reply.mode
@@ -438,10 +461,12 @@ async fn apply_core(
                     },
                 )
                 .await?;
-            let mut cfg = session.cfg.clone();
-            cfg.tun_name = reply.tun_name.clone();
-            config::save_config(&cfg);
-            session.cfg = cfg;
+            let name = reply.tun_name.clone();
+            if let Some(updated) = save_mirror(|c| c.tun_name = name) {
+                session.cfg = updated;
+            } else {
+                session.cfg.tun_name = reply.tun_name.clone();
+            }
             out.line(format!("tun-name={}", reply.tun_name));
         }
         "hwid-enabled" => {
@@ -520,15 +545,23 @@ async fn apply_core(
                 .await?;
             // The ack carries the requested (unsanitized) values; mirror the daemon's state.
             let state = session.state().await?;
-            let mut cfg = session.cfg.clone();
             let tc = state.test_config.clone();
-            cfg.test_concurrency = tc.concurrency;
-            cfg.test_timeout_seconds = tc.timeout_seconds;
-            cfg.test_samples = tc.samples_per_test;
-            cfg.test_endpoint = tc.test_endpoint.clone();
-            cfg.auto_test_on_subscribe = tc.auto_test_on_subscribe;
-            config::save_config(&cfg);
-            session.cfg = cfg;
+            let update = tc.clone();
+            if let Some(updated) = save_mirror(move |cfg| {
+                cfg.test_concurrency = update.concurrency;
+                cfg.test_timeout_seconds = update.timeout_seconds;
+                cfg.test_samples = update.samples_per_test;
+                cfg.test_endpoint = update.test_endpoint.clone();
+                cfg.auto_test_on_subscribe = update.auto_test_on_subscribe;
+            }) {
+                session.cfg = updated;
+            } else {
+                session.cfg.test_concurrency = tc.concurrency;
+                session.cfg.test_timeout_seconds = tc.timeout_seconds;
+                session.cfg.test_samples = tc.samples_per_test;
+                session.cfg.test_endpoint = tc.test_endpoint.clone();
+                session.cfg.auto_test_on_subscribe = tc.auto_test_on_subscribe;
+            }
             out.line(format!("{key}={value}"));
         }
         "tun-mtu" | "dns-servers" => {

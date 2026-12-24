@@ -25,10 +25,18 @@ fn anti_dpi_unsupported(app: &mut App) {
     app.msg("Running core does not support anti-DPI; restart it with the new binary");
 }
 
-/// Persist `cfg` and tell the user when it could not be written.
-fn save(app: &mut App, cfg: &config::AppConfig) -> bool {
-    match config::try_save_config(cfg) {
-        Ok(()) => true,
+/// Apply only this setting's change to the latest `config.toml` under the
+/// config lock, then refresh the in-memory copy from disk.
+fn persist(
+    app: &mut App,
+    cfg: &mut config::AppConfig,
+    change: impl FnOnce(&mut config::AppConfig),
+) -> bool {
+    match config::update_config(change) {
+        Ok(updated) => {
+            *cfg = updated;
+            true
+        }
         Err(e) => {
             app.msg(format!("Config not saved: {e}"));
             false
@@ -92,8 +100,7 @@ pub(super) async fn handle(
                 app.settings_state.collapse_or_expand(false);
             } else if current(app).id == SettingsId::Theme {
                 let prev_theme = crate::ui::theme::cycle_theme_prev();
-                cfg.theme = prev_theme.to_string();
-                if save(app, cfg) {
+                if persist(app, cfg, |c| c.theme = prev_theme.to_string()) {
                     app.msg(format!("Theme: {}", crate::ui::theme::current_theme().name));
                 }
             }
@@ -105,8 +112,7 @@ pub(super) async fn handle(
                 app.settings_state.collapse_or_expand(true);
             } else if current(app).id == SettingsId::Theme {
                 let next_theme = crate::ui::theme::cycle_theme();
-                cfg.theme = next_theme.to_string();
-                if save(app, cfg) {
+                if persist(app, cfg, |c| c.theme = next_theme.to_string()) {
                     app.msg(format!("Theme: {}", crate::ui::theme::current_theme().name));
                 }
             }
@@ -182,8 +188,8 @@ async fn apply_toggle(
         }
         SettingsId::ShowIp => {
             app.show_ip = !app.show_ip;
-            cfg.show_ip = app.show_ip;
-            if !app.show_ip {
+            let show_ip = app.show_ip;
+            if !show_ip {
                 app.public_ip = String::new();
                 app.public_ipv6 = String::new();
             } else {
@@ -191,13 +197,14 @@ async fn apply_toggle(
                 // fetch once immediately after enabling it.
                 refresh_public_ip(ip_tx.clone(), std::time::Duration::ZERO);
             }
-            save(app, cfg);
+            persist(app, cfg, |c| c.show_ip = show_ip);
         }
         SettingsId::VerboseTuiLog => {
             app.log_enabled = !app.log_enabled;
-            cfg.log_enabled = app.log_enabled;
-            configure_logger(logger, cfg.log_enabled, &cfg.log_level);
-            if save(app, cfg) {
+            let log_enabled = app.log_enabled;
+            let level = cfg.log_level.clone();
+            configure_logger(logger, log_enabled, &level);
+            if persist(app, cfg, |c| c.log_enabled = log_enabled) {
                 app.msg(if app.log_enabled {
                     "Verbose TUI logging enabled"
                 } else {
@@ -219,7 +226,6 @@ async fn apply_toggle(
         SettingsId::Warp => toggle_warp(app, client).await,
         SettingsId::AutoTestOnRefresh => {
             app.test_config.auto_test_on_subscribe = !app.test_config.auto_test_on_subscribe;
-            cfg.auto_test_on_subscribe = app.test_config.auto_test_on_subscribe;
             persist_and_sync_test_config(app, cfg, client).await;
         }
         SettingsId::HwidEnabled => {
@@ -236,8 +242,8 @@ async fn apply_toggle(
         }
         SettingsId::CheckUpdates => {
             app.check_updates = !app.check_updates;
-            cfg.check_updates = app.check_updates;
-            if save(app, cfg) {
+            let check_updates = app.check_updates;
+            if persist(app, cfg, |c| c.check_updates = check_updates) {
                 app.msg(if app.check_updates {
                     "Update check enabled"
                 } else {
@@ -314,8 +320,7 @@ async fn apply_cycle(
         }
         SettingsId::Theme => {
             let next_theme = crate::ui::theme::cycle_theme();
-            cfg.theme = next_theme.to_string();
-            if save(app, cfg) {
+            if persist(app, cfg, |c| c.theme = next_theme.to_string()) {
                 app.msg(format!("Theme: {}", crate::ui::theme::current_theme().name));
             }
         }
@@ -326,9 +331,9 @@ async fn apply_cycle(
                 .position(|l| *l == app.log_level.as_str())
                 .unwrap_or(1);
             app.log_level = levels[(current + 1) % levels.len()].to_string();
-            cfg.log_level = app.log_level.clone();
-            let saved = save(app, cfg);
-            configure_logger(logger, cfg.log_enabled, &cfg.log_level);
+            let level = app.log_level.clone();
+            let saved = persist(app, cfg, |c| c.log_level = level);
+            configure_logger(logger, cfg.log_enabled, &app.log_level);
             if let Err(e) = client.set_log_level(&app.log_level).await {
                 log::warn!("failed to set core log level: {e}");
                 if saved {
@@ -355,8 +360,8 @@ async fn apply_cycle(
                 .position(|m| *m == app.test_method.as_str())
                 .unwrap_or(1);
             app.test_method = methods[(current + 1) % methods.len()].to_string();
-            cfg.test_method = app.test_method.clone();
-            save(app, cfg);
+            let method = app.test_method.clone();
+            persist(app, cfg, |c| c.test_method = method);
         }
         SettingsId::TestSamples => {
             let opts = [1, 3, 5, 10];
@@ -365,7 +370,6 @@ async fn apply_cycle(
                 .position(|&v| v == app.test_config.samples_per_test)
                 .unwrap_or(1);
             app.test_config.samples_per_test = opts[(cur + 1) % opts.len()];
-            cfg.test_samples = app.test_config.samples_per_test;
             persist_and_sync_test_config(app, cfg, client).await;
         }
         SettingsId::TestConcurrency => {
@@ -375,7 +379,6 @@ async fn apply_cycle(
                 .position(|&v| v == app.test_config.concurrency)
                 .unwrap_or(2);
             app.test_config.concurrency = opts[(cur + 1) % opts.len()];
-            cfg.test_concurrency = app.test_config.concurrency;
             persist_and_sync_test_config(app, cfg, client).await;
         }
         SettingsId::TestTimeout => {
@@ -385,7 +388,6 @@ async fn apply_cycle(
                 .position(|&v| v == app.test_config.timeout_seconds)
                 .unwrap_or(1);
             app.test_config.timeout_seconds = opts[(cur + 1) % opts.len()];
-            cfg.test_timeout_seconds = app.test_config.timeout_seconds;
             persist_and_sync_test_config(app, cfg, client).await;
         }
         SettingsId::TestEndpoint => {
@@ -399,7 +401,6 @@ async fn apply_cycle(
                 .position(|(_, url)| *url == app.test_config.test_endpoint)
                 .unwrap_or(0);
             app.test_config.test_endpoint = opts[(cur + 1) % opts.len()].1.to_string();
-            cfg.test_endpoint = app.test_config.test_endpoint.clone();
             persist_and_sync_test_config(app, cfg, client).await;
         }
         SettingsId::FragmentPackets => {

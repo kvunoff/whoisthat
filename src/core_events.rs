@@ -10,6 +10,13 @@ use crate::event_loop::AppEvent;
 use crate::net_info::{fetch_public_ip, fetch_public_ipv6};
 use crate::ui::App;
 
+fn persist_config_change(cfg: &mut config::AppConfig, change: impl FnOnce(&mut config::AppConfig)) {
+    match config::update_config(change) {
+        Ok(updated) => *cfg = updated,
+        Err(e) => log::warn!("failed to save config: {e}"),
+    }
+}
+
 /// Fetch the public IPv4/IPv6 pair once and push it into the UI event stream.
 /// Skipped entirely while "Show IP" is off: the old code queried ipify even
 /// when the address was never rendered.
@@ -56,8 +63,8 @@ pub(crate) async fn handle_core_event(
             let db_day = s.db_status.snapshot_at.clone();
             let traffic = s.traffic.clone();
             if !s.core_version.is_empty() && cfg.core_version != s.core_version {
-                cfg.core_version = s.core_version.clone();
-                config::save_config(cfg);
+                let version = s.core_version.clone();
+                persist_config_change(cfg, |c| c.core_version = version);
             }
             app.apply_state(*s);
             // Cold start: the core's snapshot already carries current rates,
@@ -83,38 +90,27 @@ pub(crate) async fn handle_core_event(
                 }
             }
             // Mirror daemon-authoritative settings into the offline cache.
-            let mut cfg_changed = false;
             if config_usable {
-                if cfg.tun_name != app.tun_name {
-                    cfg.tun_name = app.tun_name.clone();
-                    cfg_changed = true;
-                }
-                if cfg.kill_switch_enabled != app.kill_switch_enabled {
-                    cfg.kill_switch_enabled = app.kill_switch_enabled;
-                    cfg_changed = true;
-                }
-                if cfg.test_concurrency != app.test_config.concurrency {
-                    cfg.test_concurrency = app.test_config.concurrency;
-                    cfg_changed = true;
-                }
-                if cfg.test_timeout_seconds != app.test_config.timeout_seconds {
-                    cfg.test_timeout_seconds = app.test_config.timeout_seconds;
-                    cfg_changed = true;
-                }
-                if cfg.test_samples != app.test_config.samples_per_test {
-                    cfg.test_samples = app.test_config.samples_per_test;
-                    cfg_changed = true;
-                }
-                if cfg.test_endpoint != app.test_config.test_endpoint {
-                    cfg.test_endpoint = app.test_config.test_endpoint.clone();
-                    cfg_changed = true;
-                }
-                if cfg.auto_test_on_subscribe != app.test_config.auto_test_on_subscribe {
-                    cfg.auto_test_on_subscribe = app.test_config.auto_test_on_subscribe;
-                    cfg_changed = true;
-                }
-                if cfg_changed {
-                    config::save_config(cfg);
+                let changed = cfg.tun_name != app.tun_name
+                    || cfg.kill_switch_enabled != app.kill_switch_enabled
+                    || cfg.test_concurrency != app.test_config.concurrency
+                    || cfg.test_timeout_seconds != app.test_config.timeout_seconds
+                    || cfg.test_samples != app.test_config.samples_per_test
+                    || cfg.test_endpoint != app.test_config.test_endpoint
+                    || cfg.auto_test_on_subscribe != app.test_config.auto_test_on_subscribe;
+                if changed {
+                    let tun_name = app.tun_name.clone();
+                    let kill_switch = app.kill_switch_enabled;
+                    let tc = app.test_config.clone();
+                    persist_config_change(cfg, |c| {
+                        c.tun_name = tun_name;
+                        c.kill_switch_enabled = kill_switch;
+                        c.test_concurrency = tc.concurrency;
+                        c.test_timeout_seconds = tc.timeout_seconds;
+                        c.test_samples = tc.samples_per_test;
+                        c.test_endpoint = tc.test_endpoint;
+                        c.auto_test_on_subscribe = tc.auto_test_on_subscribe;
+                    });
                 }
             }
             if *first_state {
@@ -128,8 +124,13 @@ pub(crate) async fn handle_core_event(
                     let _ = client
                         .set_autoconnect(true, cfg.last_group_id, cfg.last_profile_id, "proxy")
                         .await;
-                    cfg.autoconnect_migrated = true;
-                    config::save_config(cfg);
+                    match config::update_config(|c| c.autoconnect_migrated = true) {
+                        Ok(updated) => *cfg = updated,
+                        Err(e) => {
+                            log::warn!("failed to save autoconnect migration: {e}");
+                            cfg.autoconnect_migrated = true;
+                        }
+                    }
                 }
                 if *do_autoconnect && !already_migrated && !was_connected {
                     *do_autoconnect = false;
@@ -180,9 +181,12 @@ pub(crate) async fn handle_core_event(
             if app.is_connected()
                 && let Some(ref p) = app.connection_status.profile
             {
-                cfg.last_group_id = p.group_id;
-                cfg.last_profile_id = p.id;
-                config::save_config(cfg);
+                let group_id = p.group_id;
+                let id = p.id;
+                persist_config_change(cfg, |c| {
+                    c.last_group_id = group_id;
+                    c.last_profile_id = id;
+                });
             }
         }
 
@@ -359,9 +363,8 @@ pub(crate) async fn handle_core_event(
             app.hwid_info = Some(hw);
         }
         CoreEvent::TunNameUpdated(name) => {
-            app.tun_name = name;
-            cfg.tun_name = app.tun_name.clone();
-            config::save_config(cfg);
+            app.tun_name = name.clone();
+            persist_config_change(cfg, |c| c.tun_name = name);
         }
         CoreEvent::KillSwitchUpdated { enabled, armed } => {
             app.kill_switch_enabled = enabled;
@@ -369,8 +372,7 @@ pub(crate) async fn handle_core_event(
             // The core may reject the change (e.g. include-mode split tunnel);
             // keep config.toml in sync with the authoritative value.
             if cfg.kill_switch_enabled != enabled {
-                cfg.kill_switch_enabled = enabled;
-                config::save_config(cfg);
+                persist_config_change(cfg, |c| c.kill_switch_enabled = enabled);
             }
         }
         CoreEvent::SplitTunnelUpdated(mode) => {

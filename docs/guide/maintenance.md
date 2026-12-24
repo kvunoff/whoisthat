@@ -301,6 +301,12 @@ Status values in `application-state`:
 - `config_status`: `ok`, `missing`, `corrupt`, `repaired`, `orphaned`;
 - `db_status`: `ok` or `read-only` (with `snapshot_at` when a snapshot exists).
 
+Client-only preferences live in `config.toml` and use a separate prompt: if
+that file cannot be parsed, the TUI offers **Repair Settings** (<kbd>Enter</kbd>
+restores `config.toml.bak` when valid, <kbd>Esc</kbd> continues with defaults)
+with the same damaged-file-kept guarantee. Details and manual recovery are in
+[Configuration Files Reference](/reference/configuration#saving-backup-and-recovery).
+
 ## Manual settings restore
 
 When a core is running, `whoisthat core repair` restores the last known good

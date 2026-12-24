@@ -210,14 +210,29 @@ async fn config(g: &GlobalArgs, args: TestConfigArgs) -> Result<(), CliError> {
         // Re-read: the ack echoes requested values, the daemon sanitizes them.
         let state = session.state().await?;
         config = state.test_config.clone();
-        let mut cfg = session.cfg.clone();
-        cfg.test_concurrency = config.concurrency;
-        cfg.test_timeout_seconds = config.timeout_seconds;
-        cfg.test_samples = config.samples_per_test;
-        cfg.test_endpoint = config.test_endpoint.clone();
-        cfg.auto_test_on_subscribe = config.auto_test_on_subscribe;
-        config::save_config(&cfg);
-        session.cfg = cfg;
+        let tc = config.clone();
+        let update = tc.clone();
+        if let Some(updated) = match config::update_config(move |cfg| {
+            cfg.test_concurrency = update.concurrency;
+            cfg.test_timeout_seconds = update.timeout_seconds;
+            cfg.test_samples = update.samples_per_test;
+            cfg.test_endpoint = update.test_endpoint.clone();
+            cfg.auto_test_on_subscribe = update.auto_test_on_subscribe;
+        }) {
+            Ok(updated) => Some(updated),
+            Err(e) => {
+                log::warn!("failed to save test config: {e}");
+                None
+            }
+        } {
+            session.cfg = updated;
+        } else {
+            session.cfg.test_concurrency = tc.concurrency;
+            session.cfg.test_timeout_seconds = tc.timeout_seconds;
+            session.cfg.test_samples = tc.samples_per_test;
+            session.cfg.test_endpoint = tc.test_endpoint.clone();
+            session.cfg.auto_test_on_subscribe = tc.auto_test_on_subscribe;
+        }
     }
 
     if g.json {
