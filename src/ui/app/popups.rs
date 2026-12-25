@@ -65,6 +65,14 @@ impl App {
                         " Edit DNS Servers ",
                         "Enter comma-separated IP addresses, e.g. 9.9.9.9,2620:fe::fe:",
                     ),
+                    SettingsId::SocksPort => (
+                        " Edit SOCKS Port ",
+                        "Enter port 1..65535 (applies on next connect):",
+                    ),
+                    SettingsId::HttpPort => (
+                        " Edit HTTP Port ",
+                        "Enter port 1..65535 (applies on next connect):",
+                    ),
                     _ => (" Edit Setting ", "Enter value:"),
                 };
                 self.render_text_popup(f, title, hint, input, area)

@@ -261,7 +261,9 @@ func ipcContractFixtures() map[string]any {
 		MTU:        1280,
 	}
 	applicationState.Warp = &warpState
-	applicationState.IPCFeatures = append(applicationState.IPCFeatures, "warp")
+	applicationState.IPCFeatures = append(applicationState.IPCFeatures, "warp", "proxy-ports", "memory-settings")
+	memorySettings := MemorySettings{DisableTransparentHugePages: true}
+	applicationState.MemorySettings = &memorySettings
 	summaryState := applicationState
 	summaryState.ProfilesOmitted = true
 	summaryState.Groups = []GroupWithProfiles{{
@@ -292,6 +294,10 @@ func ipcContractFixtures() map[string]any {
 		"anti_dpi_updated":             AntiDPIUpdated{Config: applicationState.AntiDPI},
 		"set_network_settings_request": SetNetworkSettingsData{Config: networkSettings},
 		"network_settings_updated":     NetworkSettingsUpdated{Config: networkSettings},
+		"set_proxy_ports_request":      SetProxyPortsData{SocksPort: 3090, HttpPort: 3091},
+		"proxy_ports_updated":          ProxyPortsUpdated{SocksPort: 1080, HttpPort: 8080},
+		"set_memory_settings_request":  SetMemorySettingsData{Config: memorySettings},
+		"memory_settings_updated":      MemorySettingsUpdated{Config: memorySettings},
 		"warp_state":                   warpState,
 		"set_warp_request":             SetWarpData{Enabled: ipcContractPtr(false)},
 		"set_warp_import_request":      SetWarpData{WireGuardConfig: "[Interface]\nPrivateKey = ...\n"},

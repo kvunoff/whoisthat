@@ -225,7 +225,14 @@ Auto-generated and synchronized by the Go core daemon:
   * Changing `dns-servers` through `set-network-settings` takes effect on the next connect. Live reconciliation applies only to a Happ profile change or a split-tunnel mode change, not to this setting.
 * **`tun-mtu`**: MTU of the Xray native TUN inbound and the kernel `whoisthattun` interface. Default `1400`, allowed range `1280..1500` (1280 is the minimum IPv6 link MTU per RFC 8200; 1500 is Ethernet). Applies on the next connect; an active connection keeps its current MTU.
 * **`tcp-enabled`**: Opens the opt-in loopback TCP IPC listener (`127.0.0.1:4897` / `[::1]:4897`) in addition to the Unix socket. TCP requires the token from `ipc.token` and is intended for trusted local scenarios; it cannot distinguish local users, so a local process can occupy its connection slots without completing the handshake. TCP and UDS limits are independent, and the TUI/CLI on UDS are not affected by a TCP flood. See [Security & Cryptography](/architecture/security).
-* **`disable-transparent-huge-pages`**: When `true`, the daemon calls `prctl(PR_SET_THP_DISABLE)` at startup; the setting is inherited by Xray and other children. Default `false` means "do not touch", so an inherited THP setting is preserved. It is file-only: there is no IPC command or TUI row, and a change requires a daemon restart. The effect depends on the kernel THP mode; it does not change the system-wide policy. See [Memory Footprint](/reference/memory) for measured RAM impact.
+* **`socks-port` / `http-port`**: loopback proxy listen ports, each `1..65535`
+  and distinct from each other and `core-tcp-port` (avoid overlapping
+  `test-port-range` so latency-test instances do not collide with them).
+  Defaults `3090` and `3091`. Change them through `set-proxy-ports` (TUI
+  **Network → Interface** or `whoisthat settings set socks-port=1080
+  http-port=8080`); the next connect/reload uses the new ports, while an active
+  session keeps its current ports. Requires the `proxy-ports` IPC feature.
+* **`disable-transparent-huge-pages`**: When `true`, the daemon calls `prctl(PR_SET_THP_DISABLE)` at startup; the setting is inherited by Xray and other children. Default `false` means "do not touch", so an inherited THP setting is preserved. Change it through `set-memory-settings` (TUI **Network → Interface → Disable THP** or `whoisthat settings set disable-transparent-huge-pages=true`); the effect requires a core restart. The effect depends on the kernel THP mode; it does not change the system-wide policy. Requires the `memory-settings` IPC feature. See [Memory Footprint](/reference/memory) for measured RAM impact.
 * **`test-port-range`**: Ephemeral port boundary leased dynamically for concurrent latency test instances, the stats API listener and the WARP loopback probe inbound (`warpProbePort`).
 * **`split-tunnel.mode`**: Can be `"off"`, `"exclude"`, or `"include"`.
 * **`anti-dpi`**: Global fragment/noise masks. `fragment.packets` is

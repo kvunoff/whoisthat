@@ -276,6 +276,14 @@ pub struct ApplicationState {
         skip_serializing_if = "Option::is_none"
     )]
     pub network_settings: Option<NetworkSettings>,
+    /// Optional core memory block; absent on older cores without
+    /// `set-memory-settings`.
+    #[serde(
+        rename = "memory_settings",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub memory_settings: Option<MemorySettings>,
     /// WARP overlay state. `None` means the running core predates `set-warp`.
     #[serde(rename = "warp", default, skip_serializing_if = "Option::is_none")]
     pub warp: Option<WarpState>,
@@ -566,6 +574,34 @@ pub struct SetNetworkSettingsData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkSettingsUpdated {
     pub config: NetworkSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SetProxyPortsData {
+    pub socks_port: i32,
+    pub http_port: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxyPortsUpdated {
+    pub socks_port: i32,
+    pub http_port: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MemorySettings {
+    #[serde(default)]
+    pub disable_transparent_huge_pages: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetMemorySettingsData {
+    pub config: MemorySettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySettingsUpdated {
+    pub config: MemorySettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1103,6 +1139,10 @@ mod tests {
         assert_ipc_roundtrip::<AntiDPIUpdated>(&fixtures, "anti_dpi_updated");
         assert_ipc_roundtrip::<SetNetworkSettingsData>(&fixtures, "set_network_settings_request");
         assert_ipc_roundtrip::<NetworkSettingsUpdated>(&fixtures, "network_settings_updated");
+        assert_ipc_roundtrip::<SetProxyPortsData>(&fixtures, "set_proxy_ports_request");
+        assert_ipc_roundtrip::<ProxyPortsUpdated>(&fixtures, "proxy_ports_updated");
+        assert_ipc_roundtrip::<SetMemorySettingsData>(&fixtures, "set_memory_settings_request");
+        assert_ipc_roundtrip::<MemorySettingsUpdated>(&fixtures, "memory_settings_updated");
         assert_ipc_roundtrip::<WarpState>(&fixtures, "warp_state");
         assert_ipc_roundtrip::<SetWarpData>(&fixtures, "set_warp_request");
         assert_ipc_roundtrip::<SetWarpData>(&fixtures, "set_warp_import_request");

@@ -80,6 +80,12 @@ impl App {
         }
         self.anti_dpi = state.anti_dpi;
         self.network_settings = state.network_settings;
+        self.proxy_ports = state.proxy_ports;
+        self.proxy_ports_supported = state
+            .ipc_features
+            .iter()
+            .any(|feature| feature == "proxy-ports");
+        self.memory_settings = state.memory_settings;
         match state.warp {
             Some(w) => self.apply_warp_state(w),
             // An old core without WARP support must clear any stale state
