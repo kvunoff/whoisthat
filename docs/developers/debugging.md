@@ -11,15 +11,12 @@ Start with logs, then inspect the socket and kernel state. For runtime diagnosti
 
 ## Log files
 
-| Log File | Produced by | Lifecycle & Rotation | Default Severity |
-| :--- | :--- | :--- | :---: |
-| `~/.config/whoisthat/core.log` | Go Core | Lumberjack, 20 MB max, 2 backups | `info` (standalone); `warn` when spawned by the TUI |
-| `$TMPDIR/whoisthat-<uid>/core.log` | Go Core | Same rotation; used when the config dir is not writable | same |
-| `~/.local/share/whoisthat/tui.log` | Rust TUI | Rotated on write at 10 MiB, one `.1` backup, `0600` | `warn`; `info`+ with **Verbose TUI log** |
-| `$TMPDIR/whoisthat-<uid>/tui.log` | Rust TUI | Same rotation; used when the data dir is not writable | same |
-| `~/.local/share/whoisthat/core-crash.log` | Go Core | Unhandled panics/fatal errors; rotated at startup above 1 MB | always |
-
-Both components write `YYYY/MM/DD HH:MM:SS [LEVEL] message` (no fractional seconds, so older clients can still parse `core.log`).
+Log locations, fallback paths, permissions and rotation details are owned by
+[Files, Directories & Paths](/reference/paths); log viewer, verbosity and
+clearing behavior are owned by [Log Viewer & Diagnostics](/usage/logs). The core
+log is `core.log` and the TUI log is `tui.log`; both write
+`YYYY/MM/DD HH:MM:SS [LEVEL] message` (no fractional seconds, so older clients
+can still parse `core.log`).
 
 Normal IPC client disconnects (`EOF`, connection reset, or a closed socket, including before the TCP `hello` handshake) are debug-level records; warnings are reserved for unexpected read/parse failures and real failures.
 
@@ -60,8 +57,8 @@ ss -xlp | grep core.sock
 # Check if legacy TCP listener is active (when tcp-enabled: true)
 ss -tlnp | grep 4897
 
-# Live tail of the core's rotating log
-tail -f ~/.config/whoisthat/core.log
+# Live tail of the core's rotating log (resolve its path with `whoisthat paths`)
+tail -f "$(whoisthat paths --json | jq -r '.paths[] | select(.id=="core_log") | .path')"
 
 # Inspect active Linux policy routing rules
 ip rule show

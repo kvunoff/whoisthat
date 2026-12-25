@@ -209,12 +209,14 @@ been fetched over HTTP while the old core was running.
 
 ## What gets backed up
 
-| Path | Contents | Kept |
+All file locations are in [Files, Directories & Paths](/reference/paths).
+
+| File / directory | Contents | Kept |
 | :--- | :--- | :--- |
-| `~/.config/whoisthat/config.json.bak` | Last known good daemon settings | One generation (+ `.prev`) |
-| `~/.config/whoisthat/config.toml.bak` | Last known good TUI settings (`config.toml`) | One generation (written before a valid config is replaced) |
-| `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Encrypted database snapshot (includes `warp.json` when it existed at snapshot time) | Last three days |
-| `~/.config/whoisthat/db.key` | AES-256-GCM master key | **Not** backed up automatically |
+| `config.json.bak` | Last known good core settings | One generation (+ `.prev`) |
+| `config.toml.bak` | Last known good TUI settings | One generation (written before a valid config is replaced) |
+| `backups/db-YYYYMMDD/` | Encrypted database snapshot (includes `warp.json` when it existed at snapshot time) | Last three days |
+| `db.key` | AES-256-GCM master key | **Not** backed up automatically |
 
 Snapshots are point-in-time copies of the database, created when the core
 starts, at most once per day; the last three are kept. On filesystems that

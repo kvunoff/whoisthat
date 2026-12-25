@@ -1,6 +1,6 @@
 ---
 title: "Configuration Files Reference"
-description: "`config.toml`, `config.json`, setting keys, defaults, and data paths."
+description: "`config.toml`, `config.json`, setting keys, defaults, and recovery behavior."
 audience: "operator"
 type: "reference"
 ---
@@ -13,7 +13,8 @@ WhoisThat stores user preferences, daemon network rules, and encrypted credentia
 
 ## TUI configuration (`config.toml`)
 
-**Location**: `~/.config/whoisthat/config.toml`
+**Location**: `config.toml` in the client configuration directory (see
+[Files, Directories & Paths](/reference/paths)).
 
 Manages client-side settings, visual preferences, and IPC endpoint resolution:
 
@@ -176,8 +177,8 @@ keys are reported as a warning (stderr in the CLI, a startup warning in the
 TUI) and ignored for behavior. The file is written atomically with mode `0600`.
 
 Before a valid `config.toml` is replaced, its previous contents are kept as
-`~/.config/whoisthat/config.toml.bak` (last known good copy). If `config.toml`
-cannot be parsed:
+`config.toml.bak` next to it (last known good copy). If `config.toml` cannot be
+parsed:
 
 - the TUI starts with in-memory defaults and shows **Repair Settings** while
   leaving the damaged file untouched until you choose: <kbd>Enter</kbd>
@@ -219,7 +220,8 @@ direct `.deb`/`.rpm` asset otherwise, or your AUR helper package.
 
 ## Core daemon configuration (`config.json`)
 
-**Location**: `~/.config/whoisthat/config.json`
+**Location**: `config.json` in the core configuration directory (see
+[Files, Directories & Paths](/reference/paths)).
 
 Auto-generated and synchronized by the Go core daemon:
 
@@ -326,7 +328,7 @@ IPC; local keys are written to `config.toml`.
 | `hwid-enabled`, `user-agent` | core (`config.json`) | subscription headers |
 | `test.concurrency`, `test.timeout`, `test.samples`, `test.endpoint`, `test.auto-on-subscribe` | core (`config.json` → `test-config`) | sanitized by the daemon; the CLI re-reads state afterwards |
 | `anti-dpi.fragment.enabled`, `anti-dpi.fragment.packets`, `anti-dpi.fragment.length`, `anti-dpi.fragment.interval`, `anti-dpi.noise.enabled`, `anti-dpi.noise.type`, `anti-dpi.noise.packet`, `anti-dpi.noise.delay` | core (`config.json` → `anti-dpi`) | applies on the next connect; `noise.packet` depends on `noise.type`; sanitized by the daemon |
-| `warp` | core (`application-state.warp` / `set-warp`, saved in encrypted `db/warp.json` — **not** in `config.json` or `config.toml`) | `CoreOptional` boolean (`true`/`false`, `on`/`off`); applies on the next connect. `set`/`toggle` fail with an `unsupported` error on a core without WARP while `get` prints `"unsupported"` (exit `0`); `get`/`toggle` fail when `warp.error` is non-empty. Profile import/deletion/status: `whoisthat warp` ([CLI Reference](/reference/cli#cloudflare-warp)). |
+| `warp` | core (`application-state.warp` / `set-warp`, saved in the encrypted WARP database file — **not** in `config.json` or `config.toml`) | `CoreOptional` boolean (`true`/`false`, `on`/`off`); applies on the next connect. `set`/`toggle` fail with an `unsupported` error on a core without WARP while `get` prints `"unsupported"` (exit `0`); `get`/`toggle` fail when `warp.error` is non-empty. Profile import/deletion/status: `whoisthat warp` ([CLI Reference](/reference/cli#cloudflare-warp)). |
 | `tun-mtu`, `socks-port`, `http-port` | core (`config.json`) | TUN MTU applies on the next connect; proxy ports (`set-proxy-ports`) apply on the next connect/reload and require the `proxy-ports` feature. |
 | `dns-servers` | core (`config.json` key `dns-servers`) | sent via `set-network-settings` with `tun-mtu`; applies on the next connect. |
 | `disable-transparent-huge-pages` | core (`config.json` key `disable-transparent-huge-pages`) | sent via `set-memory-settings` (`memory_settings` block in `application-state`); persists immediately, applies after the next core restart; requires the `memory-settings` feature. |
@@ -359,7 +361,8 @@ whoisthat settings set terminal=
 ## Xray runtime
 
 WhoisThat uses a pinned **Xray-core v26.11.9**. The core looks for the runtime
-in `~/.local/share/whoisthat/runtimes/xray/v26.11.9/`. If it is missing, it
+in the managed Xray runtime directory (see
+[Files, Directories & Paths](/reference/paths)). If it is missing, it
 downloads the official release archive from GitHub, falls back to the
 `ghfast.top` mirror for the archive, and fetches the official `.dgst` file
 **only from GitHub**. The SHA-256 is verified before the archive is unpacked; a
@@ -375,34 +378,19 @@ errors forward the underlying error to the client.
 
 ---
 
-## Data and cache storage directories
+## Files and storage locations
 
-| Directory Path | Content & Purpose | Permissions |
-| :--- | :--- | :---: |
-| `~/.local/share/whoisthat/db/` | AES-256-GCM encrypted database: `routing.json`, optional `warp.json` (WARP profile), and per-group directories (`groups/<id>/group_config.json`, profile files). The daemon `config.json` lives in `~/.config/whoisthat/`. | `0700` |
-| `~/.local/share/whoisthat/db/warp.json` | Optional encrypted WARP profile and saved on/off intent (see [WARP overlay storage](#warp-overlay-storage-warpjson)). Absent until first saved profile. | `0600` |
-| `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Daily database snapshot (last three kept) used by **Repair WhoisThat** on the next start. | `0700` |
-| `~/.config/whoisthat/config.json.bak` | Last known good copy of the daemon settings; `config.json` is never replaced by defaults when it cannot be parsed. | `0600` |
-| `~/.config/whoisthat/config.toml` | TUI/CLI settings (`config.toml`); comments, key order and unknown keys are preserved on updates. | `0600` |
-| `~/.config/whoisthat/config.toml.bak` | Last known good TUI settings, written before a valid `config.toml` is replaced. | `0600` |
-| `~/.config/whoisthat/config.toml.lock` | Advisory lock serializing concurrent `config.toml` read-modify-write updates. | `0600` |
-| `~/.config/whoisthat/config.toml.corrupt-<timestamp>` | Damaged `config.toml` kept aside when continuing with defaults or restoring `.bak`; never deleted automatically. | `0600` |
-| `~/.local/share/whoisthat/db/routing.json` | Global manual routing rules shared by groups that inherit them. | `0600` |
-| `~/.local/share/whoisthat/db/groups/<id>/routing/manual.json` | Custom manual routing rules for one group (`manual_routing_mode = "custom"`). | `0600` |
-| `~/.config/whoisthat/db.key` | 32-byte cryptographic master key. | `0600` |
-| `/etc/whoisthat/authorized.d/<uid>` | Root-written allowlist entry: a uid may start `whoisthat-core` with network capabilities. Manage with `authorize-core --add/--remove/--remove-all/--list`. | `0644` |
-| `/var/lib/whoisthat/run.lock` | Host-wide `flock` that keeps exactly one core alive. | `0644` |
-| `~/.local/share/whoisthat/runtimes/xray/v26.11.9/` | Pinned official Xray-core binary (versioned runtime directory). | `0755` |
-| `~/.config/whoisthat/geo/` | Global routing databases (`geoip.dat`, `geosite.dat`). | `0755` |
-| `~/.local/share/whoisthat/db/groups/<id>/routing/geo/<profile_id>/<version>/` | Isolated Happ routing profile geo assets. | `0700` |
-| `$XDG_RUNTIME_DIR/whoisthat/core.sock` | Active Unix Domain Socket IPC endpoint. Resolution order: `/run/whoisthat/<uid>/whoisthat/core.sock`, then `$XDG_RUNTIME_DIR/whoisthat/core.sock`, then `/tmp/whoisthat-<uid>/whoisthat/core.sock`. The init backend uses the canonical `/run/whoisthat/<uid>` path with no fallback. | `0600` |
-| `$XDG_RUNTIME_DIR/whoisthat/ipc.token` | Shared secret required by the opt-in TCP IPC transport (64 hex chars). | `0600` |
+All configuration, data, runtime, log, backup, geo, autostart and system paths —
+with their permissions and fallback rules — are owned by
+[Files, Directories & Paths](/reference/paths). Run `whoisthat paths` (or
+`whoisthat paths --json`) to print the paths resolved for your current user and
+environment.
 
 ## WARP overlay storage (`warp.json`)
 
-The optional Cloudflare WARP overlay stores its configuration in
-`$XDG_DATA_HOME/whoisthat/db/warp.json` (`~/.local/share/whoisthat/db/warp.json`
-by default) inside the encrypted database directory — **not** in `config.json`.
+The optional Cloudflare WARP overlay stores its configuration in `warp.json`
+inside the encrypted database directory (see
+[Files, Directories & Paths](/reference/paths)) — **not** in `config.json`.
 `AppConfig` has no WARP key: neither `config.json`, `config.json.bak`,
 `config.toml`, `application-state`, logs nor `doctor` contain the WARP private key.
 
@@ -515,8 +503,9 @@ only `warp.json` via `clear`.
 
 ### Daily snapshots and WARP state
 
-Daily snapshots (`backups/db-YYYYMMDD/`) hardlink-copy the `db/` tree, so they
-include `warp.json` whenever it exists at snapshot time. Snapshots are taken at
+Daily snapshots hardlink-copy the `db/` tree, so they include `warp.json`
+whenever it exists at snapshot time (locations are in
+[Files, Directories & Paths](/reference/paths)). Snapshots are taken at
 core startup, at most once per day (`snapshotAfterStartup` calls
 `snapshotDaily(false)`, which keeps an already-existing snapshot for today; a
 forced replacement happens only to replace a legacy plaintext snapshot). This

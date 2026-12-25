@@ -7,36 +7,21 @@ type: "explanation"
 
 # Data & Encryption
 
-The core persists profiles, groups, routing and provider metadata under
-`~/.local/share/whoisthat/db/`. Every file is encrypted with AES-256-GCM; the
-key is stored outside that directory so copying the data directory does not
-copy the key.
+The core persists profiles, groups, routing and provider metadata under the
+data directory's `db/` tree. Every file is encrypted with AES-256-GCM; the key
+is stored outside that directory so copying the data directory does not copy
+the key.
 
 ## Layout
 
-```text
-~/.local/share/whoisthat/
-├── db/
-│   ├── config.json                 # DB-level config
-│   ├── routing.json                # global manual routing rules
-│   ├── warp.json                   # optional encrypted WARP record (enabled + profile)
-│   └── groups/<group_id>/
-│       ├── group_config.json
-│       ├── <profile_id>.json
-│       ├── xray/<profile_id>.json  # provider JSON config for managed profiles
-│       └── routing/
-│           ├── manual.json         # custom per-group rules
-│           └── geo/<profile_id>/<version>/
-└── backups/db-YYYYMMDD/            # last three daily snapshots
-
-~/.config/whoisthat/
-├── config.toml                     # client settings
-├── config.json                     # daemon settings
-├── config.json.bak                 # last known good daemon settings
-└── db.key                          # 32-byte master key, mode 0600
-```
-
-The exact path list is also in [Configuration](/reference/configuration).
+The complete on-disk layout (files, directories, permissions and fallbacks) is
+owned by [Files, Directories & Paths](/reference/paths). The encrypted database
+lives in `db/` under the data directory: DB-level `config.json`, global
+`routing.json`, optional `warp.json`, and per-group directories with
+`group_config.json`, profile files, managed Xray configs and routing data. Daily
+hardlink snapshots live in `backups/db-YYYYMMDD/`, while the 32-byte master key
+(`db.key`, mode `0600`) lives outside the database tree in the config directory
+so copying the data directory does not copy the key.
 
 ## Encryption
 
@@ -49,9 +34,9 @@ The exact path list is also in [Configuration](/reference/configuration).
 ```
 
 The key is generated with `crypto/rand` on first start and written with mode
-`0600`; the database directory is `0700`. Keeping `db.key` under
-`~/.config/whoisthat/` means a backup of the data directory alone cannot decrypt
-the database.
+`0600`; the database directory is `0700`. Keeping `db.key` in the config
+directory means a backup of the data directory alone cannot decrypt the
+database.
 
 ## Atomic writes and permissions
 

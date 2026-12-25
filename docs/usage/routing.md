@@ -19,8 +19,8 @@ The Routing tab is paginated: page 0 is **Global**, followed by one page per sub
 
 Manual rules have two layers:
 
-* **Global** — the shared rule set shown on page 0. It is stored in `~/.local/share/whoisthat/db/routing.json` and is used by every group that inherits it.
-* **Custom** — a group-specific rule set stored in `~/.local/share/whoisthat/db/groups/<GID>/routing/manual.json`.
+* **Global** — the shared rule set shown on page 0, stored in `routing.json` inside the encrypted database and used by every group that inherits it.
+* **Custom** — a group-specific rule set stored as `manual.json` under the group's routing directory.
 
 A group's `manual_routing_mode` decides which layer applies:
 
@@ -96,7 +96,7 @@ Each preset is additive: toggling it on ensures its rules exist and are enabled,
 ## GeoIP & GeoSite Database Pipeline
 
 WhoisThat automates database lifecycle management for `geoip.dat` and `geosite.dat`:
-1. Databases are stored globally in `~/.config/whoisthat/geo/` (or isolated per-profile in `~/.local/share/whoisthat/db/.../geo/` when using custom profile assets).
+1. Databases are stored globally in the config `geo/` directory, or isolated per-profile under the group's database directory when using custom profile assets (see [Files, Directories & Paths](/reference/paths)).
 2. On startup, files are verified for presence and binary integrity.
 3. If missing, global assets are downloaded from the official v2fly releases ([geoip](https://github.com/v2fly/geoip/releases) for `geoip.dat`, [domain-list-community](https://github.com/v2fly/domain-list-community/releases) for `geosite.dat`).
 4. The core performs an in-memory configuration test (`xray run -test`) with a baseline `geoip:private` verification rule before committing routes to the network stack.
