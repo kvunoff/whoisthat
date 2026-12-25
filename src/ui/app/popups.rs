@@ -10,6 +10,23 @@ use super::types::*;
 use crate::settings::registry::SettingsId;
 use crate::ui::theme::*;
 
+/// Maximum scroll offset for the keyboard help popup at the current size.
+pub(crate) fn help_max_scroll(app: &App) -> usize {
+    let pa = responsive_rect(60, 24, 94, 90, app.last_area);
+    let inner_h = pa.height.saturating_sub(2);
+    let slot_rows = inner_h.saturating_sub(1) as usize;
+    let ctx = match app.tab {
+        ActiveTab::Profiles => crate::keymap::KeyContext::ProfilesTree,
+        ActiveTab::Routing => crate::keymap::KeyContext::Routing,
+        ActiveTab::Settings => crate::keymap::KeyContext::Settings,
+        ActiveTab::Logs => crate::keymap::KeyContext::Logs,
+        ActiveTab::Traffic => crate::keymap::KeyContext::Traffic,
+    };
+    let (_, tab_help) = crate::keymap::get_tab_help(ctx);
+    let total = crate::keymap::GLOBAL_HELP.len() + 1 + tab_help.len() + 1;
+    total.saturating_sub(slot_rows)
+}
+
 impl App {
     pub(super) fn render_popup(&self, f: &mut Frame, popup: &Popup, area: Rect) {
         match popup {
@@ -131,15 +148,13 @@ impl App {
         }
     }
 
-    fn render_setting_info_popup(
+    pub(crate) fn render_setting_info_popup(
         &self,
         f: &mut Frame,
         id: crate::settings::registry::SettingsId,
         scroll: usize,
         area: Rect,
     ) {
-        use crate::settings::registry;
-        let def = registry::by_id(id);
         let pa = responsive_rect(64, 14, 92, 80, area);
         f.render_widget(Clear, pa);
 
@@ -153,56 +168,12 @@ impl App {
         f.render_widget(block, pa);
 
         let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        lines.push(Line::from(vec![
-            Span::styled(" Setting: ", s_faint()),
-            Span::styled(def.label.to_string(), s_accent_bold()),
-        ]));
-        lines.push(Line::from(vec![
-            Span::styled(" Current: ", s_faint()),
-            Span::styled(crate::ui::settings::value_for(id, self), s_text()),
-        ]));
-        if let Some(default) = def.default_value {
-            lines.push(Line::from(vec![
-                Span::styled(" Default: ", s_faint()),
-                Span::styled(crate::ui::settings::default_display(id, default), s_text()),
-            ]));
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled(" Description: ", s_faint()),
-            Span::styled(def.description.to_string(), s_text()),
-        ]));
-        if let Some(note) = crate::ui::settings::setting_note(id) {
-            lines.push(Line::from(""));
-            lines.push(Line::from(vec![
-                Span::styled(" Caution: ", s_warn()),
-                Span::styled(note.to_string(), s_warn()),
-            ]));
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!(
-                " Source: {}  ·  key: {}",
-                match def.source {
-                    crate::settings::registry::Source::Local => "config.toml",
-                    crate::settings::registry::Source::Core
-                    | crate::settings::registry::Source::CoreOptional => "core",
-                    crate::settings::registry::Source::System => "system",
-                },
-                if def.cli_key.is_empty() {
-                    "—"
-                } else {
-                    def.cli_key
-                }
-            ),
-            s_faint(),
-        )));
-
+        let lines = crate::ui::settings::setting_info_lines(self, id, rows[0].width as usize);
+        let max_scroll = crate::ui::settings::setting_info_max_scroll(self, id);
+        let scroll = scroll.min(max_scroll);
         f.render_widget(
             Paragraph::new(lines)
                 .style(s_text())
-                .wrap(Wrap { trim: false })
                 .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
             rows[0],
         );
@@ -885,13 +856,15 @@ impl App {
         }
 
         let slot_rows = inner.height.saturating_sub(1) as usize;
-        let has_more = self.help_scroll + slot_rows < help.len();
+        let max_scroll = help.len().saturating_sub(slot_rows);
+        let scroll = self.help_scroll.min(max_scroll);
+        let has_more = scroll + slot_rows < help.len();
         let visible = if has_more {
             slot_rows.saturating_sub(1)
         } else {
             slot_rows
         };
-        let end = (self.help_scroll + visible).min(help.len());
+        let end = (scroll + visible).min(help.len());
 
         f.render_widget(
             Paragraph::new(" j/k scroll · any other key close ")
@@ -901,7 +874,7 @@ impl App {
         );
 
         let mut y = inner.y + 1;
-        for (key, desc, is_header) in help.iter().take(end).skip(self.help_scroll) {
+        for (key, desc, is_header) in help.iter().take(end).skip(scroll) {
             if y >= inner.y + inner.height {
                 break;
             }

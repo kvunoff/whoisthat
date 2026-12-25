@@ -190,7 +190,8 @@ pub(crate) async fn handle_popup_input(
                 app.focus = Focus::RightPanel;
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                scroll = scroll.saturating_add(1);
+                let max = crate::ui::settings::setting_info_max_scroll(app, id);
+                scroll = scroll.saturating_add(1).min(max);
                 app.popup = Some(Popup::SettingInfo { id, scroll });
             }
             KeyCode::Char('k') | KeyCode::Up => {
@@ -198,7 +199,8 @@ pub(crate) async fn handle_popup_input(
                 app.popup = Some(Popup::SettingInfo { id, scroll });
             }
             KeyCode::PageDown => {
-                scroll = scroll.saturating_add(8);
+                let max = crate::ui::settings::setting_info_max_scroll(app, id);
+                scroll = scroll.saturating_add(8).min(max);
                 app.popup = Some(Popup::SettingInfo { id, scroll });
             }
             KeyCode::PageUp => {
@@ -250,7 +252,8 @@ pub(crate) async fn handle_popup_input(
         },
         Some(Popup::Help) => match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
-                app.help_scroll = app.help_scroll.saturating_add(1);
+                let max = crate::ui::app::help_max_scroll(app);
+                app.help_scroll = app.help_scroll.saturating_add(1).min(max);
                 app.popup = Some(Popup::Help);
             }
             KeyCode::Char('k') | KeyCode::Up => {
@@ -1023,6 +1026,53 @@ mod tests {
             (app.autostart_enabled, app.autostart_backend.clone()),
             before
         );
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn setting_info_scroll_stops_at_content_bottom() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("setting-info-scroll");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+        app.last_area = ratatui::layout::Rect::new(0, 0, 70, 10);
+        let id = SettingsId::Warp;
+        let max = crate::ui::settings::setting_info_max_scroll(&app, id);
+        assert!(max > 0, "small popup should be scrollable: {max}");
+        app.popup = Some(Popup::SettingInfo { id, scroll: 0 });
+        app.focus = Focus::Popup;
+        for _ in 0..30 {
+            handle_popup_input(&mut app, &client, key(KeyCode::PageDown), &mut cfg, logger).await;
+        }
+        let Some(Popup::SettingInfo { scroll, .. }) = app.popup else {
+            panic!("popup closed");
+        };
+        assert_eq!(scroll, max);
+        handle_popup_input(&mut app, &client, key(KeyCode::Char('k')), &mut cfg, logger).await;
+        let Some(Popup::SettingInfo { scroll, .. }) = app.popup else {
+            panic!("popup closed");
+        };
+        assert_eq!(scroll, max - 1);
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn help_popup_scroll_stops_at_bottom() {
+        let (client, _client_read, _peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("help-scroll");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+        app.last_area = ratatui::layout::Rect::new(0, 0, 70, 12);
+        let max = crate::ui::app::help_max_scroll(&app);
+        assert!(max > 0, "small help popup should be scrollable: {max}");
+        app.popup = Some(Popup::Help);
+        app.focus = Focus::Popup;
+        for _ in 0..50 {
+            handle_popup_input(&mut app, &client, key(KeyCode::Char('j')), &mut cfg, logger).await;
+        }
+        assert_eq!(app.help_scroll, max);
+        handle_popup_input(&mut app, &client, key(KeyCode::Char('k')), &mut cfg, logger).await;
+        assert_eq!(app.help_scroll, max - 1);
         std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
     }
 
