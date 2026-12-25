@@ -479,12 +479,13 @@ pub fn custom_cycle_value(id: SettingsId, app: &App) -> bool {
     !def.options.contains(&value.as_str())
 }
 
-fn label_width<'a>(labels: impl Iterator<Item = &'a str>) -> usize {
+fn label_width<'a>(labels: impl Iterator<Item = &'a str>, available: u16) -> usize {
+    let max = available.saturating_sub(10).clamp(12, 32) as usize;
     labels
         .map(|label| label.chars().count())
         .max()
         .unwrap_or(16)
-        .clamp(12, 24)
+        .clamp(12, max)
 }
 
 fn fit_label(label: &str, width: usize) -> String {
@@ -1219,7 +1220,10 @@ pub fn render_settings(
 
     let rows = item_rows(state.section, state.group);
     let current = state.current_id(false);
-    let label_w = label_width(registry::items(state.section, state.group).map(|def| def.label));
+    let label_w = label_width(
+        registry::items(state.section, state.group).map(|def| def.label),
+        content_area.width,
+    );
     let items: Vec<ListItem<'static>> = rows
         .iter()
         .map(|row| match row {
@@ -1273,7 +1277,7 @@ fn render_compact(
     let split =
         Layout::vertical([Constraint::Min(0), Constraint::Length(SETTINGS_FOOTER_H)]).split(inner);
     let content_area = split[0];
-    let label_w = label_width(registry::all().map(|def| def.label));
+    let label_w = label_width(registry::all().map(|def| def.label), content_area.width);
 
     let rows = compact_rows();
     let current = state.current_id(true);
@@ -1343,7 +1347,10 @@ fn render_search(
     let label_w = if matches.is_empty() {
         16
     } else {
-        label_width(matches.iter().map(|id| registry::by_id(*id).label))
+        label_width(
+            matches.iter().map(|id| registry::by_id(*id).label),
+            split[0].width,
+        )
     };
     let items: Vec<ListItem<'static>> = if matches.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
@@ -1916,6 +1923,16 @@ mod tests {
         assert_eq!(s.current_id(false), SettingsId::Warp);
         assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::Warp)));
         assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::WarpImport)));
+    }
+
+    #[test]
+    fn label_width_uses_available_space_and_caps_at_longest_label() {
+        let labels = ["Force remove kill-switch rules"].into_iter();
+        assert_eq!(label_width(labels, 86), 30);
+        let labels = ["Force remove kill-switch rules"].into_iter();
+        assert_eq!(label_width(labels, 70), 30);
+        let labels = ["Force remove kill-switch rules"].into_iter();
+        assert_eq!(label_width(labels, 30), 20);
     }
 
     #[test]
