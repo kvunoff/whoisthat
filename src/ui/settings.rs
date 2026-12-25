@@ -871,16 +871,12 @@ fn render_footer(
     }
 
     if let Some(note) = current.and_then(setting_note) {
-        let text = format!(" ! {note}");
-        let text = truncate_chars(&text, width.saturating_sub(1));
+        let text = truncate_chars(&format!("! {note}"), width.saturating_sub(2));
         f.render_widget(Paragraph::new(format!(" {text}")).style(s_warn()), rows[1]);
     } else if custom {
         let text = "Custom value from config/CLI; Enter cycles presets and replaces it";
-        let text = truncate_chars(text, width.saturating_sub(2));
-        f.render_widget(
-            Paragraph::new(format!(" ! {text}")).style(s_warn()),
-            rows[1],
-        );
+        let text = truncate_chars(&format!("! {text}"), width.saturating_sub(2));
+        f.render_widget(Paragraph::new(format!(" {text}")).style(s_warn()), rows[1]);
     }
     f.render_widget(
         Paragraph::new(default_help)
