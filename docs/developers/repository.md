@@ -55,9 +55,9 @@ whoisthat/
 │   ├── deeplink/       ← wit:// parser, imports, and desktop entry/icon registration (parse, actions, desktop)
 │   ├── launcher.rs     ← `whoisthat run` — systemd-run or whoisthat-runner, foreground/background
 │   ├── terminal.rs     ← Re-exec the TUI in a terminal when launched without a tty
-│   ├── config.rs       ← Config loader (~/.config/whoisthat/config.toml)
+│   ├── config.rs       ← Config loader/writer (~/.config/whoisthat/config.toml): lock, comments/unknown keys, backups and recovery
 │   ├── settings/       ← Shared settings registry (metadata for the TUI and CLI)
-│   │   └── registry.rs ← SettingsId, sections, groups, kinds, sources, CLI keys
+│   │   └── registry.rs ← SettingsId, sections, groups, kinds, sources, CLI keys, descriptions/defaults/options
 │   ├── core_client/    ← IPC client for the Go core (Unix domain socket / TCP)
 │   │   ├── protocol.rs ← All serde types mirroring Go structs
 │   │   ├── connection.rs ← UDS/TCP transport + 4-byte length framing
@@ -69,15 +69,16 @@ whoisthat/
 │       ├── theme.rs    ← Curated color palettes (4 themes: Graphite Dark, Graphite Light, Tokyo Night, Dracula)
 │       ├── settings.rs ← Settings screen
 │       ├── routing/    ← Routing tab, presets catalog, rule form & popup rendering
-│       ├── traffic.rs  ← Time-based traffic history rendered from core snapshots (Braille charts)
+│       ├── traffic.rs  ← Time-based traffic history rendered from core snapshots (Braille or ASCII charts, bytes/bits)
 │       ├── logs.rs     ← Log viewer (live tail + auto-scroll + level filter)
+│       ├── symbols.rs  ← Rendered-buffer ASCII symbol post-pass for the ASCII symbol set
 │       └── uri.rs      ← URI detail parser (VLESS/VMess/Trojan/SS/SOCKS/Hysteria2)
 ├── core/               ← WhoisThat Core (Go VPN engine)
 │   └── core/
 │       ├── main.go     ← Daemon entry point; RaiseAmbientCaps() before everything
 │       ├── go.mod
-│       ├── commands/   ← IPC command handlers (connect, test, groups, subscription, split, network-settings, warp, ...)
-│       ├── structs/    ← Shared data types (mirror of src/core_client/protocol.rs); network.go / warp.go = optional blocks
+│       ├── commands/   ← IPC command handlers (connect, test, groups, subscription, split, network/proxy/memory settings, warp, ...)
+│       ├── structs/    ← Shared data types (mirror of src/core_client/protocol.rs); network.go / memory.go / warp.go = optional blocks
 │       ├── db/         ← Encrypted JSON profile DB (AES-256-GCM) + auto-migration; warp.go = encrypted warp.json
 │       ├── utils/      ← caps.go (RaiseAmbientCaps, CanTun), user.go (UIDs), resolve.go
 │       └── lib/        ← Core libraries
@@ -86,7 +87,7 @@ whoisthat/
 │           ├── logger/      ← Level-filtered log wrapper (rotation configured in main.go)
 │           ├── TCPServer/   ← IPC server + dispatcher (server, framing, auth, command dispatch)
 │           ├── traffic/     ← Traffic meter, Xray StatsService source, bypass counter aggregation
-│           ├── AppConfig/   ← Core configuration, defaults, HWID gen (config, storage, platform, apply)
+│           ├── AppConfig/   ← Core configuration, defaults, HWID gen, proxy-port/memory validation (config, storage, platform, apply)
 │           ├── PortPool/    ← Dynamic port allocator for test/profile instances
 │           ├── crypto/      ← AES-256-GCM encrypt/decrypt for DB files
 │           ├── geo/         ← Auto-download + verify geoip.dat / geosite.dat from v2fly

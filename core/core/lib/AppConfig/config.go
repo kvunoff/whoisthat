@@ -38,7 +38,8 @@ type AppConfig struct {
 	TunMTU        int       `json:"tun-mtu"`
 	// DisableTransparentHugePages sets PR_SET_THP_DISABLE for the core and its
 	// children at startup. False means "do not touch": an inherited setting is
-	// preserved. It is file-only and has no IPC command.
+	// preserved. Changed through set-memory-settings (memory_settings block) or
+	// the config file; applies at core startup.
 	DisableTransparentHugePages bool                  `json:"disable-transparent-huge-pages"`
 	HwidEnabled                 bool                  `json:"hwid-enabled"`
 	Hwid                        string                `json:"hwid"`

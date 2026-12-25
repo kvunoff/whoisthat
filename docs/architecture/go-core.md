@@ -131,6 +131,16 @@ connection changes so two clients cannot race the Xray/TUN transition.
   and `xrayjson.Options`, and the kernel `whoisthattun` interface through
   `tunmode.createTun`. `commands/network-settings.go` writes both fields
   atomically; an older core simply never sends the optional block.
+- `AppConfig` also stores the loopback proxy ports (`socks-port`/`http-port`)
+  and `disable-transparent-huge-pages`. `commands/core-settings.go` implements
+  `set-proxy-ports` (validates both ports are in `1..65535`, differ, and differ
+  from `core-tcp-port`; applied by the next connect or live reload) and
+  `set-memory-settings` (persisted immediately, applied at core startup through
+  `prctl(PR_SET_THP_DISABLE)`), replying request-scoped before broadcasting
+  `application-state`. Load-time sanitization resets invalid ports to the
+  `3090`/`3091` defaults. New cores advertise `proxy-ports` and
+  `memory-settings` in `ipc_features` and expose `memory_settings` alongside the
+  existing `proxy_ports` block.
 - `xraymgr` pins the Xray version, downloads and verifies it, and can adopt an
   exact system binary.
 - `PortPool` leases ephemeral ports to temporary test Xray instances.
@@ -213,6 +223,7 @@ it if the intent is still enabled).
 | Port leasing | `core/core/lib/PortPool/` |
 | Config and storage | `core/core/lib/AppConfig/` |
 | Network settings contract | `core/core/structs/network.go`, `core/core/commands/network-settings.go` |
+| Proxy ports and memory settings | `core/core/structs/memory.go`, `core/core/structs/network.go`, `core/core/commands/core-settings.go` |
 | WARP structs and IPC command | `core/core/structs/warp.go`, `core/core/commands/warp.go`, `core/core/commands/application-state.go` |
 | WARP profile parser and storage | `core/core/lib/warp/`, `core/core/db/warp.go` |
 | WARP Xray chain builder | `core/core/lib/xrayjson/warp.go` |

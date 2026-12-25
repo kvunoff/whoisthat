@@ -250,10 +250,12 @@ cycle presets). Extra local/legacy keys such as `core.*` and
 `settings reset KEY...` writes each key's documented static default through the
 same local/core paths as `settings set` (`settings reset theme tun-mtu`,
 `settings reset warp` sets the saved WARP intent off without deleting the
-profile). Read-only, action, display and dynamic-default keys (for example
-`kill-switch-armed`, `user-agent`, `reset-hwid`, `autostart`, `core-log-level`
-and `core.*`) are rejected with a usage error — set those explicitly.
-`settings reset terminal` restores auto-detection (empty value).
+profile). Read-only keys (`kill-switch-armed`), keys with no static default
+(`user-agent`, `autoconnect-profile`, `core.*`), and action/display rows without
+a CLI key are rejected with a usage error — set those explicitly.
+`settings reset terminal` restores auto-detection (empty value), `settings reset
+core-log-level` restores `inherit TUI` (empty), and `settings reset ip-lookup`
+also resets an incompatible `ip-provider` as described below.
 
 `kill-switch-armed` is read-only: it reports whether the kernel rules are
 actually installed. `--force` is only valid for `kill-switch=false` and removes
@@ -286,8 +288,8 @@ Core-authoritative keys:
 | `anti-dpi.noise.packet` | `N-M` for `rand`, payload otherwise | core |
 | `anti-dpi.noise.delay` | `N-M` (`0..60000` ms) | core |
 | `tun-mtu` | `1280..1500` | core; applies on the next connect |
-| `socks-port` | `1..65535` | core (`set-proxy-ports`); applies on the next connect; must differ from `http-port` and `core-tcp-port` |
-| `http-port` | `1..65535` | core (`set-proxy-ports`); applies on the next connect; must differ from `socks-port` and `core-tcp-port` |
+| `socks-port` | `1..65535` | core (`set-proxy-ports`); applies on the next connect/reload; must differ from `http-port` and `core-tcp-port` |
+| `http-port` | `1..65535` | core (`set-proxy-ports`); applies on the next connect/reload; must differ from `socks-port` and `core-tcp-port` |
 | `disable-transparent-huge-pages` | `true`/`false` | core (`set-memory-settings`); applies after a core restart |
 | `dns-servers` | comma-separated IP addresses | core; applies on the next connect |
 | `warp` | `true`/`false` (also `on`/`off`) | core WARP overlay (`warp.json`, not `config.json`); applies on the next connect |
@@ -342,7 +344,11 @@ When the daemon is offline, `settings list` still prints local keys and marks co
 the eight `anti-dpi.*` keys report `unsupported` and `settings set` exits with an explicit error
 instead of waiting for a reply. The same applies to `tun-mtu` and `dns-servers` when the core
 predates the TUN/DNS settings block: both belong to one `set-network-settings` request, and
-changing one preserves the other. `warp` follows the same `CoreOptional` rule when the core
+changing one preserves the other. `socks-port` and `http-port` require the `proxy-ports` feature;
+`disable-transparent-huge-pages` requires the `memory-settings` feature (the `memory_settings`
+block). On an older core `settings get`/`list` report `unsupported` (exit `0`) and
+`settings set`/`reset` fail immediately with an explicit unsupported error without sending the
+command. `warp` follows the same `CoreOptional` rule when the core
 predates WARP (`application-state.warp` absent): `set`/`toggle` precheck support before sending
 `set-warp` and fail immediately with an `unsupported` error instead of timing out.
 
@@ -569,8 +575,10 @@ whoisthat run -d spotify        # split-tunnel launcher (unchanged)
 
 `whoisthat ip` prints the public IPv4 and IPv6 addresses (visible directly to the configured
 DNS reflector or STUN server). It honours `ip-lookup`/`ip-provider`, waits for both families,
-and reports `unavailable` per family when that lookup fails (`null` in `--json`), for example
-IPv6 on a host without IPv6 connectivity.
+and reports `unavailable` per family when that lookup fails (for example IPv6 on a host without
+IPv6 connectivity). `--json` returns `{"ipv4": "<ip>"|null, "ipv6": "<ip>"|null}` where a
+failed family is `null`. Provider domains and lookup rules live in
+[Configuration Files Reference](/reference/configuration#public-ip-lookup).
 
 `doctor` exits `1` when the report contains failures.
 

@@ -37,6 +37,7 @@ flags:
 | `--from-source` | Build from source instead of downloading the release bundle |
 | `--branch vX.Y.Z` | Build a specific tag or branch (implies `--from-source`) |
 | `--local` | Build from the current checkout (implies `--from-source`) |
+| `--dev` | Build debug-profile binaries for local testing (requires `--from-source`, `--branch` or `--local`) |
 | `--insecure-skip-verify` | Skip release and Xray checksums (dangerous) |
 | `--skip-attestation` | Skip GitHub provenance verification (old/offline releases) |
 | `--uninstall` | Remove unowned binaries, units, desktop entries and icon (data is kept) |
@@ -192,7 +193,9 @@ make install
 
 For a faster test build, use the debug profile (`make DEV=1 install`, alias
 `make install-dev`, or `./install.sh --local --dev`); release installs keep the
-default optimized build.
+default optimized build. Installed dev binaries live in `/usr/bin` and still
+run update checks; see [Configuration Files Reference](/reference/configuration)
+for the dev-build rules.
 
 `make install` installs the client, core and runner, applies the capabilities
 and adds your user to the allowlist. If you build by hand, remember that a new

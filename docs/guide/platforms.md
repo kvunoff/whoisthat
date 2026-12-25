@@ -45,7 +45,7 @@ shows `unavailable`.
 
 ### Unit file
 
-When you toggle **Autostart** in Settings (or run
+When you enable or change **Autostart** in Settings (or run
 `whoisthat autostart enable --backend systemd`; the legacy
 `whoisthat systemd enable` and `whoisthat --systemd-on` aliases still work),
 WhoisThat generates and enables the following unit file. The `ExecStart` path is
@@ -95,7 +95,7 @@ sudo loginctl enable-linger $USER
 ```
 
 ::: tip Automated by the TUI
-When toggling **Autostart** in the TUI Settings tab, WhoisThat checks linger
+When enabling or changing **Autostart** in the TUI Settings tab, WhoisThat checks linger
 status and prompts for polkit authentication to run `loginctl enable-linger` if
 required.
 :::

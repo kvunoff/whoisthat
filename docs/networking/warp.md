@@ -310,9 +310,9 @@ In the TUI, open **Settings → Network → WARP**:
   the current session until reconnect.
 
 The WARP row shows `active`/pending states and the exact values are documented
-in [Settings](/usage/settings#warp). When the row shows `(saved, applies on next
-connect)` (`pending` is true), reconnect with `whoisthat connect` for the change
-to take effect.
+in [Settings](/usage/settings#warp). When the row appends ` · pending reconnect`
+(or ` · off after reconnect` while disabling a live session; `pending` is true),
+reconnect with `whoisthat connect` for the change to take effect.
 
 Check `whoisthat warp status` for `enabled`, `active`, `pending`, `configured`,
 `endpoint`, `addresses`, `mtu` and `error` (or `--json` for a `WarpState` object).
