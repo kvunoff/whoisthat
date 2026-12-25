@@ -79,8 +79,9 @@ pub(crate) async fn handle_core_event(
             app.apply_state(*s);
             // Cold start: the core's snapshot already carries current rates,
             // so the header and chart do not wait for the next 1 Hz frame.
-            if let Some(t) = traffic {
-                app.traffic_history.push(&t);
+            if let Some(t) = traffic
+                && app.traffic_history.push_snapshot(&t)
+            {
                 app.traffic_stats = t;
             }
             // Do not push recovered/daemon values into the offline cache while
@@ -275,8 +276,9 @@ pub(crate) async fn handle_core_event(
         }
 
         CoreEvent::TrafficSample(ts) => {
-            app.traffic_history.push(&ts);
-            app.traffic_stats = ts;
+            if app.traffic_history.push(&ts) {
+                app.traffic_stats = ts;
+            }
         }
 
         CoreEvent::Disconnected => {

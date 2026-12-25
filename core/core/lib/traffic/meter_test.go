@@ -188,6 +188,29 @@ func TestMeterBypassFirstSuccessAfterFailure(t *testing.T) {
 	}
 }
 
+func TestMeterTimestampStaysMonotonic(t *testing.T) {
+	src := &fakeSource{c: counters(0, 0)}
+	m, out := testMeter(src)
+	base := time.Unix(1000, 0)
+	m.emitAt(base, true)
+	first := <-out
+	m.emitAt(base.Add(-time.Second), true)
+	second := <-out
+	if second.TimestampMs <= first.TimestampMs {
+		t.Fatalf("timestamp did not strictly advance: first=%d second=%d", first.TimestampMs, second.TimestampMs)
+	}
+	m.emitAt(base.Add(time.Second), true)
+	third := <-out
+	if third.TimestampMs <= second.TimestampMs {
+		t.Fatalf("timestamp did not strictly advance: second=%d third=%d", second.TimestampMs, third.TimestampMs)
+	}
+	m.emitAt(base, true) // same timestamp as the first sample must still advance
+	fourth := <-out
+	if fourth.TimestampMs <= third.TimestampMs {
+		t.Fatalf("repeated timestamp did not advance: third=%d fourth=%d", third.TimestampMs, fourth.TimestampMs)
+	}
+}
+
 func TestMeterStopEmitsDisconnected(t *testing.T) {
 	src := &fakeSource{c: counters(0, 0)}
 	m, out := testMeter(src)
