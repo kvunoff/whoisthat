@@ -27,7 +27,7 @@ whoisthat logs clear --yes
 * **Sources**: the tab shows the core log by default. Press <kbd>s</kbd> to switch to the TUI log and back. Both files use the same line format. From the CLI, `--source core|tui` selects the file (`--tui` is still accepted as an alias).
 * **Search (<kbd>/</kbd>)**: filters the current file by a case-insensitive substring while you type. <kbd>Enter</kbd> keeps the filter, <kbd>Esc</kbd> clears it. Search combines with the level filter and survives a source switch.
 * **Clear (<kbd>c</kbd>)**: after confirmation, truncates the current source and removes its rotated backup (and `core-crash.log` when the source is core).
-* **Live Auto-Scroll**: as new lines arrive the viewer tails the file; auto-scroll pauses when you scroll up and resumes at the bottom.
+* **Live Auto-Scroll**: as new lines arrive the viewer tails the file; auto-scroll pauses when you scroll up and resumes at the bottom. The initial filter, source and auto-scroll state are configured in **Settings → Logging → Log viewer** (`logs-default-level`, `logs-default-source`, `logs-autoscroll`).
 * **Scroll Pausing & Navigation**: <kbd>j</kbd>/<kbd>k</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd> scroll line by line, <kbd>Ctrl+U</kbd>/<kbd>Ctrl+D</kbd> by half a page, <kbd>g</kbd> jumps to the top, <kbd>G</kbd> to the bottom.
 * **Level Filtering (<kbd>f</kbd>)**: cycles
   `ALL → ERROR+ → WARN+ → INFO+ → DEBUG+ → TRACE+ → ALL`.

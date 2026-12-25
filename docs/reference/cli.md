@@ -302,6 +302,14 @@ Local keys (`config.toml`):
 | `log-level` | `error`/`warn`/`info`/`debug`/`trace` |
 | `core-log-level` | empty (inherit) or `error`/`warn`/`info`/`debug`/`trace` |
 | `terminal` | terminal command for the desktop launcher (empty = auto) |
+| `startup-tab` | `profiles`/`routing`/`traffic`/`logs`/`settings`/`last` |
+| `symbols` | `unicode`/`ascii` |
+| `mouse` | `true`/`false` (takes effect after TUI restart) |
+| `traffic-units` | `bytes`/`bits` |
+| `traffic-window` | integer `30..600` seconds (TUI cycles 60/120/300) |
+| `logs-default-level` | `all`/`error`/`warn`/`info`/`debug`/`trace` |
+| `logs-default-source` | `core`/`tui` |
+| `logs-autoscroll` | `true`/`false` |
 | `test-method` | `tcp`/`http-get`/`http-head` |
 | `check-updates` | `true`/`false` |
 | `core.host` | host |

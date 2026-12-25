@@ -78,6 +78,18 @@ pub(super) fn save_settings_location(app: &App, cfg: &mut config::AppConfig) {
     }
 }
 
+/// Persist the currently active tab for `startup-tab = last`.
+pub(crate) fn save_last_tab(app: &App, cfg: &mut config::AppConfig) {
+    let tab = app.tab.as_str().to_string();
+    if cfg.last_tab == tab {
+        return;
+    }
+    match config::update_config(move |c| c.last_tab = tab.clone()) {
+        Ok(updated) => *cfg = updated,
+        Err(e) => log::warn!("failed to save last tab: {e}"),
+    }
+}
+
 fn unsupported_optional(app: &mut App, def: &SettingDef) -> bool {
     if def.source != Source::CoreOptional {
         return false;
@@ -320,6 +332,31 @@ async fn apply_toggle(
                 }
             }
         }
+        SettingsId::Mouse => {
+            let enabled = !app.mouse_enabled;
+            if persist(app, cfg, |c| c.mouse = enabled) {
+                app.mouse_enabled = enabled;
+                app.msg(format!(
+                    "Mouse support: {} (restart TUI to apply)",
+                    if enabled { "on" } else { "off" }
+                ));
+            }
+        }
+        SettingsId::LogsAutoScroll => {
+            let enabled = !app.logs_autoscroll;
+            if persist(app, cfg, |c| c.logs_autoscroll = enabled) {
+                app.logs_autoscroll = enabled;
+                app.logs_state.apply_defaults(
+                    &app.logs_default_level,
+                    &app.logs_default_source,
+                    app.logs_autoscroll,
+                );
+                app.msg(format!(
+                    "Log auto-scroll: {}",
+                    if enabled { "on" } else { "off" }
+                ));
+            }
+        }
         _ => unreachable!("non-toggle id in apply_toggle"),
     }
 }
@@ -373,6 +410,91 @@ async fn apply_cycle(
                 .await
             {
                 app.msg(format!("Error: {e}"));
+            }
+        }
+        SettingsId::TrafficUnits => {
+            let opts = ["bytes", "bits"];
+            let cur = opts
+                .iter()
+                .position(|o| *o == app.traffic_units.as_str())
+                .unwrap_or(0);
+            let next = opts[(cur + 1) % opts.len()].to_string();
+            if persist(app, cfg, |c| c.traffic_units = next.clone()) {
+                app.traffic_units = next.clone();
+                crate::ui::app::set_traffic_bits(next == "bits");
+                app.msg(format!("Traffic units: {next}"));
+            }
+        }
+        SettingsId::TrafficWindow => {
+            let opts = [60u32, 120, 300];
+            let cur = opts
+                .iter()
+                .position(|v| *v == app.traffic_window_secs)
+                .unwrap_or(0);
+            let next = opts[(cur + 1) % opts.len()];
+            if persist(app, cfg, |c| c.traffic_window = next) {
+                app.traffic_window_secs = next;
+                app.traffic_history.resize_window(next as usize);
+                app.msg(format!("Traffic window: {next}s"));
+            }
+        }
+        SettingsId::LogsDefaultLevel => {
+            let opts = ["all", "error", "warn", "info", "debug", "trace"];
+            let cur = opts
+                .iter()
+                .position(|o| *o == app.logs_default_level.as_str())
+                .unwrap_or(0);
+            let next = opts[(cur + 1) % opts.len()].to_string();
+            if persist(app, cfg, |c| c.logs_default_level = next.clone()) {
+                app.logs_default_level = next.clone();
+                app.logs_state.apply_defaults(
+                    &app.logs_default_level,
+                    &app.logs_default_source,
+                    app.logs_autoscroll,
+                );
+                app.msg(format!("Default log level: {next}"));
+            }
+        }
+        SettingsId::LogsDefaultSource => {
+            let opts = ["core", "tui"];
+            let cur = opts
+                .iter()
+                .position(|o| *o == app.logs_default_source.as_str())
+                .unwrap_or(0);
+            let next = opts[(cur + 1) % opts.len()].to_string();
+            if persist(app, cfg, |c| c.logs_default_source = next.clone()) {
+                app.logs_default_source = next.clone();
+                app.logs_state.apply_defaults(
+                    &app.logs_default_level,
+                    &app.logs_default_source,
+                    app.logs_autoscroll,
+                );
+                app.msg(format!("Default log source: {next}"));
+            }
+        }
+        SettingsId::StartupTab => {
+            let opts = ["profiles", "routing", "traffic", "logs", "settings", "last"];
+            let cur = opts
+                .iter()
+                .position(|o| *o == app.startup_tab.as_str())
+                .unwrap_or(0);
+            let next = opts[(cur + 1) % opts.len()].to_string();
+            if persist(app, cfg, |c| c.startup_tab = next.clone()) {
+                app.startup_tab = next.clone();
+                app.msg(format!("Startup tab: {next}"));
+            }
+        }
+        SettingsId::Symbols => {
+            let opts = ["unicode", "ascii"];
+            let cur = opts
+                .iter()
+                .position(|o| *o == app.symbols.as_str())
+                .unwrap_or(0);
+            let next = opts[(cur + 1) % opts.len()].to_string();
+            if persist(app, cfg, |c| c.symbols = next.clone()) {
+                app.symbols = next.clone();
+                crate::ui::symbols::set_ascii(next == "ascii");
+                app.msg(format!("Symbol set: {next}"));
             }
         }
         SettingsId::CoreLogLevel => {

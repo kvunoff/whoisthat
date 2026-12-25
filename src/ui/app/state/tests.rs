@@ -329,6 +329,9 @@ fn test_tab_index_conversions() {
     app.tab = ActiveTab::Settings;
     assert_eq!(app.tab_index(), 4);
     assert_eq!(App::tab_from_index(4), ActiveTab::Settings);
+    assert_eq!(ActiveTab::Settings.as_str(), "settings");
+    assert_eq!(ActiveTab::parse("traffic"), Some(ActiveTab::Traffic));
+    assert_eq!(ActiveTab::parse("bogus"), None);
 }
 
 #[test]

@@ -85,6 +85,31 @@ pub struct AppConfig {
     pub last_settings_group: String,
     #[serde(default)]
     pub last_settings_expanded: Vec<String>,
+    /// Tab shown on startup: profiles|routing|traffic|logs|settings|last.
+    #[serde(default = "default_startup_tab")]
+    pub startup_tab: String,
+    /// Last active tab (service field, used when startup_tab = "last").
+    #[serde(default)]
+    pub last_tab: String,
+    /// Traffic display units: bytes|bits.
+    #[serde(default = "default_traffic_units")]
+    pub traffic_units: String,
+    /// Traffic chart window in seconds (TUI presets 60/120/300; CLI 30..600).
+    #[serde(default = "default_traffic_window")]
+    pub traffic_window: u32,
+    /// Default Logs view filter/source/auto-scroll at startup.
+    #[serde(default = "default_logs_level")]
+    pub logs_default_level: String,
+    #[serde(default = "default_logs_source")]
+    pub logs_default_source: String,
+    #[serde(default = "default_true")]
+    pub logs_autoscroll: bool,
+    /// UI symbol set: unicode|ascii.
+    #[serde(default = "default_symbols")]
+    pub symbols: String,
+    /// Capture the mouse in the TUI (takes effect after restart).
+    #[serde(default = "default_true")]
+    pub mouse: bool,
 }
 
 fn default_core_tcp_port() -> u16 {
@@ -120,6 +145,24 @@ fn default_test_samples() -> i32 {
 fn default_test_endpoint() -> String {
     "https://cp.cloudflare.com/generate_204".into()
 }
+fn default_startup_tab() -> String {
+    "profiles".into()
+}
+fn default_traffic_units() -> String {
+    "bytes".into()
+}
+fn default_traffic_window() -> u32 {
+    60
+}
+fn default_logs_level() -> String {
+    "all".into()
+}
+fn default_logs_source() -> String {
+    "core".into()
+}
+fn default_symbols() -> String {
+    "unicode".into()
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -154,6 +197,15 @@ impl Default for AppConfig {
             last_settings_section: String::new(),
             last_settings_group: String::new(),
             last_settings_expanded: Vec::new(),
+            startup_tab: default_startup_tab(),
+            last_tab: String::new(),
+            traffic_units: default_traffic_units(),
+            traffic_window: default_traffic_window(),
+            logs_default_level: default_logs_level(),
+            logs_default_source: default_logs_source(),
+            logs_autoscroll: true,
+            symbols: default_symbols(),
+            mouse: true,
         }
     }
 }

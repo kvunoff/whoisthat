@@ -402,6 +402,14 @@ pub fn raw_value_for(id: SettingsId, app: &App) -> Option<String> {
         SettingsId::CheckUpdates => b(app.check_updates),
         SettingsId::Terminal => app.terminal.clone(),
         SettingsId::CoreLogLevel => app.core_log_level.clone(),
+        SettingsId::StartupTab => app.startup_tab.clone(),
+        SettingsId::Symbols => app.symbols.clone(),
+        SettingsId::Mouse => b(app.mouse_enabled),
+        SettingsId::TrafficUnits => app.traffic_units.clone(),
+        SettingsId::TrafficWindow => app.traffic_window_secs.to_string(),
+        SettingsId::LogsDefaultLevel => app.logs_default_level.clone(),
+        SettingsId::LogsDefaultSource => app.logs_default_source.clone(),
+        SettingsId::LogsAutoScroll => b(app.logs_autoscroll),
         SettingsId::FragmentEnabled => b(app.anti_dpi.as_ref()?.fragment.enabled),
         SettingsId::FragmentPackets => app.anti_dpi.as_ref()?.fragment.packets.clone(),
         SettingsId::FragmentLength => app.anti_dpi.as_ref()?.fragment.length.clone(),
@@ -576,6 +584,14 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
             }
         }
         SettingsId::Terminal => app.terminal.clone(),
+        SettingsId::StartupTab => app.startup_tab.clone(),
+        SettingsId::Symbols => app.symbols.clone(),
+        SettingsId::Mouse => on_off(app.mouse_enabled),
+        SettingsId::TrafficUnits => app.traffic_units.clone(),
+        SettingsId::TrafficWindow => format!("{}s", app.traffic_window_secs),
+        SettingsId::LogsDefaultLevel => app.logs_default_level.clone(),
+        SettingsId::LogsDefaultSource => app.logs_default_source.clone(),
+        SettingsId::LogsAutoScroll => on_off(app.logs_autoscroll),
         SettingsId::CoreLogLevel => {
             if app.core_log_level.is_empty() {
                 format!("{} (inherit TUI)", app.log_level)
@@ -742,6 +758,8 @@ fn setting_note(id: SettingsId) -> Option<&'static str> {
         SettingsId::DisableThp => {
             Some("Applies after core restart; changes THP inheritance for the core and children")
         }
+        SettingsId::Mouse => Some("Takes effect after restarting the TUI"),
+        SettingsId::LogsAutoScroll => Some("Applied when the Logs tab is opened or reloaded"),
         SettingsId::KillSwitch => Some("Blocks non-VPN traffic and stays armed after disconnect"),
         SettingsId::ForceKillSwitch => {
             Some("Removes firewall rules even when their state cannot be verified")

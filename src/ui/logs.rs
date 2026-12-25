@@ -29,6 +29,18 @@ pub enum LogFilter {
 }
 
 impl LogFilter {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "all" => Some(LogFilter::All),
+            "error" => Some(LogFilter::Error),
+            "warn" => Some(LogFilter::Warn),
+            "info" => Some(LogFilter::Info),
+            "debug" => Some(LogFilter::Debug),
+            "trace" => Some(LogFilter::Trace),
+            _ => None,
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             LogFilter::All => LogFilter::Error,
@@ -70,6 +82,14 @@ pub enum LogSource {
 }
 
 impl LogSource {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "core" => Some(LogSource::Core),
+            "tui" => Some(LogSource::Tui),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             LogSource::Core => "core",
@@ -162,6 +182,19 @@ impl LogsState {
         };
         state.scroll = state.max_scroll();
         state
+    }
+
+    /// Apply the configured default filter/source/auto-scroll. Used at startup
+    /// and when a Logs default setting changes.
+    pub fn apply_defaults(&mut self, level: &str, source: &str, auto_scroll: bool) {
+        self.filter = LogFilter::parse(level).unwrap_or(LogFilter::All);
+        let next_source = LogSource::parse(source).unwrap_or(LogSource::Core);
+        if next_source != self.source {
+            self.source = next_source;
+            self.reload();
+        }
+        self.auto_scroll = auto_scroll;
+        self.scroll = if auto_scroll { self.max_scroll() } else { 0 };
     }
 
     pub fn cycle_filter(&mut self) {

@@ -776,6 +776,18 @@ fn apply_local(cfg: &mut config::AppConfig, key: &str, value: &str) -> Result<()
             cfg.core_log_level = value.to_string();
         }
         "terminal" => cfg.terminal = value.trim().to_string(),
+        "startup-tab" => cfg.startup_tab = value.to_string(),
+        "symbols" => cfg.symbols = value.to_string(),
+        "mouse" => cfg.mouse = parse_bool(value)?,
+        "traffic-units" => cfg.traffic_units = value.to_string(),
+        "traffic-window" => {
+            cfg.traffic_window = value
+                .parse::<u32>()
+                .map_err(|_| CliError::Usage("traffic-window must be an integer".into()))?
+        }
+        "logs-default-level" => cfg.logs_default_level = value.to_string(),
+        "logs-default-source" => cfg.logs_default_source = value.to_string(),
+        "logs-autoscroll" => cfg.logs_autoscroll = parse_bool(value)?,
         "check-updates" => cfg.check_updates = parse_bool(value)?,
         "test-method" => {
             if !matches!(value, "tcp" | "http-get" | "http-head") {
@@ -806,6 +818,8 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
         | "log-enabled"
         | "check-updates"
         | "core.use-tcp"
+        | "mouse"
+        | "logs-autoscroll"
         | "anti-dpi.fragment.enabled"
         | "anti-dpi.noise.enabled"
         | "disable-transparent-huge-pages"
@@ -869,6 +883,45 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
             if !value.is_empty() && !matches!(value, "error" | "warn" | "info" | "debug" | "trace")
             {
                 return Err(CliError::Usage(format!("invalid log level '{value}'")));
+            }
+        }
+        "startup-tab" => {
+            if !matches!(
+                value,
+                "profiles" | "routing" | "traffic" | "logs" | "settings" | "last"
+            ) {
+                return Err(CliError::Usage(format!(
+                    "startup-tab must be profiles|routing|traffic|logs|settings|last, got '{value}'"
+                )));
+            }
+        }
+        "symbols" => {
+            if !matches!(value, "unicode" | "ascii") {
+                return Err(CliError::Usage(format!(
+                    "symbols must be unicode|ascii, got '{value}'"
+                )));
+            }
+        }
+        "traffic-units" => {
+            if !matches!(value, "bytes" | "bits") {
+                return Err(CliError::Usage(format!(
+                    "traffic-units must be bytes|bits, got '{value}'"
+                )));
+            }
+        }
+        "traffic-window" => validate_int(value, 30, 600, key)?,
+        "logs-default-level" => {
+            if !matches!(value, "all" | "error" | "warn" | "info" | "debug" | "trace") {
+                return Err(CliError::Usage(format!(
+                    "invalid default log level '{value}'"
+                )));
+            }
+        }
+        "logs-default-source" => {
+            if !matches!(value, "core" | "tui") {
+                return Err(CliError::Usage(format!(
+                    "logs-default-source must be core|tui, got '{value}'"
+                )));
             }
         }
         "test-method" => {
@@ -961,6 +1014,8 @@ fn is_bool_key(key: &str) -> bool {
             | "log-enabled"
             | "check-updates"
             | "core.use-tcp"
+            | "mouse"
+            | "logs-autoscroll"
             | "anti-dpi.fragment.enabled"
             | "anti-dpi.noise.enabled"
             | "disable-transparent-huge-pages"
@@ -976,6 +1031,14 @@ fn local_value(cfg: &config::AppConfig, key: &str) -> Option<Value> {
         "log-level" => json!(cfg.log_level),
         "core-log-level" => json!(cfg.core_log_level),
         "terminal" => json!(cfg.terminal),
+        "startup-tab" => json!(cfg.startup_tab),
+        "symbols" => json!(cfg.symbols),
+        "mouse" => json!(cfg.mouse),
+        "traffic-units" => json!(cfg.traffic_units),
+        "traffic-window" => json!(cfg.traffic_window),
+        "logs-default-level" => json!(cfg.logs_default_level),
+        "logs-default-source" => json!(cfg.logs_default_source),
+        "logs-autoscroll" => json!(cfg.logs_autoscroll),
         "test-method" => json!(cfg.test_method),
         "check-updates" => json!(cfg.check_updates),
         "core.host" => json!(cfg.core_host),
@@ -1309,6 +1372,14 @@ mod tests {
             "log-level",
             "core-log-level",
             "terminal",
+            "startup-tab",
+            "symbols",
+            "mouse",
+            "traffic-units",
+            "traffic-window",
+            "logs-default-level",
+            "logs-default-source",
+            "logs-autoscroll",
             "test-method",
             "check-updates",
             "core.host",
@@ -1343,6 +1414,21 @@ mod tests {
         assert!(validate("disable-transparent-huge-pages", "on").is_ok());
         assert!(validate("disable-transparent-huge-pages", "nope").is_err());
         assert!(is_bool_key("disable-transparent-huge-pages"));
+        assert!(validate("startup-tab", "last").is_ok());
+        assert!(validate("startup-tab", "bogus").is_err());
+        assert!(validate("symbols", "ascii").is_ok());
+        assert!(validate("symbols", "emoji").is_err());
+        assert!(validate("traffic-units", "bits").is_ok());
+        assert!(validate("traffic-units", "kb").is_err());
+        assert!(validate("traffic-window", "120").is_ok());
+        assert!(validate("traffic-window", "10").is_err());
+        assert!(validate("logs-default-level", "warn").is_ok());
+        assert!(validate("logs-default-level", "fatal").is_err());
+        assert!(validate("logs-default-source", "tui").is_ok());
+        assert!(validate("logs-default-source", "other").is_err());
+        assert!(validate("mouse", "off").is_ok());
+        assert!(is_bool_key("mouse"));
+        assert!(is_bool_key("logs-autoscroll"));
     }
 
     #[test]

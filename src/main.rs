@@ -285,9 +285,18 @@ async fn main() -> io::Result<()> {
     );
     let _ = client.get_routing(0).await;
 
+    ui::symbols::set_ascii(cfg.symbols == "ascii");
+    ui::app::set_traffic_bits(cfg.traffic_units == "bits");
+    ui::traffic::set_window_secs(cfg.traffic_window as usize);
+    let mouse_capture = cfg.mouse;
+
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    if mouse_capture {
+        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    } else {
+        execute!(stdout, EnterAlternateScreen)?;
+    }
     let backend = CrosstermBackend::new(stdout);
     let mut term = ratatui::Terminal::new(backend)?;
 
@@ -314,6 +323,25 @@ async fn main() -> io::Result<()> {
     app.core_log_level = cfg.core_log_level.clone();
     app.terminal = cfg.terminal.clone();
     app.skipped_version = cfg.skipped_version.clone();
+    app.startup_tab = cfg.startup_tab.clone();
+    app.traffic_units = cfg.traffic_units.clone();
+    app.traffic_window_secs = cfg.traffic_window;
+    app.logs_default_level = cfg.logs_default_level.clone();
+    app.logs_default_source = cfg.logs_default_source.clone();
+    app.logs_autoscroll = cfg.logs_autoscroll;
+    app.symbols = cfg.symbols.clone();
+    app.mouse_enabled = cfg.mouse;
+    app.logs_state.apply_defaults(
+        &cfg.logs_default_level,
+        &cfg.logs_default_source,
+        cfg.logs_autoscroll,
+    );
+    let startup_name = if cfg.startup_tab == "last" {
+        cfg.last_tab.as_str()
+    } else {
+        cfg.startup_tab.as_str()
+    };
+    app.switch_tab(ui::app::ActiveTab::parse(startup_name).unwrap_or(ui::app::ActiveTab::Profiles));
     app.settings_state.restore(
         &cfg.last_settings_section,
         &cfg.last_settings_group,
@@ -428,11 +456,16 @@ async fn main() -> io::Result<()> {
     if let Err(e) = disable_raw_mode() {
         log::error!("disable_raw_mode: {e}");
     }
-    if let Err(e) = execute!(
-        term.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    ) {
+    let leave = if mouse_capture {
+        execute!(
+            term.backend_mut(),
+            LeaveAlternateScreen,
+            DisableMouseCapture
+        )
+    } else {
+        execute!(term.backend_mut(), LeaveAlternateScreen)
+    };
+    if let Err(e) = leave {
         log::error!("LeaveAlternateScreen: {e}");
     }
     if let Err(e) = term.show_cursor() {

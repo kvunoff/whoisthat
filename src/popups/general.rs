@@ -27,6 +27,23 @@ fn apply_restored_config(
     app.core_log_level = cfg.core_log_level.clone();
     app.terminal = cfg.terminal.clone();
     app.skipped_version = cfg.skipped_version.clone();
+    app.startup_tab = cfg.startup_tab.clone();
+    app.traffic_units = cfg.traffic_units.clone();
+    app.traffic_window_secs = cfg.traffic_window;
+    app.logs_default_level = cfg.logs_default_level.clone();
+    app.logs_default_source = cfg.logs_default_source.clone();
+    app.logs_autoscroll = cfg.logs_autoscroll;
+    app.symbols = cfg.symbols.clone();
+    app.mouse_enabled = cfg.mouse;
+    crate::ui::symbols::set_ascii(cfg.symbols == "ascii");
+    crate::ui::app::set_traffic_bits(cfg.traffic_units == "bits");
+    app.traffic_history
+        .resize_window(cfg.traffic_window as usize);
+    app.logs_state.apply_defaults(
+        &cfg.logs_default_level,
+        &cfg.logs_default_source,
+        cfg.logs_autoscroll,
+    );
     app.test_method = cfg.test_method.clone();
     app.tun_name = cfg.tun_name.clone();
     app.kill_switch_enabled = cfg.kill_switch_enabled;
@@ -70,6 +87,7 @@ pub(crate) async fn handle_popup_input(
             KeyCode::Enter => {
                 let target = App::tab_from_index(cursor);
                 app.switch_tab(target);
+                crate::input::settings::save_last_tab(app, cfg);
                 app.popup = None;
                 if target == ActiveTab::Routing {
                     app.routing_popup = None;
@@ -80,10 +98,12 @@ pub(crate) async fn handle_popup_input(
             }
             KeyCode::Char('1') => {
                 app.switch_tab(ActiveTab::Profiles);
+                crate::input::settings::save_last_tab(app, cfg);
                 app.popup = None;
             }
             KeyCode::Char('2') | KeyCode::Char('r') => {
                 app.switch_tab(ActiveTab::Routing);
+                crate::input::settings::save_last_tab(app, cfg);
                 app.popup = None;
                 app.routing_popup = None;
                 app.sync_routing_group_to_connected();
@@ -92,14 +112,17 @@ pub(crate) async fn handle_popup_input(
             }
             KeyCode::Char('3') | KeyCode::Char('m') => {
                 app.switch_tab(ActiveTab::Traffic);
+                crate::input::settings::save_last_tab(app, cfg);
                 app.popup = None;
             }
             KeyCode::Char('4') | KeyCode::Char('l') => {
                 app.switch_tab(ActiveTab::Logs);
+                crate::input::settings::save_last_tab(app, cfg);
                 app.popup = None;
             }
             KeyCode::Char('5') | KeyCode::Char('s') => {
                 app.switch_tab(ActiveTab::Settings);
+                crate::input::settings::save_last_tab(app, cfg);
                 app.popup = None;
             }
             _ => {

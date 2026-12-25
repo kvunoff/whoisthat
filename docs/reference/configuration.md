@@ -96,6 +96,25 @@ last_settings_section = ""
 last_settings_group = ""
 last_settings_expanded = []
 
+# Tab shown on startup: profiles, routing, traffic, logs, settings or last.
+# With "last", last_tab (service field) is used; invalid values fall back to profiles.
+startup_tab = "profiles"
+last_tab = ""
+
+# Traffic display units (bytes|bits) and chart window in seconds
+# (TUI presets 60/120/300; CLI/config accept 30..600).
+traffic_units = "bytes"
+traffic_window = 60
+
+# Initial Logs tab filter/source/auto-scroll.
+logs_default_level = "all"   # all, error, warn, info, debug, trace
+logs_default_source = "core" # core, tui
+logs_autoscroll = true
+
+# UI symbol set (unicode|ascii) and mouse capture (mouse takes effect after restart).
+symbols = "unicode"
+mouse = true
+
 # Interface name for TUN adapter (mirrors core configuration)
 tun_name = "whoisthattun"
 
@@ -262,7 +281,7 @@ IPC; local keys are written to `config.toml`.
 | `test.concurrency`, `test.timeout`, `test.samples`, `test.endpoint`, `test.auto-on-subscribe` | core (`config.json` → `test-config`) | sanitized by the daemon; the CLI re-reads state afterwards |
 | `anti-dpi.fragment.enabled`, `anti-dpi.fragment.packets`, `anti-dpi.fragment.length`, `anti-dpi.fragment.interval`, `anti-dpi.noise.enabled`, `anti-dpi.noise.type`, `anti-dpi.noise.packet`, `anti-dpi.noise.delay` | core (`config.json` → `anti-dpi`) | applies on the next connect; `noise.packet` depends on `noise.type`; sanitized by the daemon |
 | `warp` | core (`application-state.warp` / `set-warp`, saved in encrypted `db/warp.json` — **not** in `config.json` or `config.toml`) | `CoreOptional` boolean (`true`/`false`, `on`/`off`); applies on the next connect. `set`/`toggle` fail with an `unsupported` error on a core without WARP while `get` prints `"unsupported"` (exit `0`); `get`/`toggle` fail when `warp.error` is non-empty. Profile import/deletion/status: `whoisthat warp` ([CLI Reference](/reference/cli#cloudflare-warp)). |
-| `theme`, `show-ip`, `log-enabled`, `log-level`, `core-log-level`, `terminal`, `test-method` | TUI (`config.toml`) | `core-log-level` empty inherits `log-level`; `terminal` empty auto-detects |
+| `theme`, `show-ip`, `log-enabled`, `log-level`, `core-log-level`, `terminal`, `startup-tab`, `symbols`, `mouse`, `traffic-units`, `traffic-window`, `logs-default-level`, `logs-default-source`, `logs-autoscroll`, `test-method` | TUI (`config.toml`) | `core-log-level` empty inherits `log-level`; `terminal` empty auto-detects; `mouse` applies after restart |
 | `core.host`, `core.port`, `core.use-tcp`, `core.socket` | TUI (`config.toml`) | affects the next CLI/TUI connection |
 
 ```bash

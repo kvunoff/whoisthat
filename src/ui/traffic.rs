@@ -12,20 +12,34 @@ use crate::ui::app::format_bytes;
 use crate::ui::theme::*;
 
 const DEFAULT_HISTORY_LEN: usize = 60;
+const MIN_WINDOW_SECS: usize = 30;
+const MAX_WINDOW_SECS: usize = 600;
+
+static WINDOW_SECS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DEFAULT_HISTORY_LEN);
+
+pub fn set_window_secs(secs: usize) {
+    WINDOW_SECS.store(
+        secs.clamp(MIN_WINDOW_SECS, MAX_WINDOW_SECS),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub fn window_secs() -> usize {
+    WINDOW_SECS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct TrafficPoint {
     /// Core sample time (ms). The chart is positioned by time, not by frame
     /// count, so a dropped broadcast shows as a gap instead of stretching the
-    /// whole 60-second window.
+    /// whole configured window (default 60 seconds).
     pub timestamp_ms: i64,
     pub proxy_down: f64,
     pub proxy_up: f64,
     pub direct_down: f64,
     pub direct_up: f64,
 }
-
-const WINDOW_MS: i64 = 60_000;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -70,12 +84,11 @@ impl Default for TrafficHistory {
 
 impl TrafficHistory {
     pub fn new() -> Self {
-        let mut history = VecDeque::with_capacity(DEFAULT_HISTORY_LEN);
+        let len = window_secs();
+        let mut history = VecDeque::with_capacity(len);
         let now = now_ms();
-        for i in 0..DEFAULT_HISTORY_LEN {
-            history.push_back(zero_point(
-                now - (DEFAULT_HISTORY_LEN as i64 - 1 - i as i64) * 1000,
-            ));
+        for i in 0..len {
+            history.push_back(zero_point(now - (len as i64 - 1 - i as i64) * 1000));
         }
         Self {
             history,
@@ -85,9 +98,33 @@ impl TrafficHistory {
             total_direct_up: 0,
             peak_down: 0.0,
             peak_up: 0.0,
-            max_history: DEFAULT_HISTORY_LEN,
+            max_history: len,
             session_id: String::new(),
         }
+    }
+
+    /// Grow/shrink the visible history window, keeping the newest points.
+    pub fn resize_window(&mut self, secs: usize) {
+        let target = secs.clamp(MIN_WINDOW_SECS, MAX_WINDOW_SECS);
+        if target == self.max_history {
+            return;
+        }
+        if target < self.max_history {
+            while self.history.len() > target {
+                self.history.pop_front();
+            }
+        } else {
+            let oldest = self
+                .history
+                .front()
+                .map(|p| p.timestamp_ms)
+                .unwrap_or_else(now_ms);
+            for i in 1..=(target.saturating_sub(self.history.len())) {
+                let ts = oldest.saturating_sub(i as i64 * 1000);
+                self.history.push_front(zero_point(ts));
+            }
+        }
+        self.max_history = target;
     }
 
     /// Apply a core snapshot. Rates feed the chart; cumulative totals are read
@@ -127,9 +164,10 @@ impl TrafficHistory {
 
     fn push_point(&mut self, point: TrafficPoint) {
         self.history.push_back(point);
-        // Drop samples outside the 60-second window and cap the buffer so a
+        // Drop samples outside the configured window and cap the buffer so a
         // clock jump cannot grow it without bound. Use the maximum timestamp
         // rather than the tail so out-of-order samples cannot hide the window.
+        let window_ms = self.max_history as i64 * 1000;
         let newest = self
             .history
             .iter()
@@ -139,7 +177,7 @@ impl TrafficHistory {
         while self
             .history
             .front()
-            .is_some_and(|p| newest - p.timestamp_ms > WINDOW_MS)
+            .is_some_and(|p| newest - p.timestamp_ms > window_ms)
         {
             self.history.pop_front();
         }
@@ -178,10 +216,11 @@ impl TrafficHistory {
             .unwrap_or(0);
         let mut down = Vec::with_capacity(self.history.len());
         let mut up = Vec::with_capacity(self.history.len());
+        let max_x = self.max_history.saturating_sub(1) as f64;
         for p in &self.history {
-            // Right edge = now, left edge = 60 seconds ago.
+            // Right edge = now, left edge = configured window seconds ago.
             let age_s = ((newest - p.timestamp_ms).max(0) as f64) / 1000.0;
-            let x = (59.0 - age_s).max(0.0);
+            let x = (max_x - age_s).max(0.0);
             down.push((x, p.proxy_down));
             up.push((x, p.proxy_up));
         }
@@ -481,9 +520,10 @@ fn render_traffic_chart(f: &mut Frame, area: Rect, history: &TrafficHistory) {
         Span::styled(format!("{}/s", format_bytes(max_y as i64)), s_dim()),
     ];
 
+    let window = history.max_history.max(1);
     let x_labels = vec![
-        Span::styled("-60s", s_dim()),
-        Span::styled("-30s", s_dim()),
+        Span::styled(format!("-{}s", window), s_dim()),
+        Span::styled(format!("-{}s", window / 2), s_dim()),
         Span::styled("now", s_dim()),
     ];
 
@@ -505,7 +545,7 @@ fn render_traffic_chart(f: &mut Frame, area: Rect, history: &TrafficHistory) {
     let chart = Chart::new(datasets)
         .block(
             Block::default()
-                .title(" Traffic History (60s) ")
+                .title(format!(" Traffic History ({}s) ", window))
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(border()))
@@ -515,7 +555,7 @@ fn render_traffic_chart(f: &mut Frame, area: Rect, history: &TrafficHistory) {
             Axis::default()
                 .title(Span::styled("Time", s_dim()))
                 .style(Style::default().fg(border()))
-                .bounds([0.0, 59.0])
+                .bounds([0.0, (window - 1) as f64])
                 .labels(x_labels),
         )
         .y_axis(
@@ -648,6 +688,22 @@ mod tests {
         assert_eq!(th.total_proxy_down, 10);
         assert_eq!(th.peak_down, 10.0);
         assert_eq!(th.history.len(), DEFAULT_HISTORY_LEN);
+    }
+
+    #[test]
+    fn test_resize_window_keeps_newest_points() {
+        let mut th = TrafficHistory::new();
+        let base = th.max_history;
+        th.push(&sample("1-1000", 1234, 567));
+        th.resize_window(base + 60);
+        assert_eq!(th.max_history, base + 60);
+        assert_eq!(th.history.len(), base + 60);
+        assert_eq!(th.history.back().unwrap().proxy_down, 1234.0);
+
+        th.resize_window(30);
+        assert_eq!(th.max_history, 30);
+        assert_eq!(th.history.len(), 30);
+        assert_eq!(th.history.back().unwrap().proxy_down, 1234.0);
     }
 
     #[test]
