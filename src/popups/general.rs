@@ -185,6 +185,31 @@ pub(crate) async fn handle_popup_input(
                 return false;
             }
         },
+        Some(Popup::SettingInfo { id, mut scroll }) => match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('i') => {
+                app.focus = Focus::RightPanel;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                scroll = scroll.saturating_add(1);
+                app.popup = Some(Popup::SettingInfo { id, scroll });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                scroll = scroll.saturating_sub(1);
+                app.popup = Some(Popup::SettingInfo { id, scroll });
+            }
+            KeyCode::PageDown => {
+                scroll = scroll.saturating_add(8);
+                app.popup = Some(Popup::SettingInfo { id, scroll });
+            }
+            KeyCode::PageUp => {
+                scroll = scroll.saturating_sub(8);
+                app.popup = Some(Popup::SettingInfo { id, scroll });
+            }
+            _ => {
+                app.popup = Some(Popup::SettingInfo { id, scroll });
+                return false;
+            }
+        },
         Some(Popup::Update { info }) => match key.code {
             KeyCode::Enter | KeyCode::Char('u') => {
                 if let Some(command) = &info.command {

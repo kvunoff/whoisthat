@@ -759,7 +759,7 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
 /// 1-line footer slot (replacing keybinding help while the row is selected).
 /// Keeping them out of `value_for` and fixed-height rows leaves mouse geometry
 /// and list layout untouched.
-fn setting_note(id: SettingsId) -> Option<&'static str> {
+pub(crate) fn setting_note(id: SettingsId) -> Option<&'static str> {
     match id {
         SettingsId::Warp => {
             Some("Experimental: needs UDP relay, hurts calls/games, applies on next connect")
@@ -814,7 +814,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     out
 }
 
-fn default_display(id: SettingsId, raw: &str) -> String {
+pub(crate) fn default_display(id: SettingsId, raw: &str) -> String {
     match id {
         SettingsId::TestEndpoint => match raw {
             "https://cp.cloudflare.com/generate_204" => "cloudflare".into(),
@@ -1112,11 +1112,7 @@ pub fn render_settings(
         view.focused_items,
     );
 
-    let help_text = if area.width < 80 {
-        " j/k:nav │ /:search"
-    } else {
-        " j/k navigate  │  Tab panels  │  Enter change  │  / search"
-    };
+    let help_text = footer_help(content_area.width, false);
     render_footer(f, item_split[1], help_text, Some(current), custom(current));
 }
 
@@ -1179,7 +1175,7 @@ fn render_compact(
     render_footer(
         f,
         split[1],
-        " j/k navigate  │  Enter change  │  / search",
+        footer_help(content_area.width, false),
         Some(current),
         custom(current),
     );
@@ -1253,6 +1249,19 @@ fn render_search(
         current,
         current.is_some_and(custom),
     );
+}
+
+fn footer_help(width: u16, search: bool) -> &'static str {
+    if search {
+        return " Enter: jump │ Esc: clear";
+    }
+    if width >= 88 {
+        " j/k navigate  │  Tab panels  │  Enter change  │  / search  │  i info"
+    } else if width >= 52 {
+        " j/k navigate │ Enter change │ / search │ i info"
+    } else {
+        " j/k navigate │ / search │ i info"
+    }
 }
 
 #[cfg(test)]

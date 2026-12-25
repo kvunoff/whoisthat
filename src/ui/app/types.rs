@@ -103,6 +103,11 @@ pub enum Popup {
         can_restore: bool,
         problem: String,
     },
+    /// Full description/default/caution for the selected setting.
+    SettingInfo {
+        id: SettingsId,
+        scroll: usize,
+    },
     /// Path entry for importing a WARP WireGuard config (wgcf/wg-quick).
     WarpImport {
         input: String,

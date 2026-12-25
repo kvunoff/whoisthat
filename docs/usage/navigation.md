@@ -97,6 +97,7 @@ Tab Switcher. For the full CLI surface see the [CLI Reference](/reference/cli).
 | <kbd>Enter</kbd> / <kbd>Space</kbd> | Section | Expand or collapse the section |
 | <kbd>Enter</kbd> / <kbd>Space</kbd> | Group | Open the group's settings in the right panel |
 | <kbd>Enter</kbd> / <kbd>Space</kbd> | Setting | Toggle, cycle, open the text editor, or run the action |
+| <kbd>i</kbd> | Setting | Open a scrollable popup with the full description, current value, default and caution note (useful when the footer truncates them) |
 | <kbd>h</kbd> / <kbd>l</kbd>, <kbd>←</kbd> / <kbd>→</kbd> | Tree | Collapse / expand the highlighted section |
 | <kbd>h</kbd> / <kbd>l</kbd>, <kbd>←</kbd> / <kbd>→</kbd> | Theme row | Cycle the palette backward / forward with live preview |
 | <kbd>/</kbd> | Settings | Search all settings by name, section, group or CLI key (case/separator-insensitive); results show their path, <kbd>Enter</kbd> jumps to the match, <kbd>Esc</kbd> clears; clicking a result selects it |

@@ -125,7 +125,98 @@ impl App {
                 can_restore,
                 problem,
             } => self.render_config_recovery_popup(f, *can_restore, problem, area),
+            Popup::SettingInfo { id, scroll } => {
+                self.render_setting_info_popup(f, *id, *scroll, area)
+            }
         }
+    }
+
+    fn render_setting_info_popup(
+        &self,
+        f: &mut Frame,
+        id: crate::settings::registry::SettingsId,
+        scroll: usize,
+        area: Rect,
+    ) {
+        use crate::settings::registry;
+        let def = registry::by_id(id);
+        let pa = responsive_rect(64, 14, 92, 80, area);
+        f.render_widget(Clear, pa);
+
+        let block = Block::default()
+            .title(" Setting Info ")
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(accent()))
+            .style(s_surface());
+        let inner = block.inner(pa);
+        f.render_widget(block, pa);
+
+        let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        lines.push(Line::from(vec![
+            Span::styled(" Setting: ", s_faint()),
+            Span::styled(def.label.to_string(), s_accent_bold()),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled(" Current: ", s_faint()),
+            Span::styled(crate::ui::settings::value_for(id, self), s_text()),
+        ]));
+        if let Some(default) = def.default_value {
+            lines.push(Line::from(vec![
+                Span::styled(" Default: ", s_faint()),
+                Span::styled(crate::ui::settings::default_display(id, default), s_text()),
+            ]));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled(" Description: ", s_faint()),
+            Span::styled(def.description.to_string(), s_text()),
+        ]));
+        if let Some(note) = crate::ui::settings::setting_note(id) {
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                Span::styled(" Caution: ", s_warn()),
+                Span::styled(note.to_string(), s_warn()),
+            ]));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!(
+                " Source: {}  ·  key: {}",
+                match def.source {
+                    crate::settings::registry::Source::Local => "config.toml",
+                    crate::settings::registry::Source::Core
+                    | crate::settings::registry::Source::CoreOptional => "core",
+                    crate::settings::registry::Source::System => "system",
+                },
+                if def.cli_key.is_empty() {
+                    "—"
+                } else {
+                    def.cli_key
+                }
+            ),
+            s_faint(),
+        )));
+
+        f.render_widget(
+            Paragraph::new(lines)
+                .style(s_text())
+                .wrap(Wrap { trim: false })
+                .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+            rows[0],
+        );
+        let hint = if inner.width < 46 {
+            " j/k: scroll │ Esc: close "
+        } else {
+            " j/k: scroll  ·  Esc / Enter: close "
+        };
+        f.render_widget(
+            Paragraph::new(hint)
+                .style(s_faint())
+                .alignment(Alignment::Center),
+            rows[1],
+        );
     }
 
     fn render_config_recovery_popup(
