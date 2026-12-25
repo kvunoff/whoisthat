@@ -152,6 +152,10 @@ pub struct Group {
     pub sub_auto_update_disabled: bool,
     #[serde(default)]
     pub profile_order: Vec<i32>,
+    /// Explicit user reorder: subscription refreshes keep the user's relative
+    /// order instead of adopting provider order.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub profile_order_custom: bool,
     #[serde(default)]
     pub routing_mode: String,
     /// "inherit" (default, use the global manual rules) or "custom".
@@ -1073,8 +1077,14 @@ mod tests {
     fn group_defaults_keep_auto_update_enabled() {
         let group: Group = serde_json::from_str(r#"{"id":1,"name":"Old"}"#).expect("decode group");
         assert!(!group.sub_auto_update_disabled);
+        assert!(!group.profile_order_custom);
         assert_eq!(group.sub_update_interval, 0);
         assert_eq!(group.sub_update_interval_override, 0);
+        assert!(
+            !serde_json::to_string(&group)
+                .unwrap()
+                .contains("profile_order_custom")
+        );
     }
 
     #[test]

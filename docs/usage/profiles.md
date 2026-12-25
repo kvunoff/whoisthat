@@ -109,6 +109,23 @@ cannot be refreshed; rotate the token because it may have been exposed.
 | **Reorder Profile** | <kbd>J</kbd> / <kbd>K</kbd> | Move profile up or down within its group (<kbd>Alt+↓</kbd> / <kbd>Alt+↑</kbd>). |
 | **Page Scroll** | <kbd>Ctrl+D</kbd> / <kbd>Ctrl+U</kbd> | Fast half-page scroll down / up through long server lists. |
 
+### Profile order
+
+By default a subscription group keeps the provider's order — the order of the
+servers in the subscription response. A refresh adopts that order as delivered;
+the active profile stays at its provider position and is not moved to the top.
+If the provider removes the active profile, it is kept in the list so the live
+connection survives: at the end by default, or at its previous position in a
+user-ordered group.
+
+Manual reordering (<kbd>J</kbd>/<kbd>K</kbd> or `whoisthat profile reorder`) marks
+the group as user-ordered (`profile_order_custom`). Later refreshes keep the
+relative order of servers that still exist and place new servers at their
+provider position: leading entries at the front, middle entries after their
+provider predecessor, trailing entries at the end. The order is stored in the
+encrypted group configuration, so it survives refreshes, core restarts and
+snapshots.
+
 ---
 
 ## Large subscriptions and imports

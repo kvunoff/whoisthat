@@ -380,8 +380,11 @@ type Group struct {
 	SubUpdateIntervalOverride int64 `json:"sub_update_interval_override,omitzero"`
 	// SubAutoUpdateDisabled defaults to false, so groups created before this
 	// field existed keep auto-update enabled without a migration.
-	SubAutoUpdateDisabled         bool   `json:"sub_auto_update_disabled,omitzero"`
-	ProfileOrder                  []int  `json:"profile_order,omitempty"`
+	SubAutoUpdateDisabled bool  `json:"sub_auto_update_disabled,omitzero"`
+	ProfileOrder          []int `json:"profile_order,omitempty"`
+	// ProfileOrderCustom marks an explicit user reorder; subscription refreshes
+	// then keep the user's relative order instead of adopting provider order.
+	ProfileOrderCustom            bool   `json:"profile_order_custom,omitzero"`
 	RoutingMode                   string `json:"routing_mode,omitzero"`
 	ManualRoutingMode             string `json:"manual_routing_mode,omitzero"`
 	ActiveRoutingProfileId        string `json:"active_routing_profile_id,omitzero"`

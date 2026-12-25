@@ -49,6 +49,7 @@
           "profile_order": [
             7
           ],
+          "profile_order_custom": true,
           "routing_mode": "auto",
           "manual_routing_mode": "custom",
           "active_routing_profile_id": "rp-1",
@@ -253,6 +254,7 @@
           "profile_order": [
             7
           ],
+          "profile_order_custom": true,
           "routing_mode": "auto",
           "manual_routing_mode": "custom",
           "active_routing_profile_id": "rp-1",
@@ -685,6 +687,7 @@
       "profile_order": [
         7
       ],
+      "profile_order_custom": true,
       "routing_mode": "auto",
       "manual_routing_mode": "custom",
       "active_routing_profile_id": "rp-1",

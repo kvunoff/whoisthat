@@ -19,7 +19,12 @@ type GroupImport struct {
 	state             *mergeState
 	staging           string
 	profiles          []structs.Profile
-	order             []int
+	byID              map[int]structs.Profile
+	providerOrder     []int
+	oldOrder          []int
+	customOrder       bool
+	keptID            int
+	keptPlaced        bool
 	pendingKept       *structs.Profile
 	unlockGroup       func()
 	unlockMaintenance func()
@@ -44,6 +49,9 @@ func (db *DB) BeginGroupImport(groupID int, keepProfileID int) (*GroupImport, er
 		groupID:           groupID,
 		group:             group.Group,
 		state:             newMergeState(group.Group, group.Profiles),
+		byID:              make(map[int]structs.Profile, len(group.Profiles)+1),
+		oldOrder:          append([]int(nil), group.Group.ProfileOrder...),
+		customOrder:       group.Group.ProfileOrderCustom,
 		unlockGroup:       unlockGroup,
 		unlockMaintenance: unlockMaintenance,
 	}
@@ -88,8 +96,8 @@ func (imp *GroupImport) addKept(kept structs.Profile, raw []byte) error {
 		return fmt.Errorf("failed to write kept profile %d: %w", kept.Id, err)
 	}
 	imp.state.keep(kept)
-	imp.profiles = append(imp.profiles, kept)
-	imp.order = append(imp.order, kept.Id)
+	imp.byID[kept.Id] = kept
+	imp.keptID = kept.Id
 	return nil
 }
 
@@ -105,9 +113,15 @@ func (imp *GroupImport) Add(data structs.DBAddProfileData) (structs.Profile, boo
 		if err := imp.addKept(kept, data.Config); err != nil {
 			return structs.Profile{}, false, err
 		}
+		imp.providerOrder = append(imp.providerOrder, kept.Id)
+		imp.keptPlaced = true
 		return kept, true, nil
 	}
 	if imp.state.skip(data) {
+		if imp.keptID != 0 && !imp.keptPlaced {
+			imp.providerOrder = append(imp.providerOrder, imp.keptID)
+			imp.keptPlaced = true
+		}
 		return structs.Profile{}, false, nil
 	}
 
@@ -119,8 +133,8 @@ func (imp *GroupImport) Add(data structs.DBAddProfileData) (structs.Profile, boo
 	if err := imp.db.writeProfileToDir(imp.staging, profile, raw); err != nil {
 		return structs.Profile{}, false, fmt.Errorf("failed to write profile %d: %w", profile.Id, err)
 	}
-	imp.profiles = append(imp.profiles, profile)
-	imp.order = append(imp.order, profile.Id)
+	imp.byID[profile.Id] = profile
+	imp.providerOrder = append(imp.providerOrder, profile.Id)
 	return profile, true, nil
 }
 
@@ -129,7 +143,7 @@ func (imp *GroupImport) Profiles() []structs.Profile {
 }
 
 func (imp *GroupImport) Count() int {
-	return len(imp.profiles)
+	return len(imp.byID)
 }
 
 // Finish commits the staged group. The staging data is synced before db.mu is
@@ -143,9 +157,19 @@ func (imp *GroupImport) Finish() ([]structs.Profile, error) {
 		logger.Warnf("db: kept managed profile %d has no xray config; dropping it", imp.pendingKept.Id)
 		imp.pendingKept = nil
 	}
+	missingKeptID := 0
+	if imp.keptID != 0 && !imp.keptPlaced {
+		missingKeptID = imp.keptID
+	}
+	imp.group.ProfileOrder = resolveProfileOrder(imp.oldOrder, imp.customOrder, imp.providerOrder, missingKeptID)
+	imp.profiles = make([]structs.Profile, 0, len(imp.group.ProfileOrder))
+	for _, id := range imp.group.ProfileOrder {
+		if profile, ok := imp.byID[id]; ok {
+			imp.profiles = append(imp.profiles, profile)
+		}
+	}
 
 	imp.group.LastId = imp.state.lastID
-	imp.group.ProfileOrder = imp.order
 	if err := imp.db.writeEncryptedJSONNoSync(filepath.Join(imp.staging, "group_config.json"), imp.group); err != nil {
 		imp.Abort()
 		return nil, fmt.Errorf("failed to write group config: %w", err)

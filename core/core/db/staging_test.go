@@ -74,8 +74,8 @@ func TestUpdateGroupAndProfilesKeepsManagedXray(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second update: %v", err)
 	}
-	if len(second) != 2 || second[0].Id != keepID {
-		t.Fatalf("kept profile not first: %+v", second)
+	if len(second) != 2 || second[1].Id != keepID {
+		t.Fatalf("kept profile should follow the provider profile, not jump first: %+v", second)
 	}
 	got, err := db.LoadProfileXrayConfig(1, keepID)
 	if err != nil {

@@ -415,6 +415,7 @@ func (db *DB) ReorderProfiles(group_id int, profile_ids []int) error {
 	}
 
 	group_config.ProfileOrder = profile_ids
+	group_config.ProfileOrderCustom = true
 	return db.saveGroupConfig(group_config)
 }
 

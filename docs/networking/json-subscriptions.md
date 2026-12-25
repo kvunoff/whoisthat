@@ -87,7 +87,7 @@ The wire fields and phases are in [IPC & Wire Protocol](/reference/protocol); th
 
 The embedded provider configuration — outbounds, routing rules, balancers, DNS — is **read-only**. WhoisThat never edits it in the UI or CLI.
 
-On subscription refresh the configuration is replaced wholesale. Profiles are matched by their `remarks` value, so ids and latency results survive reordering and display-name renames. Removed entries delete their stored config; a provider-side change is visible after the next `u`.
+On subscription refresh the configuration is replaced wholesale. Profiles are matched by their `remarks` value, so ids and latency results survive reordering and display-name renames. Removed entries delete their stored config; a provider-side change is visible after the next `u`. Profile order follows the provider's array order unless the user reordered profiles manually; see [Profiles & Subscription Groups](/usage/profiles#profile-order).
 
 ## Rule priority
 
