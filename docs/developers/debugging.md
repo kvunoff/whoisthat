@@ -29,7 +29,17 @@ Normal IPC client disconnects (`EOF`, connection reset, or a closed socket, incl
 
 ### Verbose Logging
 
-The TUI reads its level from `config.toml` (`log_level`). When `log_enabled = false` the level is capped at `warn` (errors always, warnings unless `log_level = "error"`); enabling **Verbose TUI log** removes the cap and writes the configured level. `RUST_LOG` or `WHOISTHAT_LOG_LEVEL` (a bare level, or `whoisthat=debug`) overrides both values for the session and applies the same level to the core; the override is not saved to `config.toml`. The TUI also passes the configured level when spawning the core and applies it to a running core over IPC (`set-log-level`).
+The TUI reads `log_enabled` and `log_level` from `config.toml` and the core's
+separate `core_log_level` (empty = inherit the TUI level). When `log_enabled =
+false` the TUI level is capped at `warn` (errors always, warnings unless
+`log_level = "error"`); enabling **Verbose TUI log** removes the cap and writes
+the configured level. `RUST_LOG` or `WHOISTHAT_LOG_LEVEL` (a bare level, or
+`whoisthat=debug`) overrides both TUI and core levels for the session; the
+override is not saved to `config.toml`. The TUI also passes the configured core
+level when spawning the core and applies changes to a running core over IPC
+(`set-log-level`). In **Settings → Logging → Levels**, changing **Core log
+level** sends that explicit level immediately; `inherit TUI` follows the TUI
+level.
 
 `tui.log` excludes ordinary records from third-party crates; panic records are always written. Core warnings received over IPC are mirrored into the TUI log at `info`, so they appear when the effective TUI log level is `info`, `debug`, or `trace` (set `log_level` with **Verbose TUI log** enabled, or use `RUST_LOG`/`WHOISTHAT_LOG_LEVEL`).
 

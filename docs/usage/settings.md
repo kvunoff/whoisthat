@@ -70,21 +70,12 @@ restart). On a core without the `proxy-ports`/`memory-settings` feature bits
 these rows show `unsupported (core)`.
 
 **Show IP** displays the public addresses in the header. **IP lookup** chooses
-how they are detected: `dns` (default) queries a DNS reflector and `stun` sends
-a STUN Binding request. **IP provider** selects the provider for the active
-method: DNS offers `cloudflare` (default), `google` and `opendns`; STUN offers
-`cloudflare` (default), `google` and `twilio`. Switching the method (in the
-TUI, or with `settings set ip-lookup=...` / `settings reset ip-lookup`) keeps
-the provider when both methods support it and otherwise resets it to
-`cloudflare`; explicitly setting an incompatible pair is rejected. Cloudflare
-STUN tries port 3478 and falls back to UDP port 53. OpenDNS tries its public
-resolver addresses in turn if one returns no answer. The TUI queries IPv4 and
-IPv6 independently over their own socket family, so a host without IPv6
-connectivity shows IPv4 without waiting; `whoisthat ip` waits for both families
-and reports `unavailable` per family (`null` with `--json`). IPv6 is only
-returned when the host and provider support it (Twilio's STUN endpoint is
-IPv4-only). The same settings drive `whoisthat ip` and can be changed from
-CLI/config (`ip-lookup`, `ip-provider`).
+`dns` (default) or `stun`; **IP provider** cycles the providers valid for the
+active method, and switching the method resets an incompatible provider to the
+default `cloudflare`. The same settings drive `whoisthat ip`. Provider domains,
+lookup fallbacks, IPv6 handling and config keys are owned by
+[Configuration Files Reference](/reference/configuration); CLI output is owned
+by the [CLI Reference](/reference/cli).
 
 The **Core log level** sets the core's minimum log severity independently from the
 TUI **Log level**; while it shows `... (inherit TUI)` it follows the TUI level
@@ -106,8 +97,9 @@ initial Logs tab view (applied at startup and when changed in Settings).
 
 **Updates** shows the TUI version, the running core version and the skipped
 version, allows an immediate **Check for updates now** (ignoring the four-hour
-throttle and respecting `WHOISTHAT_NO_UPDATE_CHECK` and dev-build rules), and
-clears the skipped version so its prompt can appear again.
+throttle and respecting `WHOISTHAT_NO_UPDATE_CHECK`, `WHOISTHAT_TEST_MODE=1`
+and dev-build rules), and clears the skipped version so its prompt can appear
+again.
 
 **Force remove kill-switch rules** asks for confirmation and sends a
 best-effort `set-kill-switch` with `force` for the rare case where firewall state
@@ -206,21 +198,31 @@ session without writing to `config.toml`.
 `exclude` or `off` with the kill-switch.
 :::
 
-### Inline caution footnotes
+### Footer and caution footnotes
 
-High-impact or risky settings have a short caution footnote. When such a row is
-selected (in the wide two-panel view, the compact single-list view, or search
-results), the settings panel shows the footnote in yellow/warning style in its
-fixed two-line bottom footer instead of the keybinding reminder; long notes wrap
-within the two lines. Selecting a row without a note restores the keybinding
-help (`j/k navigate  │  Tab panels  │  Enter change  │  / search`).
+The settings footer has a fixed three-row height (`SETTINGS_FOOTER_H = 3`) so
+list geometry and mouse hit targets stay stable:
+
+1. The selected row's registry description and ` · default: <value>` (truncated
+   with `…` on narrow panels).
+2. A single-line caution footnote truncated with `…` (the full note is in the
+   <kbd>i</kbd> popup), or, when a `Cycle` row holds a value outside the TUI
+   presets (set via CLI/config), `Custom value from config/CLI; Enter cycles
+   presets and replaces it`. Ordinary rows leave this row empty.
+3. The keybinding help always visible at the bottom (`j/k navigate │ Tab panels
+   │ Enter change │ / search │ i info`; narrower panels drop `Tab panels` and
+   shorten separators); in search mode it becomes `Enter: jump │ Esc: clear`.
+
+Press <kbd>i</kbd> on a selected setting to open the scrollable **Setting Info**
+popup with the setting name, current and default values, full description,
+caution note, source and CLI key. Scroll it with <kbd>j</kbd>/<kbd>k</kbd> or
+<kbd>PgUp</kbd>/<kbd>PgDn</kbd>; <kbd>Esc</kbd>/<kbd>Enter</kbd>/<kbd>i</kbd>
+closes it.
 
 Search matches labels, descriptions, sections, groups and CLI keys ignoring case
 and separators (`killswitch` finds `Kill Switch`). Results show their
-`Section / Group` path, an empty query result shows `No matches`, and clicking a
-result with the mouse selects it without touching the hidden panels. The footer
-has three rows: the selected row's description and `default: ...` value, then a
-wrapped caution/custom-value note or the keybinding help.
+`Section / Group` path and an empty query result shows `No matches`. Mouse
+actions are owned by [Navigation & Keybindings](/usage/navigation).
 
 The caution footnotes are:
 
@@ -228,11 +230,16 @@ The caution footnotes are:
 | :--- | :--- | :--- |
 | **WARP**, **Profile**, **Import profile**, **Clear profile** (`Network → WARP`) | `Experimental: needs UDP relay, hurts calls/games, applies on next connect` + action-specific notes | WARP chains VPN → WARP for privacy only; hurts real-time traffic and applies on next connect. Profile/Import/Clear notes explain encrypted storage, the 16 KiB local file bound, and that clearing disables WARP on the next connect. See [Trade-offs and downsides](/networking/warp#trade-offs-and-downsides). |
 | **TUN MTU** (`Network → Interface`) | `Change only if you know why: wrong MTU stalls downloads (next connect)` | Changing TUN MTU without a reason can cause packet-size black holes or slow stalls; takes effect on next connect/reload, not a hot per-packet tweak. |
+| **SOCKS port**, **HTTP port** (`Network → Interface`) | `Applies on next connect; must differ from each other and core TCP port` | Loopback proxy listeners pick the new ports on the next connect or live reload; the current session keeps its ports until then. |
+| **Disable THP** (`Network → Interface`) | `Applies after core restart; changes THP inheritance for the core and children` | The core persists the flag immediately, but applies `prctl(PR_SET_THP_DISABLE)` only at startup; restart the core to apply it. |
 | **Kill Switch** (`Network → Leak protection`) | `Blocks non-VPN traffic and stays armed after disconnect` | Reminder that firewall blocking persists after disconnect until explicitly turned off or reconnected. |
+| **Force remove kill-switch rules** (`Network → Leak protection`) | `Removes firewall rules even when their state cannot be verified` | Confirmation-gated best-effort cleanup for a broken firewall state/tool; same as `settings set kill-switch=false --force`. |
 | **Split tunnel** (`Network → Leak protection`) | `include conflicts with kill-switch; exclude bypasses VPN` | `include` is incompatible with the armed kill-switch, and `exclude` sends listed apps direct outside the VPN. The TUI blocks switching to `include` while kill-switch is on (and enabling kill-switch while `include` is active) with a message; disable one first. |
 | **DNS servers** (`Network → DNS`) | `Custom DNS must stay reachable with kill-switch armed` | Unreachable custom resolvers break name resolution when the kill-switch only permits allowlisted servers. |
 | **Fragment: enabled** (`Network → Anti-DPI masks`) | `Anti-DPI only if needed: fragment masks may add latency or break servers` | Anti-DPI fragment masking helps bypass DPI on some networks but can slow or break connections to servers that reject it. |
 | **Noise: enabled** (`Network → Anti-DPI masks`) | `Anti-DPI only if needed: noise adds traffic overhead` | Noise padding consumes extra bandwidth and is only needed where DPI filtering requires it. |
+| **Mouse support** (`Appearance → Display`) | `Takes effect after restarting the TUI` | Mouse capture is read at startup; changed settings apply after restarting `whoisthat`. |
+| **Log auto-scroll** (`Logging → Log viewer`) | `Applied at startup and when changed in Settings` | Sets whether the Logs viewer follows new lines by default; it is applied at startup and when changed in Settings. |
 | **Reset HWID** (`Subscription & HWID → HWID`) | `Generates a new device HWID; subscriptions may need a refresh` | Asks for confirmation before resetting; the new HWID is applied by the core immediately and subscriptions may need a refresh. |
 
 ---
@@ -240,15 +247,18 @@ The caution footnotes are:
 ## Changing values
 
 <kbd>Enter</kbd> or <kbd>Space</kbd> activates a row: it toggles a boolean,
-cycles a choice, opens the text editor, or runs the **Reset HWID** action.
-Editable rows are marked with `✎`. Changes are saved immediately to
+cycles a choice, opens the text editor, or runs an action (for example
+**Autostart** picker, **Check for updates now**, **Clear skipped version**,
+**Reset HWID**, **Force remove kill-switch rules**, or WARP **Import/Clear
+profile**). Editable rows are marked with `✎`. Changes are saved immediately to
 `~/.config/whoisthat/config.toml` (TUI options) and synchronized over IPC to
 `~/.config/whoisthat/config.json` (core options; WARP state instead lives in
 encrypted `db/warp.json`). The daemon is authoritative
 for core values: the screen follows its replies rather than applying changes
 optimistically; failed IPC requests show an error message instead of being
 ignored. Empty TUN name or User-Agent edits keep the editor open with an error.
-**Reset HWID** and **Clear profile** (WARP) ask for confirmation before sending.
+**Reset HWID**, **Clear profile** (WARP) and **Force remove kill-switch rules**
+ask for confirmation before sending.
 If the running core rejects a change (for example kill-switch with `include`
 split-tunnel), the row stays at the core's authoritative value and the reason is
 shown as a warning.

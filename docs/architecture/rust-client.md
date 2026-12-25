@@ -19,8 +19,11 @@ side renders, collects input, and translates commands and events over IPC.
 2. `cli::run` parses the command tree. A subcommand runs head-less and exits;
    no subcommand continues into the TUI.
 3. Privilege-wrapper checks reject `sudo`/`pkexec` launches.
-4. `config::load_config` loads `config.toml`; `terminal::relaunch` re-execs in a
-   terminal when the desktop entry starts without a tty.
+4. `config::load_config_with_status` loads `config.toml`, preserving comments
+   and unknown keys on updates under a lock with atomic writes and backups;
+   parse/read failures fall back to defaults and queue the **Repair Settings**
+   prompt. `terminal::relaunch` re-execs in a terminal when the desktop entry
+   starts without a tty.
 5. The core is attached or spawned with one correlated
    `get-application-state` on the socket the TUI keeps; preflight warnings and
    the snapshot are queued before live events, and the TUI enters
@@ -60,12 +63,26 @@ ticks / public IP  ─┘                     │
 
 - a `CoreEvent` from the IPC read loop;
 - an input or timer event (`Input`, `Tick`, `PublicIp`, `PublicIpv6`,
-  `UpdateAvailable`);
+  `UpdateAvailable`, `UpdateCheckFinished`);
 - channel closure, which ends the loop.
 
 Before drawing, the loop asks for details of the selected managed JSON profile
 once (`request_selected_profile_details`). This keeps provider stream metadata
 out of `application-state`.
+
+Public IP lookups are driven by `refresh_public_ip` in `src/core_events.rs`: it
+reads `show_ip`, `ip_lookup` and `ip_provider` from `config.toml`, queries IPv4
+and IPv6 independently in `src/net_info.rs` (direct UDP DNS reflectors or STUN
+Binding requests through the `stun` crate), and sends `PublicIp`/`PublicIpv6`.
+A failed lookup sends an empty value so a stale address is cleared; a host
+without IPv6 only waits on the IPv6 task, never the IPv4 display. `main.rs` keeps
+the 30-second timer running while `refresh_public_ip` skips network work when
+`show_ip` is off, and `whoisthat ip` reuses the same lookup functions.
+
+Manual update checks use `UpdateCheckFinished` to report `No newer release
+found`, an update popup, or an error immediately (`spawn_manual` in
+`src/update_check.rs`); automatic checks stay silent unless a newer release is
+found.
 
 ## Core events and UI state
 
@@ -86,6 +103,11 @@ out of `application-state`.
 - `AntiDPIUpdated` applies the sanitized global fragment/noise settings;
 - `NetworkSettingsUpdated` applies the persisted TUN MTU and DNS servers, or is
   absent when the running core predates the optional `network_settings` block;
+- `ProxyPortsUpdated` applies the request-scoped `socks_port`/`http_port` reply
+  and `MemorySettingsUpdated` applies the persisted
+  `disable_transparent_huge_pages` block (both followed by
+  `application-state`); `unsupported (core)` rows never send those commands on
+  older cores;
 - `Warning` and `Error` become notices;
 - `SubscriptionUpdated` replaces a group and its profiles. The core also sends
   `unchanged` (304) and `cancelled` (user cancel); the current TUI drops both
@@ -102,15 +124,24 @@ The state machine lives in `src/ui/app/state/`; rendering is split into
 Large profile lists materialize only visible rows; measured TUI memory is in
 [Memory Footprint](/reference/memory).
 
-`src/settings/registry.rs` is the single source of truth for settings metadata:
-each row declares its `SettingsId`, section, group, label, kind, source and CLI
-key. The TUI and CLI both read the registry; values and writes stay in their own
-layers, so the registry never depends on `ui::App`. The Go core knows nothing
-about sections or ordering: another client can group the same settings
-differently. `src/ui/settings.rs` owns the tree, the shared panel geometry,
-search results and rendered values; `src/input/settings.rs` dispatches changes
-by `SettingsId` without a catch-all branch, so adding a row cannot silently
-lose its handler.
+`src/settings/registry.rs` is the single source of truth for settings metadata
+(56 rows across sections and groups): each row declares its `SettingsId`,
+section, group, label, description, static default, kind, source, CLI key and
+cycle options. The TUI, CLI `settings list --json`, `settings reset` and footer
+renderer all read the registry; values and writes stay in their own layers, so
+the registry never depends on `ui::App`. The Go core knows nothing about
+sections or ordering: another client can group the same settings differently.
+`src/ui/settings.rs` owns the tree, the shared panel geometry, compact `<80`
+layout, search (`/`) results, the `<i>` Setting Info popup and rendered values;
+`src/input/settings.rs` dispatches changes by `SettingsId` without a catch-all
+branch, so adding a row cannot silently lose its handler. Settings popups live in
+`src/ui/app/types.rs` and `src/ui/app/popups.rs`: `SettingInfo` (`i`, scrollable),
+`AutostartPicker`, `ConfigRecovery`, `ConfirmResetHwid`,
+`ConfirmForceKillSwitch`, `EditSetting` and the WARP import/clear dialogs.
+`src/ui/app/render.rs` runs `ui::symbols::apply_ascii` over the rendered buffer
+after each frame (including the too-small screen), rewriting TUI glyphs and
+mapping Braille chart cells to an ASCII density ramp when the symbol set is
+`ascii`; `src/ui/symbols.rs` holds the mapping and atomic mode flag.
 
 ## Core client
 
@@ -198,8 +229,8 @@ clients converge through the core's follow-up broadcast `application-state`, and
 `active`/`pending` do not go stale after connect, disconnect or TUN reload.
 
 The WARP settings group (`GroupId::Warp` titled `"WARP"` in `SectionId::Network`,
-group order: Interface, Leak protection, DNS, Anti-DPI masks, WARP; 35 registry
-rows total) has four rows:
+group order: Interface, Leak protection, DNS, Anti-DPI masks, WARP) has four
+rows:
 
 - `SettingsId::Warp` (`Kind::Toggle`, `Source::CoreOptional`, `cli_key: "warp"`,
   `Hook::None`) — the saved on/off toggle. `unsupported_optional` has an explicit
@@ -236,18 +267,21 @@ rows total) has four rows:
    active appends ` · off after reconnect`.
 
 Caution/action footnotes for high-impact settings (WARP, Profile, Import/Clear
-profile, TUN MTU, Kill Switch, Split Tunnel, DNS servers, Reset HWID and
-anti-DPI enable toggles) live in `setting_note` in `src/ui/settings.rs` and are
-rendered by `render_footer` with `s_warn()` into the fixed three-line
-`SETTINGS_FOOTER_H` footer bar (top row: registry description + `default: X`;
-bottom two rows wrapped note/custom-value warning or keybinding help) when the
-selected item has a note (wide/compact views pass `current_id`, search passes the
-selected match); when a `Cycle` row holds a value outside the TUI presets (set
-via CLI/config), the bottom rows show a custom-value warning instead. Modified
-rows carry a `*` marker before the value (`is_modified` compares
-`raw_value_for` with `SettingDef::default_value`). `settings_layout`,
-`settings_is_compact`, and `SETTINGS_FOOTER_H` are shared with the mouse handler
-so `item_rows` and click geometry never drift. `SettingsState::restore` loads
+profile, TUN MTU, SOCKS/HTTP ports, Disable THP, Kill Switch, Force remove
+kill-switch rules, Split Tunnel, DNS servers, Mouse support, Log auto-scroll,
+Reset HWID and anti-DPI enable toggles) live in `setting_note` in
+`src/ui/settings.rs` and are rendered by `render_footer` with `s_warn()` into
+the fixed three-row `SETTINGS_FOOTER_H` footer bar: row 1 is the registry
+description + `default: X`, row 2 is the single-line truncated note (full text
+in the `i` popup) or custom-value warning, and row 3 always shows the
+keybinding help (wide/compact views pass `current_id`; search passes the
+selected match). When a `Cycle` row holds a value outside the TUI presets (set
+via CLI/config), row 2 shows the custom-value warning. Modified rows carry a `*`
+marker before the value (`is_modified` compares `raw_value_for` with
+`SettingDef::default_value`).
+`settings_layout`, `settings_is_compact`, and `SETTINGS_FOOTER_H` are shared
+with the mouse handler so `item_rows` and click geometry never drift.
+`SettingsState::restore` loads
 `last_settings_section`/`last_settings_group`/`last_settings_expanded` from
 `config.toml` (all sections expand by default).
 
@@ -318,9 +352,11 @@ diagnostic framework with typed checks and a JSON report.
 
 | Area | Files |
 | :--- | :--- |
-| Entry point and startup | `src/main.rs`, `src/core_spawn.rs`, `src/terminal.rs` |
+| Entry point and startup | `src/main.rs`, `src/core_spawn.rs`, `src/terminal.rs`, `src/config.rs` |
 | Event loop | `src/event_loop.rs`, `src/core_events.rs` |
-| UI and state | `src/ui/app/`, `src/ui/` |
+| Public IP lookup | `src/net_info.rs`, `src/core_events.rs` (`refresh_public_ip`) |
+| Settings registry and screen | `src/settings/registry.rs`, `src/ui/settings.rs`, `src/input/settings.rs` |
+| UI and state | `src/ui/app/`, `src/ui/` (including `src/ui/symbols.rs` ASCII pass) |
 | Input and keymap | `src/input/`, `src/keymap/` |
 | Core client | `src/core_client/`, `src/cli/client.rs` |
 | Lifecycle and services | `src/lifecycle.rs`, `src/autostart.rs`, `src/systemd.rs`, `src/platform.rs` |

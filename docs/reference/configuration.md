@@ -59,14 +59,15 @@ theme = "graphite-dark"
 log_enabled = false
 
 # Minimum log severity: error, warn, info, debug, trace.
-# Applied to the TUI immediately and to the running core over IPC.
-# Core log level can be set separately via core_log_level below; leave empty
-# to inherit log_level. RUST_LOG / WHOISTHAT_LOG_LEVEL override both for one
-# session.
+# Changing it in Settings applies to the TUI immediately and, while
+# core_log_level is empty (or an env override is active), sends it to the
+# running core over IPC. CLI/direct edits take effect on the next TUI start.
 log_level = "warn"
 
-# Core-only log level; empty = inherit log_level. Applied over IPC immediately
-# (RUST_LOG / WHOISTHAT_LOG_LEVEL override both for one session).
+# Core-only log level; empty = inherit log_level. Changing it in Settings sends
+# the explicit level to the running core immediately; CLI/direct edits take
+# effect on the next TUI start/spawn. RUST_LOG / WHOISTHAT_LOG_LEVEL override
+# both for one session.
 core_log_level = ""
 
 # Terminal emulator used when the desktop launcher starts the TUI.
@@ -143,6 +144,28 @@ use_tcp = false
 `log_enabled`, `log_level` and `core_log_level` for the current session and
 applies the level to the core; nothing is written back to this file.
 
+### Public IP lookup
+
+`ip_lookup` chooses the protocol and `ip_provider` the provider:
+
+- **DNS** (`dns`, default): `cloudflare` (default) queries the Cloudflare
+  `whoami.cloudflare` CH TXT service; `google` queries
+  `o-o.myaddr.l.google.com` TXT against Google's authoritative servers;
+  `opendns` queries `myip.opendns.com` A/AAAA and tries public OpenDNS
+  resolvers in turn if one returns no answer.
+- **STUN** (`stun`): `cloudflare` (default) tries UDP port 3478 then UDP port
+  53; `google` uses port 19302; `twilio` uses port 3478.
+
+The provider must match the selected method. Changing or resetting `ip_lookup`
+without `ip_provider` keeps a provider supported by both methods and otherwise
+resets it to `cloudflare`; explicitly setting an incompatible pair is rejected
+by the CLI. IPv4 and IPv6 are queried independently over matching sockets with
+bounded timeouts. If the host has no IPv6 route the IPv6 lookup fails fast and
+the TUI shows IPv4 only; stale addresses are cleared when a lookup or provider
+change fails. Twilio's STUN endpoint has no IPv6 address. The TUI refreshes
+while `show_ip = true`; `whoisthat ip` performs one lookup and reports each
+family (see [CLI Reference](/reference/cli#systemd-links-and-utilities)).
+
 ### Saving, backup and recovery
 
 The TUI and CLI update `config.toml` with a read-modify-write under an advisory
@@ -156,17 +179,20 @@ Before a valid `config.toml` is replaced, its previous contents are kept as
 `~/.config/whoisthat/config.toml.bak` (last known good copy). If `config.toml`
 cannot be parsed:
 
-- the TUI starts with in-memory defaults, leaves the damaged file untouched and
-  shows **Repair Settings**: <kbd>Enter</kbd> restores `config.toml.bak` when a
-  valid backup exists, <kbd>Esc</kbd> continues with defaults;
+- the TUI starts with in-memory defaults and shows **Repair Settings** while
+  leaving the damaged file untouched until you choose: <kbd>Enter</kbd>
+  restores `config.toml.bak` when a valid backup exists and moves the damaged
+  file aside as `config.toml.corrupt-<timestamp>`; <kbd>Esc</kbd> continues with
+  defaults and also renames the damaged file to
+  `config.toml.corrupt-<timestamp>` so later saves are unblocked;
 - the CLI prints a warning to stderr and local mutating settings commands (for
   example `whoisthat settings set theme=...`) refuse to overwrite the invalid
-  file.
+  file until it is repaired or moved aside.
 
-Manual recovery works the same way: copy `config.toml.bak` over `config.toml`
-only after confirming the backup parses, or remove the damaged file to start
-from defaults. Clearing the cache with `config.toml.bak` absent means defaults
-only; no backup is invented from the broken file.
+Manual recovery: copy `config.toml.bak` over `config.toml` only after
+confirming the backup parses, or move the damaged file aside so the next start
+creates defaults. A `.bak` is only created from a previously valid config; if
+no backup exists, no backup is invented from the broken file.
 
 Set `check_updates = false`, run `whoisthat settings set check-updates=off`, or
 set `WHOISTHAT_NO_UPDATE_CHECK=1` to disable the GitHub release check. The
@@ -175,11 +201,19 @@ environment override is session-only and is not written to `config.toml`.
 The check itself is a single unauthenticated `GET` of
 `https://github.com/kvunoff/whoisthat/releases/latest` (the version is read
 from the redirect target; no GitHub token is sent), at most once every four
-hours. Development builds (`cargo run`, `~/.cargo/bin`) never check. When a
-newer release is known, the popup suggests the update command for your
-install source: a pinned `--release vX.Y.Z` install.sh download, `apt install
-whoisthat` when the kvunoff PPA is configured, the direct `.deb`/`.rpm`
-asset otherwise, or your AUR helper package.
+hours. Development builds are detected by executable path (`/target/debug/`,
+`/target/release/`, or under `$CARGO_HOME/bin`) and never check. Note that
+`make install-dev` / `make DEV=1 install` / `install.sh --dev` install
+debug-profile binaries from `/usr/bin`, so they are classified as a normal
+`install.sh` installation and still perform update checks unless disabled.
+**Check for updates now** in **Settings → Startup & updates → Updates**
+ignores the four-hour throttle and reports the result (`No newer release
+found`, a cached update popup, or an error) immediately; it is disabled by
+`WHOISTHAT_NO_UPDATE_CHECK`, `WHOISTHAT_TEST_MODE=1` and path-detected
+development builds. When a newer release is known, the popup suggests the
+update command for your install source: a pinned `--release vX.Y.Z` install.sh
+download, `apt install whoisthat` when the kvunoff PPA is configured, the
+direct `.deb`/`.rpm` asset otherwise, or your AUR helper package.
 
 ---
 
@@ -259,8 +293,10 @@ Auto-generated and synchronized by the Go core daemon:
   `test-port-range` so latency-test instances do not collide with them).
   Defaults `3090` and `3091`. Change them through `set-proxy-ports` (TUI
   **Network → Interface** or `whoisthat settings set socks-port=1080
-  http-port=8080`); the next connect/reload uses the new ports, while an active
-  session keeps its current ports. Requires the `proxy-ports` IPC feature.
+  http-port=8080`); the next connect or live reload uses the new ports, while
+  the current session keeps its ports until then. Requires the `proxy-ports`
+  IPC feature. Invalid values loaded from `config.json` fall back to these
+  defaults.
 * **`disable-transparent-huge-pages`**: When `true`, the daemon calls `prctl(PR_SET_THP_DISABLE)` at startup; the setting is inherited by Xray and other children. Default `false` means "do not touch", so an inherited THP setting is preserved. Change it through `set-memory-settings` (TUI **Network → Interface → Disable THP** or `whoisthat settings set disable-transparent-huge-pages=true`); the effect requires a core restart. The effect depends on the kernel THP mode; it does not change the system-wide policy. Requires the `memory-settings` IPC feature. See [Memory Footprint](/reference/memory) for measured RAM impact.
 * **`test-port-range`**: Ephemeral port boundary leased dynamically for concurrent latency test instances, the stats API listener and the WARP loopback probe inbound (`warpProbePort`).
 * **`split-tunnel.mode`**: Can be `"off"`, `"exclude"`, or `"include"`.
@@ -291,7 +327,10 @@ IPC; local keys are written to `config.toml`.
 | `test.concurrency`, `test.timeout`, `test.samples`, `test.endpoint`, `test.auto-on-subscribe` | core (`config.json` → `test-config`) | sanitized by the daemon; the CLI re-reads state afterwards |
 | `anti-dpi.fragment.enabled`, `anti-dpi.fragment.packets`, `anti-dpi.fragment.length`, `anti-dpi.fragment.interval`, `anti-dpi.noise.enabled`, `anti-dpi.noise.type`, `anti-dpi.noise.packet`, `anti-dpi.noise.delay` | core (`config.json` → `anti-dpi`) | applies on the next connect; `noise.packet` depends on `noise.type`; sanitized by the daemon |
 | `warp` | core (`application-state.warp` / `set-warp`, saved in encrypted `db/warp.json` — **not** in `config.json` or `config.toml`) | `CoreOptional` boolean (`true`/`false`, `on`/`off`); applies on the next connect. `set`/`toggle` fail with an `unsupported` error on a core without WARP while `get` prints `"unsupported"` (exit `0`); `get`/`toggle` fail when `warp.error` is non-empty. Profile import/deletion/status: `whoisthat warp` ([CLI Reference](/reference/cli#cloudflare-warp)). |
-| `theme`, `show-ip`, `log-enabled`, `log-level`, `core-log-level`, `terminal`, `startup-tab`, `symbols`, `mouse`, `traffic-units`, `traffic-window`, `logs-default-level`, `logs-default-source`, `logs-autoscroll`, `test-method` | TUI (`config.toml`) | `core-log-level` empty inherits `log-level`; `terminal` empty auto-detects; `mouse` applies after restart |
+| `tun-mtu`, `socks-port`, `http-port` | core (`config.json`) | TUN MTU applies on the next connect; proxy ports (`set-proxy-ports`) apply on the next connect/reload and require the `proxy-ports` feature. |
+| `dns-servers` | core (`config.json` key `dns-servers`) | sent via `set-network-settings` with `tun-mtu`; applies on the next connect. |
+| `disable-transparent-huge-pages` | core (`config.json` key `disable-transparent-huge-pages`) | sent via `set-memory-settings` (`memory_settings` block in `application-state`); persists immediately, applies after the next core restart; requires the `memory-settings` feature. |
+| `theme`, `show-ip`, `ip-lookup`, `ip-provider`, `log-enabled`, `log-level`, `core-log-level`, `terminal`, `startup-tab`, `symbols`, `mouse`, `traffic-units`, `traffic-window`, `logs-default-level`, `logs-default-source`, `logs-autoscroll`, `test-method`, `check-updates` | TUI (`config.toml`) | `core-log-level` empty inherits `log-level`; `terminal` empty auto-detects; `mouse` applies after restart; `ip-provider` must match `ip-lookup` (`dns`: cloudflare/google/opendns, `stun`: cloudflare/google/twilio); changing `ip-lookup` resets an incompatible provider to `cloudflare`; CLI edits apply on the next TUI start |
 | `core.host`, `core.port`, `core.use-tcp`, `core.socket` | TUI (`config.toml`) | affects the next CLI/TUI connection |
 
 ```bash
@@ -344,6 +383,10 @@ errors forward the underlying error to the client.
 | `~/.local/share/whoisthat/db/warp.json` | Optional encrypted WARP profile and saved on/off intent (see [WARP overlay storage](#warp-overlay-storage-warpjson)). Absent until first saved profile. | `0600` |
 | `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Daily database snapshot (last three kept) used by **Repair WhoisThat** on the next start. | `0700` |
 | `~/.config/whoisthat/config.json.bak` | Last known good copy of the daemon settings; `config.json` is never replaced by defaults when it cannot be parsed. | `0600` |
+| `~/.config/whoisthat/config.toml` | TUI/CLI settings (`config.toml`); comments, key order and unknown keys are preserved on updates. | `0600` |
+| `~/.config/whoisthat/config.toml.bak` | Last known good TUI settings, written before a valid `config.toml` is replaced. | `0600` |
+| `~/.config/whoisthat/config.toml.lock` | Advisory lock serializing concurrent `config.toml` read-modify-write updates. | `0600` |
+| `~/.config/whoisthat/config.toml.corrupt-<timestamp>` | Damaged `config.toml` kept aside when continuing with defaults or restoring `.bak`; never deleted automatically. | `0600` |
 | `~/.local/share/whoisthat/db/routing.json` | Global manual routing rules shared by groups that inherit them. | `0600` |
 | `~/.local/share/whoisthat/db/groups/<id>/routing/manual.json` | Custom manual routing rules for one group (`manual_routing_mode = "custom"`). | `0600` |
 | `~/.config/whoisthat/db.key` | 32-byte cryptographic master key. | `0600` |

@@ -94,8 +94,10 @@ Clearing `core-crash.log` destroys the only post-mortem record of a daemon crash
 ## Verbosity
 
 The default depends on who started the process: the TUI log defaults to `warn`
-(capped by **Verbose TUI log**), a TUI-spawned core starts at `warn`, and a
-standalone core starts at `info` unless `WHOISTHAT_LOG_LEVEL` is set.
+(capped by **Verbose TUI log**), a TUI-spawned core starts at its effective
+core level (environment override, else `core_log_level` when set, else
+`log_level`; default `warn`), and a standalone core starts at `info` unless
+`WHOISTHAT_LOG_LEVEL` is set.
 
 | Level | What appears |
 | :--- | :--- |
@@ -105,7 +107,7 @@ standalone core starts at `info` unless `WHOISTHAT_LOG_LEVEL` is set.
 | `debug` | + `[DEBU]` (the core treats `trace` as `debug`) |
 | `trace` | + `[TRAC]` (TUI only) |
 
-The TUI's **Verbose TUI log** toggle only affects the TUI file: with `off` the level is capped at `warn` (errors always, warnings unless Log Level is `error`; `info`/`debug` are not written). **Log level** sets the TUI level; **Core log level** sets the core level independently, while `inherit TUI` follows the TUI level (the legacy behavior). Both level changes take effect immediately over IPC when sent (log viewer filter changes do not affect logging); a standalone daemon launched outside the TUI uses `WHOISTHAT_LOG_LEVEL` as its startup value (default `info`).
+The TUI's **Verbose TUI log** toggle only affects the TUI file: with `off` the level is capped at `warn` (errors always, warnings unless Log Level is `error`; `info`/`debug` are not written). **Log level** sets the TUI level; **Core log level** sets the core level independently, while `inherit TUI` follows the TUI level (the legacy behavior). In Settings, changing **Core log level** sends that explicit level to the running core immediately; changing **Log level** updates the TUI immediately and sends it to the core only while **Core log level** is `inherit TUI` (or an environment override is active). Log viewer filter changes do not affect logging. A standalone daemon launched outside the TUI uses `WHOISTHAT_LOG_LEVEL` as its startup value (default `info`).
 
 For a one-off session, `RUST_LOG=debug whoisthat` or `WHOISTHAT_LOG_LEVEL=debug whoisthat` turns the TUI file log on at that level and applies the same level to the core, overriding **Core log level**. `RUST_LOG` wins; a bare level or `whoisthat=debug` is accepted (module filters are ignored). The override is not written back to `config.toml`. Changing **Core log level** in Settings during the session sends the explicit core level immediately.
 

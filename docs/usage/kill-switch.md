@@ -121,7 +121,10 @@ deliberately routes only the apps in the split slice through the VPN and lets
 everything else use the physical interface; a system-wide kill-switch would
 block exactly that "everything else". The core rejects enabling either feature
 while the other is active and normalizes a hand-edited config to
-`kill-switch: false`.
+`kill-switch: false`. The TUI also blocks both directions client-side with a
+message: switching to `include` while the kill-switch is on, or enabling the
+kill-switch while `include` is active, is rejected before sending the IPC
+command; disable one first.
 
 ## Toggle in the TUI
 

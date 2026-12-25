@@ -148,7 +148,7 @@ Two patterns coexist:
 | Two frames | `test-group` | the first `test-progress` carries the id; later ones are broadcasts |
 | Opt-in progress | `update-subscription` with `progress: true` | `subscription-progress` frames (broadcast with the request id when present), then `subscription-updated` |
 | No direct reply | `cancel-subscription` | the active import ends with `subscription-updated` `cancelled: true`; with no active import, a `warn` |
-| Scoped reply + state broadcast | `set-warp` | request-scoped `warp-updated` (or request-scoped `warn` `set-warp-failed`), then broadcast `application-state` on success / saved-state error |
+| Scoped reply + state broadcast | `set-warp`, `set-proxy-ports`, `set-memory-settings` | request-scoped reply (`warp-updated`, `proxy-ports-updated`, `memory-settings-updated`; or request-scoped `warn` with the matching `set-*-failed` key), then broadcast `application-state` on success |
 
 `subscription-progress` is broadcast to every client, not unicast. The id only
 correlates it with the request; the TUI sends `update-subscription` without an
@@ -159,6 +159,15 @@ the refresh request, not the cancel request.
 authoritative and may be followed (or preceded) by a `*-failed` warning.
 Compare the requested value with the reply, not the warning alone. The
 kill-switch reply carries both `enabled` (intent) and `armed` (kernel state).
+
+`set-proxy-ports` and `set-memory-settings` use the same request-scoped reply
+plus `application-state` broadcast pattern: the reply carries the persisted
+`proxy-ports-updated` / `memory-settings-updated` value only to the requester,
+and failures send a request-scoped `set-proxy-ports-failed` /
+`set-memory-settings-failed` warning. Older clients never send these commands
+and simply ignore the additive `ipc_features` entries and optional
+`memory_settings` block. Full payloads are in
+[IPC & Wire Protocol](/reference/protocol).
 
 ### `set-warp` reply vs broadcast flow
 

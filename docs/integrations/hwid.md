@@ -40,7 +40,7 @@ based on status and body.
 
 ## Control HWID
 
-In Settings, the row is **HWID Enabled** (`on`/`off`); it is not a separate
+In Settings, the row is **HWID: Enabled** (`on`/`off`); it is not a separate
 Hardware page. **Reset HWID** generates a new token.
 
 From the CLI:

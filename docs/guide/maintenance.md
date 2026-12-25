@@ -60,6 +60,7 @@ Useful flags:
 | `--from-source` | Build from source instead of downloading the release bundle |
 | `--branch vX.Y.Z` | Build a specific tag/branch (implies `--from-source`) |
 | `--local` | Build from the current checkout (implies `--from-source`) |
+| `--dev` | Build debug-profile binaries for local testing (requires a source build flag) |
 | `--insecure-skip-verify` | Skip release and Xray checksums (dangerous, not recommended) |
 | `--skip-attestation` | Skip GitHub provenance verification (old/offline releases) |
 | `--uninstall` | Remove unowned binaries, units, desktop/autostart entries and icon (data is kept) |
@@ -145,8 +146,11 @@ network request.
   <kbd>Enter</kbd>/<kbd>u</kbd>; nothing is executed from the TUI. `.deb`/`.rpm`
   commands also verify the release `SHA256SUMS`.
 - <kbd>s</kbd> skips that version; <kbd>Esc</kbd> postpones until the next launch.
-- Development builds (`cargo run`, `make build`) and `WHOISTHAT_TEST_MODE=1` are
-  never checked.
+- Development builds detected by path (`cargo run`, `make build` with
+  `/target/debug/` or `/target/release/`, or `$CARGO_HOME/bin`) and
+  `WHOISTHAT_TEST_MODE=1` are never checked. Debug-profile binaries installed
+  under `/usr/bin` by `make install-dev` / `install.sh --dev` are treated as an
+  `install.sh` install and still check unless disabled.
 
 Disable the check with `check_updates = false`,
 `whoisthat settings set check-updates=off`, or `WHOISTHAT_NO_UPDATE_CHECK=1`.
@@ -208,6 +212,7 @@ been fetched over HTTP while the old core was running.
 | Path | Contents | Kept |
 | :--- | :--- | :--- |
 | `~/.config/whoisthat/config.json.bak` | Last known good daemon settings | One generation (+ `.prev`) |
+| `~/.config/whoisthat/config.toml.bak` | Last known good TUI settings (`config.toml`) | One generation (written before a valid config is replaced) |
 | `~/.local/share/whoisthat/backups/db-YYYYMMDD/` | Encrypted database snapshot (includes `warp.json` when it existed at snapshot time) | Last three days |
 | `~/.config/whoisthat/db.key` | AES-256-GCM master key | **Not** backed up automatically |
 
@@ -303,8 +308,10 @@ Status values in `application-state`:
 
 Client-only preferences live in `config.toml` and use a separate prompt: if
 that file cannot be parsed, the TUI offers **Repair Settings** (<kbd>Enter</kbd>
-restores `config.toml.bak` when valid, <kbd>Esc</kbd> continues with defaults)
-with the same damaged-file-kept guarantee. Details and manual recovery are in
+restores `config.toml.bak` when valid, <kbd>Esc</kbd> continues with defaults).
+In both cases the damaged file is kept aside as
+`config.toml.corrupt-<timestamp>` so later saves are unblocked. Details and
+manual recovery are in
 [Configuration Files Reference](/reference/configuration#saving-backup-and-recovery).
 
 ## Manual settings restore

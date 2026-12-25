@@ -97,7 +97,7 @@ Tab Switcher. For the full CLI surface see the [CLI Reference](/reference/cli).
 | <kbd>Enter</kbd> / <kbd>Space</kbd> | Section | Expand or collapse the section |
 | <kbd>Enter</kbd> / <kbd>Space</kbd> | Group | Open the group's settings in the right panel |
 | <kbd>Enter</kbd> / <kbd>Space</kbd> | Setting | Toggle, cycle, open the text editor, or run the action |
-| <kbd>i</kbd> | Setting | Open a scrollable popup with the full description, current value, default and caution note (useful when the footer truncates them) |
+| <kbd>i</kbd> | Setting | Open the scrollable **Setting Info** popup with the full description, current/default values, source, CLI key and caution note; scroll with <kbd>j</kbd>/<kbd>k</kbd> or <kbd>PgUp</kbd>/<kbd>PgDn</kbd>, close with <kbd>Esc</kbd>/<kbd>Enter</kbd>/<kbd>i</kbd> |
 | <kbd>h</kbd> / <kbd>l</kbd>, <kbd>←</kbd> / <kbd>→</kbd> | Tree | Collapse / expand the highlighted section |
 | <kbd>h</kbd> / <kbd>l</kbd>, <kbd>←</kbd> / <kbd>→</kbd> | Theme row | Cycle the palette backward / forward with live preview |
 | <kbd>/</kbd> | Settings | Search all settings by name, section, group or CLI key (case/separator-insensitive); results show their path, <kbd>Enter</kbd> jumps to the match, <kbd>Esc</kbd> clears; clicking a result selects it |
@@ -106,6 +106,17 @@ Tab Switcher. For the full CLI surface see the [CLI Reference](/reference/cli).
 On terminals narrower than 80 columns the tree is hidden and the settings are
 shown as one list; <kbd>Tab</kbd> does nothing there. The threshold matches the
 compact width tier used by the rest of the TUI (`WidthTier::Compact`).
+
+Settings popups and confirmations:
+
+| Key | Context | Action |
+| :---: | :--- | :--- |
+| <kbd>j</kbd>/<kbd>k</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Tab</kbd>/<kbd>BackTab</kbd> | Autostart picker | Move between `off` and detected backends |
+| <kbd>Enter</kbd> | Autostart picker | Apply the highlighted choice |
+| <kbd>Esc</kbd> / <kbd>q</kbd> | Autostart picker | Close without changes |
+| <kbd>Enter</kbd> | Repair Settings | Restore `config.toml.bak` when available; damaged file is kept aside |
+| <kbd>Esc</kbd> | Repair Settings | Continue with defaults; damaged file is kept aside |
+| <kbd>Enter</kbd> / <kbd>Esc</kbd> | Reset HWID, Force remove kill-switch rules, Clear profile | Confirm / cancel |
 
 ---
 
@@ -129,7 +140,11 @@ compact width tier used by the rest of the TUI (`WidthTier::Compact`).
 * **Double Click / Click Group Header**: Folds or unfolds the group tree.
 * **Bottom Status Bar**: Clicking the `TUN`/mode area toggles TUN mode on or off.
 * **Top Bar Right Side**: Opens the Tab Switcher; the far-right help and quit areas open Help or exit.
+* **Settings**: Clicking a section or group selects it (groups also open their settings), clicking a setting row selects it, and clicking a search result selects that match without touching hidden panels. The mouse wheel moves the focused tree/settings list or search results.
 * **Tab Switcher / Presets Modals**: Clickable list items. Other form popups are keyboard-only (Tab to move between fields).
+
+When **Mouse support** is off (`mouse = false` in Settings), mouse capture is
+disabled until the TUI is restarted; keyboard navigation is unchanged.
 
 ## See also
 
