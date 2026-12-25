@@ -263,8 +263,7 @@ async fn apply_toggle(
         SettingsId::VerboseTuiLog => {
             app.log_enabled = !app.log_enabled;
             let log_enabled = app.log_enabled;
-            let level = cfg.log_level.clone();
-            configure_logger(logger, log_enabled, &level);
+            configure_logger(logger, app.log_env_override || log_enabled, &app.log_level);
             if persist(app, cfg, |c| c.log_enabled = log_enabled) {
                 app.msg(if app.log_enabled {
                     "Verbose TUI logging enabled"
@@ -531,8 +530,12 @@ async fn apply_cycle(
             app.log_level = levels[(current + 1) % levels.len()].to_string();
             let level = app.log_level.clone();
             let saved = persist(app, cfg, |c| c.log_level = level);
-            configure_logger(logger, cfg.log_enabled, &app.log_level);
-            let core_applied = if app.core_log_level.is_empty() {
+            configure_logger(
+                logger,
+                app.log_env_override || cfg.log_enabled,
+                &app.log_level,
+            );
+            let core_applied = if app.core_log_level.is_empty() || app.log_env_override {
                 match client.set_log_level(&app.log_level).await {
                     Ok(()) => true,
                     Err(e) => {

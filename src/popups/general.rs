@@ -19,11 +19,18 @@ fn apply_restored_config(
     logger: &'static FileLogger,
     restored: crate::config::AppConfig,
 ) {
+    let env_override = app.log_env_override;
+    let active_log_level = if env_override {
+        app.log_level.clone()
+    } else {
+        restored.log_level.clone()
+    };
+    let active_log_enabled = env_override || restored.log_enabled;
     *cfg = restored;
     app.show_ip = cfg.show_ip;
     app.check_updates = cfg.check_updates;
-    app.log_enabled = cfg.log_enabled;
-    app.log_level = cfg.log_level.clone();
+    app.log_enabled = active_log_enabled;
+    app.log_level = active_log_level;
     app.core_log_level = cfg.core_log_level.clone();
     app.terminal = cfg.terminal.clone();
     app.skipped_version = cfg.skipped_version.clone();
@@ -45,17 +52,8 @@ fn apply_restored_config(
         cfg.logs_autoscroll,
     );
     app.test_method = cfg.test_method.clone();
-    app.tun_name = cfg.tun_name.clone();
-    app.kill_switch_enabled = cfg.kill_switch_enabled;
-    app.test_config = crate::core_client::protocol::TestConfig {
-        concurrency: cfg.test_concurrency,
-        timeout_seconds: cfg.test_timeout_seconds,
-        samples_per_test: cfg.test_samples,
-        test_endpoint: cfg.test_endpoint.clone(),
-        auto_test_on_subscribe: cfg.auto_test_on_subscribe,
-    };
     crate::ui::theme::set_theme(&cfg.theme);
-    crate::logger::configure_logger(logger, cfg.log_enabled, &cfg.log_level);
+    crate::logger::configure_logger(logger, app.log_enabled, &app.log_level);
     app.settings_state.restore(
         &cfg.last_settings_section,
         &cfg.last_settings_group,
@@ -155,6 +153,7 @@ pub(crate) async fn handle_popup_input(
             KeyCode::Enter if can_restore => match config::restore_config_backup() {
                 Ok(restored) => {
                     apply_restored_config(app, cfg, logger, restored);
+                    let _ = client.get_application_state().await;
                     app.msg("Settings restored from backup");
                     app.focus = Focus::LeftPanel;
                 }
@@ -168,6 +167,14 @@ pub(crate) async fn handle_popup_input(
                 }
             },
             KeyCode::Esc => {
+                match config::quarantine_invalid_config() {
+                    Ok(Some(aside)) => app.msg(format!(
+                        "Damaged config kept as {}",
+                        aside.file_name().unwrap_or_default().to_string_lossy()
+                    )),
+                    Ok(None) => {}
+                    Err(e) => app.msg(format!("Could not set aside damaged config: {e}")),
+                }
                 app.focus = Focus::LeftPanel;
             }
             _ => {

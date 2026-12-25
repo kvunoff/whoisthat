@@ -319,6 +319,7 @@ async fn main() -> io::Result<()> {
     app.autostart_backend = autostart.backend.map(|b| b.name().to_string());
     app.autostart_enabled = autostart.enabled;
     app.autostart_available = !autostart.available.is_empty();
+    app.log_env_override = env_override.is_some();
     app.check_updates = cfg.check_updates;
     app.core_log_level = cfg.core_log_level.clone();
     app.terminal = cfg.terminal.clone();

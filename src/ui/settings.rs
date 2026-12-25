@@ -463,6 +463,9 @@ pub fn custom_cycle_value(id: SettingsId, app: &App) -> bool {
     let Some(raw) = raw_value_for(id, app) else {
         return false;
     };
+    if id == SettingsId::CoreLogLevel && raw.is_empty() {
+        return false;
+    }
     let value = match id {
         // Registry options store the friendly preset label; raw values are URLs.
         SettingsId::TestEndpoint => match raw.as_str() {
@@ -598,7 +601,13 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
                 "⏎".into()
             }
         }
-        SettingsId::Terminal => app.terminal.clone(),
+        SettingsId::Terminal => {
+            if app.terminal.trim().is_empty() {
+                "auto".into()
+            } else {
+                app.terminal.clone()
+            }
+        }
         SettingsId::StartupTab => app.startup_tab.clone(),
         SettingsId::Symbols => app.symbols.clone(),
         SettingsId::Mouse => on_off(app.mouse_enabled),
@@ -792,6 +801,19 @@ fn setting_note(id: SettingsId) -> Option<&'static str> {
     }
 }
 
+fn truncate_chars(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 fn default_display(id: SettingsId, raw: &str) -> String {
     match id {
         SettingsId::TestEndpoint => match raw {
@@ -801,6 +823,8 @@ fn default_display(id: SettingsId, raw: &str) -> String {
             other => other.to_string(),
         },
         SettingsId::TestTimeout => format!("{raw}s"),
+        SettingsId::Terminal if raw.is_empty() => "auto".into(),
+        SettingsId::CoreLogLevel if raw.is_empty() => "inherit TUI".into(),
         _ => raw.to_string(),
     }
 }
@@ -812,40 +836,58 @@ fn render_footer(
     current: Option<SettingsId>,
     custom: bool,
 ) {
-    let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    let width = area.width as usize;
+
     if let Some(id) = current {
         let def = registry::by_id(id);
-        let mut text = format!(" {}", def.description);
-        if let Some(default) = def.default_value {
-            text.push_str(&format!("  ·  default: {}", default_display(id, default)));
+        let mut spans = vec![Span::styled(" ", s_faint())];
+        let default_suffix = def
+            .default_value
+            .map(|default| format!("  ·  default: {}", default_display(id, default)));
+        let reserve = default_suffix
+            .as_ref()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        let desc_room = if reserve + 2 < width {
+            width - reserve - 2
+        } else {
+            width.saturating_sub(2)
+        };
+        let desc = truncate_chars(def.description, desc_room.max(1));
+        spans.push(Span::styled(desc, s_dim()));
+        if let Some(suffix) = default_suffix {
+            let suffix = truncate_chars(&suffix, width.saturating_sub(2));
+            if !suffix.is_empty() {
+                spans.push(Span::styled(suffix, s_faint()));
+            }
         }
-        f.render_widget(Paragraph::new(text).style(s_dim()), parts[0]);
+        f.render_widget(Paragraph::new(Line::from(spans)), rows[0]);
     }
-    let line_area = parts[1];
+
     if let Some(note) = current.and_then(setting_note) {
-        f.render_widget(
-            Paragraph::new(format!(" Note: {note}"))
-                .style(s_warn())
-                .wrap(Wrap { trim: true }),
-            line_area,
-        );
+        let text = format!(" ! {note}");
+        let text = truncate_chars(&text, width.saturating_sub(1));
+        f.render_widget(Paragraph::new(format!(" {text}")).style(s_warn()), rows[1]);
     } else if custom {
+        let text = "Custom value from config/CLI; Enter cycles presets and replaces it";
+        let text = truncate_chars(text, width.saturating_sub(2));
         f.render_widget(
-            Paragraph::new(
-                " Note: Custom value from config/CLI; Enter cycles presets and replaces it",
-            )
-            .style(s_warn())
-            .wrap(Wrap { trim: true }),
-            line_area,
-        );
-    } else {
-        f.render_widget(
-            Paragraph::new(default_help)
-                .style(s_faint())
-                .alignment(Alignment::Center),
-            line_area,
+            Paragraph::new(format!(" ! {text}")).style(s_warn()),
+            rows[1],
         );
     }
+    f.render_widget(
+        Paragraph::new(default_help)
+            .style(s_faint())
+            .alignment(Alignment::Center),
+        rows[2],
+    );
 }
 
 fn row_value_style(kind: Kind, value: &str) -> Style {
@@ -1739,6 +1781,10 @@ mod tests {
             fit_label("Force remove kill-switch rules", 12),
             "Force remov…"
         );
+        assert_eq!(truncate_chars("abcdef", 4), "abc…");
+        assert_eq!(truncate_chars("abc", 4), "abc");
+        assert_eq!(default_display(SettingsId::Terminal, ""), "auto");
+        assert_eq!(default_display(SettingsId::CoreLogLevel, ""), "inherit TUI");
     }
 
     #[test]
@@ -1893,7 +1939,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_footer_wraps_long_notes_on_narrow_terminals() {
+    fn compact_footer_shows_note_and_keeps_navigation() {
         use ratatui::{Terminal, backend::TestBackend};
 
         let app = app();
@@ -1927,8 +1973,12 @@ mod tests {
         }
         let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            normalized.contains("applies on next connect"),
-            "wrapped footer missing tail of note:\n{text}"
+            normalized.contains("Experimental: needs UDP relay"),
+            "footer missing note:\n{text}"
+        );
+        assert!(
+            normalized.contains("j/k navigate") && normalized.contains("/ search"),
+            "note must not replace navigation help:\n{text}"
         );
     }
 }

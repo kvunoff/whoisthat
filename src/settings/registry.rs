@@ -410,7 +410,7 @@ pub static REGISTRY: &[SettingDef] = &[
         group: GroupId::Levels,
         label: "Core log level",
         description: "Minimum log severity for the core (empty = inherit TUI log level).",
-        default_value: None,
+        default_value: Some(""),
         kind: Kind::Cycle,
         source: Source::Local,
         cli_key: "core-log-level",
@@ -1138,6 +1138,7 @@ pub fn validate_registry() -> Result<(), String> {
             && let Some(default) = d.default_value
             && !d.options.contains(&default)
             && !(d.id == SettingsId::TestEndpoint && default.starts_with("https://"))
+            && !(d.id == SettingsId::CoreLogLevel && default.is_empty())
         {
             return Err(format!("{:?} default is not a TUI preset", d.id));
         }
@@ -1216,11 +1217,7 @@ mod tests {
             assert!(!d.description.is_empty(), "{:?} has no description", d.id);
             assert!(!d.description.chars().any(char::is_control));
             if matches!(d.kind, Kind::Toggle | Kind::Cycle) {
-                assert!(
-                    d.default_value.is_some() || d.id == SettingsId::CoreLogLevel,
-                    "{:?} needs a default",
-                    d.id
-                );
+                assert!(d.default_value.is_some(), "{:?} needs a default", d.id);
             }
             if d.id == SettingsId::UserAgent || d.kind == Kind::Display {
                 assert!(

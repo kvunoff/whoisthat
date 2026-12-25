@@ -615,10 +615,43 @@ fn load_config_from(path: &Path) -> (AppConfig, Option<ConfigProblem>) {
         }
     }
     let default = AppConfig::default();
-    if !existed {
-        let _ = save_config_at(path, &default);
-    }
     (default, None)
+}
+
+fn quarantine_path(path: &Path) -> PathBuf {
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let mut candidate = path.with_file_name(format!("config.toml.corrupt-{stamp}"));
+    let mut suffix = 1;
+    while candidate.exists() {
+        candidate = path.with_file_name(format!("config.toml.corrupt-{stamp}-{suffix}"));
+        suffix += 1;
+    }
+    candidate
+}
+
+/// Move an unparseable `config.toml` aside so it is never silently overwritten
+/// and later writes are no longer blocked. Returns the quarantine path.
+fn quarantine_if_corrupt(path: &Path) -> io::Result<Option<PathBuf>> {
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if toml::from_str::<AppConfig>(&content).is_ok() {
+        return Ok(None);
+    }
+    let aside = quarantine_path(path);
+    std::fs::rename(path, &aside)?;
+    Ok(Some(aside))
+}
+
+/// Quarantine an invalid `config.toml` after the user chose to continue with
+/// defaults in the TUI recovery prompt.
+pub fn quarantine_invalid_config() -> io::Result<Option<PathBuf>> {
+    let path = config_path();
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let _lock = lock_config_dir(dir)?;
+    quarantine_if_corrupt(&path)
 }
 
 pub fn config_path() -> PathBuf {
@@ -652,6 +685,10 @@ fn restore_backup_at(path: &Path) -> io::Result<AppConfig> {
     let content = std::fs::read_to_string(backup_path(path))?;
     let cfg: AppConfig =
         toml::from_str(&content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    // Keep the damaged file under a .corrupt-* name before restoring.
+    if let Some(aside) = quarantine_if_corrupt(path)? {
+        log::warn!("damaged config kept as {}", aside.display());
+    }
     write_atomic(path, content.as_bytes())?;
     Ok(cfg)
 }
@@ -1089,6 +1126,40 @@ future_key = 42
         assert_eq!(restored.theme, "tokyo-night");
         assert!(!restored.show_ip);
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let aside: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("config.toml.corrupt-"))
+            .collect();
+        assert_eq!(
+            aside.len(),
+            1,
+            "damaged config must be kept aside: {aside:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(&aside[0])).unwrap(),
+            "theme = [\n"
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn quarantine_unblocks_future_writes_after_continue_with_defaults() {
+        let dir = tmp_dir("quarantine");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "theme = [\n").unwrap();
+
+        let aside = quarantine_if_corrupt(&path).unwrap().expect("quarantined");
+        assert!(path.exists() == false);
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "theme = [\n");
+
+        let updated = update_config_at(&path, |c| c.show_ip = false).unwrap();
+        assert!(!updated.show_ip);
+        assert!(load_config_from(&path).1.is_none());
 
         fs::remove_dir_all(&dir).ok();
     }
