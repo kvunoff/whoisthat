@@ -73,6 +73,8 @@ A root `Makefile` wraps the common workflows:
 
 ```bash
 make build        # whoisthat-core + release TUI
+make DEV=1 build  # faster dev build (Cargo debug profile)
+make dev          # alias for `make DEV=1 build`
 make test         # Go, Rust and every scripts/*.test.sh
 make lint         # fmt, clippy, go vet, gofmt, swallowed-error, version and docs checks
 make lint-shell   # shellcheck over every tracked shell script
@@ -86,7 +88,14 @@ make coverage     # Rust lcov + Go coverprofile with the same line floors as CI
 make docs         # VitePress build
 make docs-check   # docs names/links/versions vs the code
 make install      # install binaries, set capabilities, authorize the user
+make DEV=1 install  # install debug-profile binaries (faster build, for testing)
+make install-dev    # alias for `make DEV=1 install`
 ```
+
+`./install.sh --local --dev` (or `--from-source --dev` / `--branch <name> --dev`)
+does the same directly with the installer: it skips the Cargo `--release`
+profile, builds `target/debug`, and installs those binaries. Use it only for
+local testing; release builds still use the optimized profile.
 
 `make test-xray` sets `WHOISTHAT_XRAY_REQUIRE_PIN=1` and includes
 `TestWarpConfigWithXray` (WARP `wireguard` + `noKernelTun: true` + `dialerProxy`

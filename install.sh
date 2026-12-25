@@ -49,6 +49,7 @@ GITHUB_REPO="https://github.com/kvunoff/whoisthat"
 ASSUME_YES=false
 TARGET_BRANCH=""
 BUILD_LOCAL=false
+DEV_BUILD=false
 INSTALL_FROM_SOURCE=false
 RELEASE_TAG=""
 UNINSTALL_MODE=false
@@ -175,6 +176,7 @@ Options:
   --from-source      Build from source instead of downloading release binaries
   --branch <name>    Build from a specific git branch or tag (implies --from-source)
   --local            Build directly from current repository directory (implies --from-source)
+  --dev              Build faster debug binaries (Cargo dev profile; testing only; requires a source build flag)
   --insecure-skip-verify  Skip release and Xray checksum verification (DANGEROUS, not recommended)
   --skip-attestation      Skip GitHub build-provenance verification (needed for old/offline releases)
   --uninstall        Remove whoisthat binaries from $BIN_DIR (and legacy $LEGACY_BIN_DIR)
@@ -453,6 +455,10 @@ parse_args() {
                 INSTALL_FROM_SOURCE=true
                 shift
                 ;;
+            --dev)
+                DEV_BUILD=true
+                shift
+                ;;
             --insecure-skip-verify)
                 INSECURE_SKIP_VERIFY=true
                 warn "Checksum verification disabled by --insecure-skip-verify. This is dangerous."
@@ -480,6 +486,10 @@ parse_args() {
 
     if [ "$INSTALL_FROM_SOURCE" = "true" ] && [ -n "$RELEASE_TAG" ]; then
         err "--release cannot be combined with --from-source, --branch or --local"
+        exit 1
+    fi
+    if [ "$DEV_BUILD" = "true" ] && [ "$INSTALL_FROM_SOURCE" != "true" ]; then
+        err "--dev requires --from-source, --branch or --local"
         exit 1
     fi
 }
@@ -1073,13 +1083,23 @@ build_whoisthat() {
 
     # 2. whoisthat TUI (Rust) and the per-user runner (same workspace)
     info "2/2 Building whoisthat TUI and runner..."
-    ( cd "$src_dir" && as_target cargo build --release --locked )
-    [ -f "$src_dir/target/release/whoisthat" ] || { err "whoisthat TUI build failed"; exit 1; }
-    [ -f "$src_dir/target/release/whoisthat-runner" ] || { err "whoisthat-runner build failed"; exit 1; }
+    local cargo_profile=release
+    local -a cargo_args=(build)
+    if [ "$DEV_BUILD" = "true" ]; then
+        cargo_profile=debug
+        info "Dev build enabled: Cargo debug profile (faster compile, slower binaries)."
+    else
+        cargo_args+=(--release)
+    fi
+    cargo_args+=(--locked)
+    ( cd "$src_dir" && as_target cargo "${cargo_args[@]}" )
+    local rust_target_dir="$src_dir/target/$cargo_profile"
+    [ -f "$rust_target_dir/whoisthat" ] || { err "whoisthat TUI build failed"; exit 1; }
+    [ -f "$rust_target_dir/whoisthat-runner" ] || { err "whoisthat-runner build failed"; exit 1; }
 
     mkdir -p "$ARTIFACT_DIR"
-    cp "$src_dir/target/release/whoisthat" "$ARTIFACT_DIR/whoisthat"
-    cp "$src_dir/target/release/whoisthat-runner" "$ARTIFACT_DIR/whoisthat-runner"
+    cp "$rust_target_dir/whoisthat" "$ARTIFACT_DIR/whoisthat"
+    cp "$rust_target_dir/whoisthat-runner" "$ARTIFACT_DIR/whoisthat-runner"
     cp "$src_dir/core/core/whoisthat-core" "$ARTIFACT_DIR/whoisthat-core"
     cp "$src_dir/pkg/whoisthat.desktop" "$ARTIFACT_DIR/whoisthat.desktop"
     mkdir -p "$ARTIFACT_DIR/lib/whoisthat"
