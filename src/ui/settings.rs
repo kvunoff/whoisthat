@@ -766,10 +766,10 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
     }
 }
 
-/// Short caution footnote for high-impact settings, shown in the existing
-/// 1-line footer slot (replacing keybinding help while the row is selected).
-/// Keeping them out of `value_for` and fixed-height rows leaves mouse geometry
-/// and list layout untouched.
+/// Short caution footnote for high-impact settings, shown truncated in the
+/// middle row of the fixed three-row settings footer (full text in the `i`
+/// Setting Info popup). Keeping them out of `value_for` and fixed-height rows
+/// leaves mouse geometry and list layout untouched.
 pub(crate) fn setting_note(id: SettingsId) -> Option<&'static str> {
     match id {
         SettingsId::Warp => {
@@ -794,7 +794,7 @@ pub(crate) fn setting_note(id: SettingsId) -> Option<&'static str> {
             Some("Applies after core restart; changes THP inheritance for the core and children")
         }
         SettingsId::Mouse => Some("Takes effect after restarting the TUI"),
-        SettingsId::LogsAutoScroll => Some("Applied when the Logs tab is opened or reloaded"),
+        SettingsId::LogsAutoScroll => Some("Applied at startup and when changed in Settings"),
         SettingsId::KillSwitch => Some("Blocks non-VPN traffic and stays armed after disconnect"),
         SettingsId::ForceKillSwitch => {
             Some("Removes firewall rules even when their state cannot be verified")
