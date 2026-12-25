@@ -1,19 +1,29 @@
 SHELL := /bin/bash
 BINDIR ?= /usr/bin
 FUZZTIME ?= 30s
+# DEV=1 builds the Cargo debug profile and passes --dev to install.sh (faster
+# compile, slower binaries; for local testing only).
+DEV ?= 0
+IS_DEV := $(filter 1 true yes on,$(DEV))
+RUST_BUILD_FLAGS := $(if $(IS_DEV),,--release)
+INSTALL_DEV_FLAG := $(if $(IS_DEV),--dev,)
 
-.PHONY: all build core rust test test-go test-race test-rust test-scripts test-bump test-e2e test-core-e2e test-xray test-fuzz test-ppa lint lint-shell version-check docs-check fmt integration docs install clean coverage package-aur package-aur-bin package-ppa hooks check audit vuln tidy-check actionlint
+.PHONY: all build dev core rust test test-go test-race test-rust test-scripts test-bump test-e2e test-core-e2e test-xray test-fuzz test-ppa lint lint-shell version-check docs-check fmt integration docs install install-dev clean coverage package-aur package-aur-bin package-ppa hooks check audit vuln tidy-check actionlint
 
 all: build
 
 # Build both binaries into their default locations (not installed).
 build: core rust
 
+# Faster development build (Cargo debug profile).
+dev:
+	$(MAKE) DEV=1 build
+
 core:
 	cd core/core && go build -o whoisthat-core
 
 rust:
-	cargo build --release --locked
+	cargo build $(RUST_BUILD_FLAGS) --locked
 
 test: test-go test-rust test-scripts
 
@@ -144,7 +154,11 @@ install:
 		echo "It will ask for sudo only for the install steps."; \
 		exit 1; \
 	fi
-	./install.sh --local
+	./install.sh --local $(INSTALL_DEV_FLAG)
+
+# Faster development install (Cargo debug profile; for local testing).
+install-dev:
+	$(MAKE) DEV=1 install
 
 clean:
 	cargo clean

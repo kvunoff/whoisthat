@@ -190,6 +190,10 @@ make build
 make install
 ```
 
+For a faster test build, use the debug profile (`make DEV=1 install`, alias
+`make install-dev`, or `./install.sh --local --dev`); release installs keep the
+default optimized build.
+
 `make install` installs the client, core and runner, applies the capabilities
 and adds your user to the allowlist. If you build by hand, remember that a new
 `go build` output has a new inode and **loses its capabilities**:
