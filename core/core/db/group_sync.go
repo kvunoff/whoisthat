@@ -83,18 +83,24 @@ func (db *DB) updateGroupAndProfilesLocked(group_id int, profiles []structs.DBAd
 		}
 	}()
 
-	profiles_added = []structs.Profile{}
-	newOrder := make([]int, 0, len(profiles)+1)
+	oldOrder := append([]int(nil), group_config.ProfileOrder...)
+	customOrder := group_config.ProfileOrderCustom
+	byID := make(map[int]structs.Profile, len(profiles)+1)
+	providerOrder := make([]int, 0, len(profiles)+1)
+	keptPlaced := false
 	if haveKept {
 		if err := db.writeProfileToDir(staging, keptProfile, keptRaw); err != nil {
-			return profiles_added, "", fmt.Errorf("failed to write kept profile %d: %w", keptProfile.Id, err)
+			return nil, "", fmt.Errorf("failed to write kept profile %d: %w", keptProfile.Id, err)
 		}
-		profiles_added = append(profiles_added, keptProfile)
-		newOrder = append(newOrder, keptProfile.Id)
+		byID[keptProfile.Id] = keptProfile
 	}
 
 	for _, data := range profiles {
 		if state.skip(data) {
+			if haveKept && !keptPlaced {
+				providerOrder = append(providerOrder, keptProfile.Id)
+				keptPlaced = true
+			}
 			continue
 		}
 		profile := state.assign(data)
@@ -103,10 +109,22 @@ func (db *DB) updateGroupAndProfilesLocked(group_id int, profiles []structs.DBAd
 			raw = data.Config
 		}
 		if err := db.writeProfileToDir(staging, profile, raw); err != nil {
-			return profiles_added, "", fmt.Errorf("failed to write profile %d: %w", profile.Id, err)
+			return nil, "", fmt.Errorf("failed to write profile %d: %w", profile.Id, err)
 		}
-		newOrder = append(newOrder, profile.Id)
-		profiles_added = append(profiles_added, profile)
+		byID[profile.Id] = profile
+		providerOrder = append(providerOrder, profile.Id)
+	}
+	missingKeptID := 0
+	if haveKept && !keptPlaced {
+		missingKeptID = keptProfile.Id
+	}
+
+	newOrder := resolveProfileOrder(oldOrder, customOrder, providerOrder, missingKeptID)
+	profiles_added = make([]structs.Profile, 0, len(newOrder))
+	for _, id := range newOrder {
+		if profile, ok := byID[id]; ok {
+			profiles_added = append(profiles_added, profile)
+		}
 	}
 
 	group_config.LastId = state.lastID

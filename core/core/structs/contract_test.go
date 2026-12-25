@@ -110,6 +110,7 @@ func ipcContractFixtures() map[string]any {
 		SubUpdateIntervalOverride:     43200,
 		SubAutoUpdateDisabled:         true,
 		ProfileOrder:                  []int{7},
+		ProfileOrderCustom:            true,
 		RoutingMode:                   "auto",
 		ManualRoutingMode:             "custom",
 		ActiveRoutingProfileId:        "rp-1",
