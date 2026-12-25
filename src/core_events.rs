@@ -413,6 +413,14 @@ pub(crate) async fn handle_core_event(
             app.network_settings = Some(c);
             app.msg("Network settings updated (applies on next connect)");
         }
+        CoreEvent::ProxyPortsUpdated(p) => {
+            app.proxy_ports = Some(p);
+            app.msg("Proxy ports updated (applies on next connect)");
+        }
+        CoreEvent::MemorySettingsUpdated(m) => {
+            app.memory_settings = Some(m);
+            app.msg("Memory settings updated (applies after core restart)");
+        }
         CoreEvent::WarpUpdated(w) => {
             let message = if !w.configured && w.error.is_empty() {
                 "WARP profile cleared (WARP disabled)"

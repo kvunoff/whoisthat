@@ -22,7 +22,9 @@
       "db-snapshots",
       "state-profile-summary",
       "group-profiles",
-      "warp"
+      "warp",
+      "proxy-ports",
+      "memory-settings"
     ],
     "proxy_ports": {
       "socks_port": 3090,
@@ -174,6 +176,9 @@
         "2620:fe::fe"
       ]
     },
+    "memory_settings": {
+      "disable_transparent_huge_pages": true
+    },
     "warp": {
       "enabled": true,
       "active": true,
@@ -221,7 +226,9 @@
       "db-snapshots",
       "state-profile-summary",
       "group-profiles",
-      "warp"
+      "warp",
+      "proxy-ports",
+      "memory-settings"
     ],
     "proxy_ports": {
       "socks_port": 3090,
@@ -357,6 +364,9 @@
         "2620:fe::fe"
       ]
     },
+    "memory_settings": {
+      "disable_transparent_huge_pages": true
+    },
     "warp": {
       "enabled": true,
       "active": true,
@@ -444,6 +454,11 @@
     ]
   },
   "list_db_backups_request": {},
+  "memory_settings_updated": {
+    "config": {
+      "disable_transparent_huge_pages": true
+    }
+  },
   "network_settings_updated": {
     "config": {
       "tun_mtu": 1400,
@@ -500,6 +515,10 @@
       "managed": true,
       "provider_key": "provider-key-1"
     }
+  },
+  "proxy_ports_updated": {
+    "socks_port": 1080,
+    "http_port": 8080
   },
   "restore_db_request": {
     "day": "20261208"
@@ -585,6 +604,11 @@
     "profile_id": 7,
     "mode": "tun"
   },
+  "set_memory_settings_request": {
+    "config": {
+      "disable_transparent_huge_pages": true
+    }
+  },
   "set_network_settings_request": {
     "config": {
       "tun_mtu": 1400,
@@ -593,6 +617,10 @@
         "2620:fe::fe"
       ]
     }
+  },
+  "set_proxy_ports_request": {
+    "socks_port": 3090,
+    "http_port": 3091
   },
   "set_test_config_request": {
     "config": {

@@ -209,6 +209,33 @@ impl CoreClient {
             .await
     }
 
+    pub async fn set_proxy_ports(&self, socks_port: i32, http_port: i32) -> std::io::Result<()> {
+        self.writer
+            .lock()
+            .await
+            .send(
+                "set-proxy-ports",
+                &SetProxyPortsData {
+                    socks_port,
+                    http_port,
+                },
+            )
+            .await
+    }
+
+    pub async fn set_memory_settings(&self, config: &MemorySettings) -> std::io::Result<()> {
+        self.writer
+            .lock()
+            .await
+            .send(
+                "set-memory-settings",
+                &SetMemorySettingsData {
+                    config: config.clone(),
+                },
+            )
+            .await
+    }
+
     pub async fn set_warp(
         &self,
         enabled: Option<bool>,

@@ -52,6 +52,8 @@ pub enum CoreEvent {
     TestConfigUpdated(TestConfig),
     AntiDPIUpdated(AntiDPIConfig),
     NetworkSettingsUpdated(NetworkSettings),
+    ProxyPortsUpdated(crate::core_client::protocol::ProxyPorts),
+    MemorySettingsUpdated(MemorySettings),
     WarpUpdated(WarpState),
     XrayProgress(XrayProgressNotification),
     ProfilesReordered {
@@ -330,6 +332,19 @@ pub(crate) fn dispatch(msg: TcpMessage) -> CoreEvent {
                 NetworkSettingsUpdated,
                 |d| { CoreEvent::NetworkSettingsUpdated(d.config) }
             )
+        }
+        "proxy-ports-updated" => {
+            try_dispatch!(msg, "proxy-ports-updated", ProxyPortsUpdated, |d| {
+                CoreEvent::ProxyPortsUpdated(crate::core_client::protocol::ProxyPorts {
+                    socks_port: d.socks_port,
+                    http_port: d.http_port,
+                })
+            })
+        }
+        "memory-settings-updated" => {
+            try_dispatch!(msg, "memory-settings-updated", MemorySettingsUpdated, |d| {
+                CoreEvent::MemorySettingsUpdated(d.config)
+            })
         }
         "warp-updated" => {
             try_dispatch!(msg, "warp-updated", WarpUpdated, |d| {
@@ -900,6 +915,29 @@ mod tests {
             assert_eq!(group_ids, vec![2, 1, 3]);
         } else {
             panic!("expected GroupsReordered");
+        }
+    }
+
+    #[test]
+    fn test_dispatch_proxy_ports_and_memory_settings() {
+        match dispatch(make_msg(
+            "proxy-ports-updated",
+            json!({"socks_port": 1080, "http_port": 8080}),
+        )) {
+            CoreEvent::ProxyPortsUpdated(p) => {
+                assert_eq!(p.socks_port, 1080);
+                assert_eq!(p.http_port, 8080);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match dispatch(make_msg(
+            "memory-settings-updated",
+            json!({"config": {"disable_transparent_huge_pages": true}}),
+        )) {
+            CoreEvent::MemorySettingsUpdated(m) => {
+                assert!(m.disable_transparent_huge_pages);
+            }
+            other => panic!("unexpected event: {other:?}"),
         }
     }
 

@@ -82,6 +82,27 @@ fn unsupported_optional(app: &mut App, def: &SettingDef) -> bool {
     if def.source != Source::CoreOptional {
         return false;
     }
+    match def.id {
+        SettingsId::SocksPort | SettingsId::HttpPort => {
+            if !app.proxy_ports_supported {
+                app.msg(
+                    "Running core does not support proxy ports; restart it with the new binary",
+                );
+                return true;
+            }
+            return false;
+        }
+        SettingsId::DisableThp => {
+            if app.memory_settings.is_none() {
+                app.msg(
+                    "Running core does not support memory settings; restart it with the new binary",
+                );
+                return true;
+            }
+            return false;
+        }
+        _ => {}
+    }
     let missing = match def.group {
         GroupId::AntiDpiMasks => app.anti_dpi.is_none(),
         GroupId::Warp => app.warp.is_none(),
@@ -289,6 +310,14 @@ async fn apply_toggle(
             if let Some(mut next) = app.anti_dpi.clone() {
                 next.noise.enabled = !next.noise.enabled;
                 send_anti_dpi(app, client, next).await;
+            }
+        }
+        SettingsId::DisableThp => {
+            if let Some(mut next) = app.memory_settings.clone() {
+                next.disable_transparent_huge_pages = !next.disable_transparent_huge_pages;
+                if let Err(e) = client.set_memory_settings(&next).await {
+                    app.msg(format!("Error: {e}"));
+                }
             }
         }
         _ => unreachable!("non-toggle id in apply_toggle"),
@@ -513,6 +542,16 @@ fn apply_editable(app: &mut App, def: &SettingDef) {
             .network_settings
             .as_ref()
             .map(|n| n.tun_mtu.to_string())
+            .unwrap_or_default(),
+        SettingsId::SocksPort => app
+            .proxy_ports
+            .as_ref()
+            .map(|p| p.socks_port.to_string())
+            .unwrap_or_default(),
+        SettingsId::HttpPort => app
+            .proxy_ports
+            .as_ref()
+            .map(|p| p.http_port.to_string())
             .unwrap_or_default(),
         SettingsId::DnsServers => app
             .network_settings

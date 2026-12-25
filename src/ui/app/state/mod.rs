@@ -89,6 +89,9 @@ pub struct App {
     /// `None` means the running core is older and does not support anti-DPI.
     pub anti_dpi: Option<AntiDPIConfig>,
     pub network_settings: Option<crate::core_client::protocol::NetworkSettings>,
+    pub proxy_ports: Option<crate::core_client::protocol::ProxyPorts>,
+    pub proxy_ports_supported: bool,
+    pub memory_settings: Option<crate::core_client::protocol::MemorySettings>,
     /// `None` means the running core is older and does not support WARP.
     pub warp: Option<WarpState>,
 
@@ -175,6 +178,9 @@ impl App {
             test_config,
             anti_dpi: None,
             network_settings: None,
+            proxy_ports: None,
+            proxy_ports_supported: false,
+            memory_settings: None,
             warp: None,
             collapsed_groups: HashSet::new(),
             last_area: Rect::default(),

@@ -346,6 +346,39 @@ pub(crate) async fn handle_popup_input(
                             }
                         }
                     }
+                    SettingsId::SocksPort | SettingsId::HttpPort => {
+                        if let Some(current) = app.proxy_ports.clone() {
+                            let port: Option<i32> = match value.parse::<i32>() {
+                                Ok(p) if (1..=65535).contains(&p) => Some(p),
+                                _ => None,
+                            };
+                            if let Some(port) = port {
+                                let (socks, http) = if id == SettingsId::SocksPort {
+                                    (port, current.http_port)
+                                } else {
+                                    (current.socks_port, port)
+                                };
+                                if socks == http {
+                                    app.msg("Error: SOCKS and HTTP ports must differ");
+                                    true
+                                } else {
+                                    match client.set_proxy_ports(socks, http).await {
+                                        Ok(()) => false,
+                                        Err(e) => {
+                                            app.msg(format!("Error: {e}"));
+                                            true
+                                        }
+                                    }
+                                }
+                            } else {
+                                app.msg("Error: port must be in 1..65535");
+                                true
+                            }
+                        } else {
+                            app.msg("Running core does not support proxy ports");
+                            false
+                        }
+                    }
                     SettingsId::FragmentLength
                     | SettingsId::FragmentInterval
                     | SettingsId::NoisePacket
@@ -828,6 +861,62 @@ mod tests {
             Some("Clearing WARP profile...")
         );
 
+        std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
+    }
+
+    #[tokio::test]
+    async fn proxy_port_setting_validates_and_sends_full_pair() {
+        let (client, _client_read, mut peer_read) = fake_client();
+        let (logger, log_path) = tmp_logger("proxy-port-popup");
+        let mut cfg = crate::config::AppConfig::default();
+        let mut app = make_app();
+        app.proxy_ports_supported = true;
+        app.proxy_ports = Some(crate::core_client::protocol::ProxyPorts {
+            socks_port: 3090,
+            http_port: 3091,
+        });
+
+        // Colliding ports keep the popup open and send nothing.
+        app.popup = Some(Popup::EditSetting {
+            id: SettingsId::SocksPort,
+            input: "3091".into(),
+            cursor: 4,
+        });
+        app.focus = Focus::Popup;
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+        assert!(matches!(
+            app.popup,
+            Some(Popup::EditSetting {
+                id: SettingsId::SocksPort,
+                ..
+            })
+        ));
+        assert!(
+            app.last_msg
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("must differ"))
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), peer_read.recv())
+                .await
+                .is_err()
+        );
+
+        // Valid edit sends the complete pair (unedited HTTP port preserved).
+        app.popup = Some(Popup::EditSetting {
+            id: SettingsId::SocksPort,
+            input: "1080".into(),
+            cursor: 4,
+        });
+        handle_popup_input(&mut app, &client, key(KeyCode::Enter), &mut cfg, logger).await;
+        let msg = tokio::time::timeout(Duration::from_secs(1), peer_read.recv())
+            .await
+            .expect("timed out waiting for set-proxy-ports")
+            .expect("peer closed");
+        assert_eq!(msg.msg, "set-proxy-ports");
+        assert_eq!(msg.data["socks_port"], 1080);
+        assert_eq!(msg.data["http_port"], 3091);
+        assert!(app.popup.is_none());
         std::fs::remove_dir_all(log_path.parent().unwrap()).ok();
     }
 

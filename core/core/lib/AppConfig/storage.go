@@ -132,6 +132,7 @@ func loadConfig() {
 	config.DnsServers = sanitizeDnsServers(config.DnsServers)
 	config.TunName = sanitizeTunName(config.TunName)
 	config.TunMTU = sanitizeTunMTU(config.TunMTU)
+	config.SocksPort, config.HttpPort = sanitizeProxyPorts(config.SocksPort, config.HttpPort, config.CoreTCPPort)
 	config.AutoconnectMode = sanitizeAutoconnectMode(config.AutoconnectMode)
 	config.TestConfig = sanitizeTestConfig(config.TestConfig)
 	config.AntiDPI = sanitizeAntiDPI(config.AntiDPI)

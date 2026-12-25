@@ -100,8 +100,9 @@ The TUI is only needed for interactive profile, routing and settings screens.
 If you keep the TUI, the profile count and terminal height are the main
 client-side variables.
 
-To enable the THP control, add the key to the core's `config.json` and restart
-the core:
+To enable the THP control, use **Network → Interface → Disable THP**,
+`whoisthat settings set disable-transparent-huge-pages=true`, or edit
+`config.json`, then restart the core:
 
 ```json
 {
@@ -109,7 +110,8 @@ the core:
 }
 ```
 
-The setting is file-only: there is no IPC command or Settings row. Measure your
+The setting is persisted immediately via `set-memory-settings` (or file edit)
+but applied only at core startup; it is also exposed in Settings. Measure your
 own traffic before enabling it on every host; disabling huge pages can cost TLB
 performance on memory-bound workloads even when it saves RAM.
 

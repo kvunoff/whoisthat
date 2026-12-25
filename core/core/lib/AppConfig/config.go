@@ -508,3 +508,53 @@ func sanitizeTunMTU(mtu int) int {
 	}
 	return mtu
 }
+
+func validateProxyPorts(socksPort, httpPort, coreTCPPort int) error {
+	if socksPort < 1 || socksPort > 65535 {
+		return fmt.Errorf("socks-port must be in 1..65535")
+	}
+	if httpPort < 1 || httpPort > 65535 {
+		return fmt.Errorf("http-port must be in 1..65535")
+	}
+	if socksPort == httpPort {
+		return errors.New("socks-port and http-port must differ")
+	}
+	if coreTCPPort >= 1 && coreTCPPort <= 65535 && (socksPort == coreTCPPort || httpPort == coreTCPPort) {
+		return fmt.Errorf("proxy ports must differ from core-tcp-port %d", coreTCPPort)
+	}
+	return nil
+}
+
+func sanitizeProxyPorts(socksPort, httpPort, coreTCPPort int) (int, int) {
+	if err := validateProxyPorts(socksPort, httpPort, coreTCPPort); err != nil {
+		logger.Warnf("config: invalid proxy ports (%v), using defaults", err)
+		d := defaultConfig()
+		return d.SocksPort, d.HttpPort
+	}
+	return socksPort, httpPort
+}
+
+// SetProxyPorts persists the local SOCKS/HTTP proxy ports. Validation rejects
+// non-loopback-safe ranges and collisions with each other or the TCP IPC port;
+// the next Connect/reload picks them up.
+func SetProxyPorts(socksPort, httpPort int) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if err := validateProxyPorts(socksPort, httpPort, application_configuration.CoreTCPPort); err != nil {
+		return err
+	}
+	application_configuration.SocksPort = socksPort
+	application_configuration.HttpPort = httpPort
+	saveCurrentConfig()
+	return nil
+}
+
+// SetMemorySettings persists the core memory block. Transparent huge pages are
+// disabled at core startup, so changes apply after the next core restart.
+func SetMemorySettings(cfg structs.MemorySettings) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	application_configuration.DisableTransparentHugePages = cfg.DisableTransparentHugePages
+	saveCurrentConfig()
+	return nil
+}

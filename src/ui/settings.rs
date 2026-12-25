@@ -411,6 +411,19 @@ pub fn raw_value_for(id: SettingsId, app: &App) -> Option<String> {
         SettingsId::NoisePacket => app.anti_dpi.as_ref()?.noise.packet.clone(),
         SettingsId::NoiseDelay => app.anti_dpi.as_ref()?.noise.delay.clone(),
         SettingsId::TunMtu => app.network_settings.as_ref()?.tun_mtu.to_string(),
+        SettingsId::SocksPort => {
+            if !app.proxy_ports_supported {
+                return None;
+            }
+            app.proxy_ports.as_ref()?.socks_port.to_string()
+        }
+        SettingsId::HttpPort => {
+            if !app.proxy_ports_supported {
+                return None;
+            }
+            app.proxy_ports.as_ref()?.http_port.to_string()
+        }
+        SettingsId::DisableThp => b(app.memory_settings.as_ref()?.disable_transparent_huge_pages),
         SettingsId::DnsServers => app.network_settings.as_ref()?.dns_servers.join(","),
         SettingsId::Warp => {
             let w = app.warp.as_ref()?;
@@ -622,6 +635,31 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
             .as_ref()
             .map(|n| n.tun_mtu.to_string())
             .unwrap_or_else(unsupported),
+        SettingsId::SocksPort => {
+            if !app.proxy_ports_supported {
+                unsupported()
+            } else {
+                app.proxy_ports
+                    .as_ref()
+                    .map(|p| p.socks_port.to_string())
+                    .unwrap_or_else(unsupported)
+            }
+        }
+        SettingsId::HttpPort => {
+            if !app.proxy_ports_supported {
+                unsupported()
+            } else {
+                app.proxy_ports
+                    .as_ref()
+                    .map(|p| p.http_port.to_string())
+                    .unwrap_or_else(unsupported)
+            }
+        }
+        SettingsId::DisableThp => app
+            .memory_settings
+            .as_ref()
+            .map(|m| on_off(m.disable_transparent_huge_pages))
+            .unwrap_or_else(unsupported),
         SettingsId::DnsServers => app
             .network_settings
             .as_ref()
@@ -697,6 +735,12 @@ fn setting_note(id: SettingsId) -> Option<&'static str> {
         }
         SettingsId::TunMtu => {
             Some("Change only if you know why: wrong MTU stalls downloads (next connect)")
+        }
+        SettingsId::SocksPort | SettingsId::HttpPort => {
+            Some("Applies on next connect; must differ from each other and core TCP port")
+        }
+        SettingsId::DisableThp => {
+            Some("Applies after core restart; changes THP inheritance for the core and children")
         }
         SettingsId::KillSwitch => Some("Blocks non-VPN traffic and stays armed after disconnect"),
         SettingsId::ForceKillSwitch => {
@@ -1390,6 +1434,31 @@ mod tests {
             mtu: 0,
             error: String::new(),
         }
+    }
+
+    #[test]
+    fn schema_2_values_reflect_core_support() {
+        let mut app = app();
+        assert_eq!(value_for(SettingsId::SocksPort, &app), "unsupported (core)");
+        assert_eq!(value_for(SettingsId::HttpPort, &app), "unsupported (core)");
+        assert_eq!(
+            value_for(SettingsId::DisableThp, &app),
+            "unsupported (core)"
+        );
+        app.proxy_ports = Some(crate::core_client::protocol::ProxyPorts {
+            socks_port: 3090,
+            http_port: 3091,
+        });
+        assert_eq!(value_for(SettingsId::SocksPort, &app), "unsupported (core)");
+        app.proxy_ports_supported = true;
+        assert_eq!(value_for(SettingsId::SocksPort, &app), "3090");
+        assert_eq!(value_for(SettingsId::HttpPort, &app), "3091");
+        assert!(!is_modified(SettingsId::SocksPort, &app));
+        app.memory_settings = Some(crate::core_client::protocol::MemorySettings {
+            disable_transparent_huge_pages: true,
+        });
+        assert_eq!(value_for(SettingsId::DisableThp, &app), "● on");
+        assert!(is_modified(SettingsId::DisableThp, &app));
     }
 
     #[test]

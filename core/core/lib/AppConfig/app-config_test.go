@@ -516,6 +516,73 @@ func TestSetNetworkSettingsKeepsBothFields(t *testing.T) {
 	}
 }
 
+func TestSetProxyPortsValidatesAndPersists(t *testing.T) {
+	original := application_configuration
+	wasLoaded := loaded
+	defer func() {
+		application_configuration = original
+		loaded = wasLoaded
+	}()
+	loaded = false
+
+	for name, ports := range map[string][2]int{
+		"zero socks":    {0, 3091},
+		"zero http":     {3090, 0},
+		"too large":     {70000, 3091},
+		"same":          {3090, 3090},
+		"core tcp port": {4897, 3091},
+	} {
+		if err := SetProxyPorts(ports[0], ports[1]); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	if application_configuration.SocksPort != original.SocksPort || application_configuration.HttpPort != original.HttpPort {
+		t.Errorf("invalid calls mutated config: %+v", application_configuration)
+	}
+
+	if err := SetProxyPorts(1080, 8080); err != nil {
+		t.Fatalf("valid ports rejected: %v", err)
+	}
+	if application_configuration.SocksPort != 1080 || application_configuration.HttpPort != 8080 {
+		t.Errorf("ports not updated: %d/%d", application_configuration.SocksPort, application_configuration.HttpPort)
+	}
+}
+
+func TestSetMemorySettingsPersistsFlag(t *testing.T) {
+	original := application_configuration
+	wasLoaded := loaded
+	defer func() {
+		application_configuration = original
+		loaded = wasLoaded
+	}()
+	loaded = false
+
+	if err := SetMemorySettings(structs.MemorySettings{DisableTransparentHugePages: true}); err != nil {
+		t.Fatalf("SetMemorySettings: %v", err)
+	}
+	if !application_configuration.DisableTransparentHugePages {
+		t.Fatal("DisableTransparentHugePages was not updated")
+	}
+	if err := SetMemorySettings(structs.MemorySettings{DisableTransparentHugePages: false}); err != nil {
+		t.Fatalf("SetMemorySettings(false): %v", err)
+	}
+	if application_configuration.DisableTransparentHugePages {
+		t.Fatal("DisableTransparentHugePages was not reset")
+	}
+}
+
+func TestSanitizeProxyPortsFallsBackOnInvalidValues(t *testing.T) {
+	socks, httpPort := sanitizeProxyPorts(1080, 4897, 4897)
+	d := defaultConfig()
+	if socks != d.SocksPort || httpPort != d.HttpPort {
+		t.Errorf("invalid ports kept: %d/%d", socks, httpPort)
+	}
+	socks, httpPort = sanitizeProxyPorts(1080, 8080, 4897)
+	if socks != 1080 || httpPort != 8080 {
+		t.Errorf("valid ports changed: %d/%d", socks, httpPort)
+	}
+}
+
 func TestDisableTransparentHugePagesDefaultsFalse(t *testing.T) {
 	if defaultConfig().DisableTransparentHugePages {
 		t.Error("DisableTransparentHugePages should default to false")

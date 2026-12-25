@@ -46,6 +46,9 @@ pub enum SettingsId {
     NoisePacket,
     NoiseDelay,
     TunMtu,
+    SocksPort,
+    HttpPort,
+    DisableThp,
     DnsServers,
     Warp,
     WarpProfile,
@@ -739,6 +742,45 @@ pub static REGISTRY: &[SettingDef] = &[
         hook: Hook::None,
     },
     SettingDef {
+        id: SettingsId::SocksPort,
+        section: SectionId::Network,
+        group: GroupId::Interface,
+        label: "SOCKS port",
+        description: "Local SOCKS5 proxy port, 1..65535 (applies on next connect).",
+        default_value: Some("3090"),
+        kind: Kind::Editable,
+        source: Source::CoreOptional,
+        cli_key: "socks-port",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::HttpPort,
+        section: SectionId::Network,
+        group: GroupId::Interface,
+        label: "HTTP port",
+        description: "Local HTTP proxy port, 1..65535 (applies on next connect).",
+        default_value: Some("3091"),
+        kind: Kind::Editable,
+        source: Source::CoreOptional,
+        cli_key: "http-port",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::DisableThp,
+        section: SectionId::Network,
+        group: GroupId::Interface,
+        label: "Disable THP",
+        description: "Disable transparent huge pages for the core and children (after core restart).",
+        default_value: Some("false"),
+        kind: Kind::Toggle,
+        source: Source::CoreOptional,
+        cli_key: "disable-transparent-huge-pages",
+        options: &[],
+        hook: Hook::None,
+    },
+    SettingDef {
         id: SettingsId::DnsServers,
         section: SectionId::Network,
         group: GroupId::Dns,
@@ -1024,8 +1066,8 @@ mod tests {
 
     #[test]
     fn registry_has_all_rows() {
-        assert_eq!(REGISTRY.len(), 43);
-        assert_eq!(ids().len(), 43);
+        assert_eq!(REGISTRY.len(), 46);
+        assert_eq!(ids().len(), 46);
     }
 
     fn ids() -> Vec<SettingsId> {

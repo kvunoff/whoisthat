@@ -286,6 +286,9 @@ Core-authoritative keys:
 | `anti-dpi.noise.packet` | `N-M` for `rand`, payload otherwise | core |
 | `anti-dpi.noise.delay` | `N-M` (`0..60000` ms) | core |
 | `tun-mtu` | `1280..1500` | core; applies on the next connect |
+| `socks-port` | `1..65535` | core (`set-proxy-ports`); applies on the next connect; must differ from `http-port` and `core-tcp-port` |
+| `http-port` | `1..65535` | core (`set-proxy-ports`); applies on the next connect; must differ from `socks-port` and `core-tcp-port` |
+| `disable-transparent-huge-pages` | `true`/`false` | core (`set-memory-settings`); applies after a core restart |
 | `dns-servers` | comma-separated IP addresses | core; applies on the next connect |
 | `warp` | `true`/`false` (also `on`/`off`) | core WARP overlay (`warp.json`, not `config.json`); applies on the next connect |
 

@@ -15,3 +15,15 @@ type SetNetworkSettingsData struct {
 type NetworkSettingsUpdated struct {
 	Config NetworkSettings `json:"config"`
 }
+
+// SetProxyPortsData updates the loopback SOCKS/HTTP proxy listen ports.
+// Applied on the next connect/reload; active sessions keep their ports.
+type SetProxyPortsData struct {
+	SocksPort int `json:"socks_port"`
+	HttpPort  int `json:"http_port"`
+}
+
+type ProxyPortsUpdated struct {
+	SocksPort int `json:"socks_port"`
+	HttpPort  int `json:"http_port"`
+}

@@ -48,7 +48,7 @@ the [CLI Reference](/reference/cli).
 | Subscription & HWID | Headers | User-Agent |
 | Startup & updates | Service | Autostart |
 | Startup & updates | Updates | Check for updates, Check for updates now, TUI version, Core version, Skipped version, Clear skipped version |
-| Network | Interface | TUN name, TUN MTU |
+| Network | Interface | TUN name, TUN MTU, SOCKS port, HTTP port, Disable THP |
 | Network | Leak protection | Kill Switch, Force remove kill-switch rules, Split tunnel |
 | Network | DNS | DNS servers |
 | Network | Anti-DPI masks | Fragment and Noise rows |
@@ -58,7 +58,14 @@ the [CLI Reference](/reference/cli).
 the available backends and their behavior are described in
 [Platforms & Service Management](/guide/platforms).
 
-**Core log level** sets the core's minimum log severity independently from the
+The **Network → Interface** group also exposes **SOCKS port** and **HTTP port**
+(1..65535, applied on the next connect/reload; they must differ from each other
+and from `core-tcp-port`, and should stay outside `test-port-range`) and
+**Disable THP** (`disable-transparent-huge-pages`, applied after the next core
+restart). On a core without the `proxy-ports`/`memory-settings` feature bits
+these rows show `unsupported (core)`.
+
+The **Core log level** sets the core's minimum log severity independently from the
 TUI **Log level**; while it shows `... (inherit TUI)` it follows the TUI level
 (and the legacy behavior is preserved). `RUST_LOG`/`WHOISTHAT_LOG_LEVEL` still
 overrides both for one session; see [Log Viewer & Diagnostics](/usage/logs).

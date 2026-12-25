@@ -629,6 +629,70 @@ async fn apply_core(
                 .await?;
             out.line(format!("{key}={value}"));
         }
+        "socks-port" | "http-port" => {
+            let state = session.state().await?;
+            if !state
+                .ipc_features
+                .iter()
+                .any(|feature| feature == "proxy-ports")
+            {
+                return Err(CliError::Core(
+                    "running core does not support proxy ports; restart it with the new binary"
+                        .into(),
+                ));
+            }
+            let Some(ports) = state.proxy_ports.clone() else {
+                return Err(CliError::Core(
+                    "running core reports no proxy ports; restart it with the new binary".into(),
+                ));
+            };
+            let port: i32 = value
+                .parse()
+                .map_err(|_| CliError::Usage(format!("{key} must be an integer")))?;
+            let data = if key == "socks-port" {
+                SetProxyPortsData {
+                    socks_port: port,
+                    http_port: ports.http_port,
+                }
+            } else {
+                SetProxyPortsData {
+                    socks_port: ports.socks_port,
+                    http_port: port,
+                }
+            };
+            let _: ProxyPortsUpdated = session
+                .request(
+                    "set-proxy-ports",
+                    &data,
+                    Reply::Id {
+                        expect: &["proxy-ports-updated"],
+                        fatal_warns: &["set-proxy-ports-failed"],
+                    },
+                )
+                .await?;
+            out.line(format!("{key}={port}"));
+        }
+        "disable-transparent-huge-pages" => {
+            let state = session.state().await?;
+            let Some(mut cfg) = state.memory_settings.clone() else {
+                return Err(CliError::Core(
+                    "running core does not support memory settings; restart it with the new binary"
+                        .into(),
+                ));
+            };
+            cfg.disable_transparent_huge_pages = parse_bool(value)?;
+            let _: MemorySettingsUpdated = session
+                .request(
+                    "set-memory-settings",
+                    &SetMemorySettingsData { config: cfg },
+                    Reply::Id {
+                        expect: &["memory-settings-updated"],
+                        fatal_warns: &["set-memory-settings-failed"],
+                    },
+                )
+                .await?;
+            out.line(format!("{key}={value}"));
+        }
         "warp" => {
             let want = parse_bool(value)?;
             if session.state().await?.warp.is_none() {
@@ -744,6 +808,7 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
         | "core.use-tcp"
         | "anti-dpi.fragment.enabled"
         | "anti-dpi.noise.enabled"
+        | "disable-transparent-huge-pages"
         | "warp" => {
             parse_bool(value)?;
         }
@@ -812,6 +877,7 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
             }
         }
         "core.port" => validate_int(value, 1, 65535, key)?,
+        "socks-port" | "http-port" => validate_int(value, 1, 65535, key)?,
         "tun-mtu" => validate_int(value, 1280, 1500, key)?,
         "dns-servers" => {
             let servers: Vec<&str> = value
@@ -897,6 +963,7 @@ fn is_bool_key(key: &str) -> bool {
             | "core.use-tcp"
             | "anti-dpi.fragment.enabled"
             | "anti-dpi.noise.enabled"
+            | "disable-transparent-huge-pages"
             | "warp"
     )
 }
@@ -992,6 +1059,41 @@ fn core_value(
             .network_settings
             .as_ref()
             .map(|n| json!(n.tun_mtu))
+            .unwrap_or_else(|| json!("unsupported")),
+        "socks-port" => {
+            if state
+                .ipc_features
+                .iter()
+                .any(|feature| feature == "proxy-ports")
+            {
+                state
+                    .proxy_ports
+                    .as_ref()
+                    .map(|p| json!(p.socks_port))
+                    .unwrap_or_else(|| json!("unsupported"))
+            } else {
+                json!("unsupported")
+            }
+        }
+        "http-port" => {
+            if state
+                .ipc_features
+                .iter()
+                .any(|feature| feature == "proxy-ports")
+            {
+                state
+                    .proxy_ports
+                    .as_ref()
+                    .map(|p| json!(p.http_port))
+                    .unwrap_or_else(|| json!("unsupported"))
+            } else {
+                json!("unsupported")
+            }
+        }
+        "disable-transparent-huge-pages" => state
+            .memory_settings
+            .as_ref()
+            .map(|m| json!(m.disable_transparent_huge_pages))
             .unwrap_or_else(|| json!("unsupported")),
         "dns-servers" => state
             .network_settings
@@ -1197,6 +1299,9 @@ mod tests {
             "anti-dpi.noise.packet",
             "anti-dpi.noise.delay",
             "tun-mtu",
+            "socks-port",
+            "http-port",
+            "disable-transparent-huge-pages",
             "dns-servers",
             "theme",
             "show-ip",
@@ -1230,7 +1335,14 @@ mod tests {
         assert!(validate("anti-dpi.noise.packet", "d2hvaXN0aGF0").is_ok());
         assert!(validate("anti-dpi.noise.delay", "10-16").is_ok());
         assert!(is_bool_key("anti-dpi.fragment.enabled"));
+        assert!(validate("anti-dpi.fragment.enabled", "true").is_ok());
         assert!(is_bool_key("anti-dpi.noise.enabled"));
+        assert!(validate("socks-port", "1080").is_ok());
+        assert!(validate("socks-port", "0").is_err());
+        assert!(validate("http-port", "65536").is_err());
+        assert!(validate("disable-transparent-huge-pages", "on").is_ok());
+        assert!(validate("disable-transparent-huge-pages", "nope").is_err());
+        assert!(is_bool_key("disable-transparent-huge-pages"));
     }
 
     #[test]
