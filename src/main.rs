@@ -342,6 +342,7 @@ async fn main() -> io::Result<()> {
         cfg.startup_tab.as_str()
     };
     app.switch_tab(ui::app::ActiveTab::parse(startup_name).unwrap_or(ui::app::ActiveTab::Profiles));
+    app.focus = ui::app::Focus::LeftPanel;
     app.settings_state.restore(
         &cfg.last_settings_section,
         &cfg.last_settings_group,
