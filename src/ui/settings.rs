@@ -814,7 +814,148 @@ fn truncate_chars(text: &str, max: usize) -> String {
     out
 }
 
-pub(crate) fn default_display(id: SettingsId, raw: &str) -> String {
+fn wrap_info_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let mid_word = |word: &str, out: &mut Vec<String>, current: &mut String| {
+            let mut chunk = String::new();
+            for ch in word.chars() {
+                if chunk.chars().count() == width {
+                    out.push(std::mem::take(&mut chunk));
+                }
+                chunk.push(ch);
+            }
+            *current = chunk;
+        };
+        if current.is_empty() {
+            if word.chars().count() <= width {
+                current.push_str(word);
+            } else {
+                mid_word(word, &mut out, &mut current);
+            }
+        } else if current.chars().count() + 1 + word.chars().count() <= width {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            out.push(std::mem::take(&mut current));
+            if word.chars().count() <= width {
+                current.push_str(word);
+            } else {
+                mid_word(word, &mut out, &mut current);
+            }
+        }
+    }
+    if !current.is_empty() || text.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn push_info_line(
+    lines: &mut Vec<Line<'static>>,
+    prefix: &'static str,
+    prefix_style: Style,
+    text: &str,
+    text_style: Style,
+    width: usize,
+) {
+    let prefix_len = prefix.chars().count();
+    let avail = width.saturating_sub(prefix_len).max(1);
+    for (i, chunk) in wrap_info_text(text, avail).into_iter().enumerate() {
+        let mut spans = Vec::new();
+        if i == 0 {
+            spans.push(Span::styled(prefix, prefix_style));
+        } else if prefix_len > 0 {
+            spans.push(Span::styled(" ".repeat(prefix_len), s_faint()));
+        }
+        spans.push(Span::styled(chunk, text_style));
+        lines.push(Line::from(spans));
+    }
+}
+
+/// Lines shown in the full "Setting Info" popup, pre-wrapped to `width`.
+pub(crate) fn setting_info_lines(app: &App, id: SettingsId, width: usize) -> Vec<Line<'static>> {
+    let def = registry::by_id(id);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    push_info_line(
+        &mut lines,
+        " Setting: ",
+        s_faint(),
+        def.label,
+        s_accent_bold(),
+        width,
+    );
+    push_info_line(
+        &mut lines,
+        " Current: ",
+        s_faint(),
+        &value_for(id, app),
+        s_text(),
+        width,
+    );
+    if let Some(default) = def.default_value {
+        push_info_line(
+            &mut lines,
+            " Default: ",
+            s_faint(),
+            &default_display(id, default),
+            s_text(),
+            width,
+        );
+    }
+    lines.push(Line::from(""));
+    push_info_line(
+        &mut lines,
+        " Description: ",
+        s_faint(),
+        def.description,
+        s_text(),
+        width,
+    );
+    if let Some(note) = setting_note(id) {
+        lines.push(Line::from(""));
+        push_info_line(&mut lines, " Caution: ", s_warn(), note, s_warn(), width);
+    }
+    lines.push(Line::from(""));
+    let source = match def.source {
+        registry::Source::Local => "config.toml",
+        registry::Source::Core | registry::Source::CoreOptional => "core",
+        registry::Source::System => "system",
+    };
+    let key = if def.cli_key.is_empty() {
+        "—"
+    } else {
+        def.cli_key
+    };
+    push_info_line(
+        &mut lines,
+        " Source: ",
+        s_faint(),
+        &format!("{source}  ·  key: {key}"),
+        s_faint(),
+        width,
+    );
+    lines
+}
+
+/// Maximum scroll offset for the Setting Info popup at the current terminal size.
+pub(crate) fn setting_info_max_scroll(app: &App, id: SettingsId) -> usize {
+    let pa = crate::ui::app::responsive_rect(64, 14, 92, 80, app.last_area);
+    let inner = Rect::new(
+        pa.x.saturating_add(1),
+        pa.y.saturating_add(1),
+        pa.width.saturating_sub(2),
+        pa.height.saturating_sub(2),
+    );
+    let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
+    let content = rows[0];
+    let lines = setting_info_lines(app, id, content.width as usize);
+    lines.len().saturating_sub(content.height as usize)
+}
+
+fn default_display(id: SettingsId, raw: &str) -> String {
     match id {
         SettingsId::TestEndpoint => match raw {
             "https://cp.cloudflare.com/generate_204" => "cloudflare".into(),
