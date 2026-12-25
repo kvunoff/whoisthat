@@ -484,6 +484,21 @@ fn label_width<'a>(labels: impl Iterator<Item = &'a str>) -> usize {
         .clamp(12, 24)
 }
 
+fn fit_label(label: &str, width: usize) -> String {
+    let count = label.chars().count();
+    if count < width {
+        let mut padded = label.to_string();
+        padded.extend(std::iter::repeat_n(' ', width - count));
+        padded
+    } else if count == width {
+        label.to_string()
+    } else {
+        let mut truncated: String = label.chars().take(width.saturating_sub(1)).collect();
+        truncated.push('…');
+        truncated
+    }
+}
+
 /// Human-readable label for a split-tunnel mode value.
 pub fn split_tunnel_label(mode: &str) -> &'static str {
     match mode {
@@ -864,9 +879,10 @@ fn row_line_with_suffix(
             if selected { s_accent_bold() } else { s_faint() },
         ),
         Span::styled(
-            format!("{:<width$}", label, width = width),
+            fit_label(label, width),
             if selected { s_text() } else { s_dim() },
         ),
+        Span::styled("  ", s_faint()),
     ];
     if modified {
         spans.push(Span::styled("• ", s_warn()));
@@ -1711,6 +1727,17 @@ mod tests {
         assert_eq!(s.current_id(false), SettingsId::Warp);
         assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::Warp)));
         assert!(item_rows(s.section, s.group).contains(&ItemRow::Item(SettingsId::WarpImport)));
+    }
+
+    #[test]
+    fn fit_label_pads_and_truncates_without_gluing_value() {
+        assert_eq!(fit_label("abc", 6), "abc   ");
+        assert_eq!(fit_label("abcdef", 6), "abcdef");
+        assert_eq!(fit_label("abcdefgh", 6), "abcde…");
+        assert_eq!(
+            fit_label("Force remove kill-switch rules", 12),
+            "Force remov…"
+        );
     }
 
     #[test]
