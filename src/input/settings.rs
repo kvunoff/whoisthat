@@ -776,6 +776,10 @@ async fn apply_action(
                 app.msg("Update check disabled by WHOISTHAT_NO_UPDATE_CHECK");
                 return;
             }
+            if std::env::var("WHOISTHAT_TEST_MODE").as_deref() == Ok("1") {
+                app.msg("Update check disabled in test mode");
+                return;
+            }
             let exe = std::env::current_exe().unwrap_or_default();
             if crate::update_check::is_dev_build(&exe) {
                 app.msg("Development build: update checks are disabled");
