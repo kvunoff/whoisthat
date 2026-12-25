@@ -1,8 +1,14 @@
+use crate::config;
 use crate::core_client::CoreClient;
 use crate::keymap::AppAction;
 use crate::ui::App;
 use crate::ui::app::{ActiveTab, Focus, Popup, TreeNode};
-pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient) -> Option<bool> {
+pub(super) async fn handle(
+    action: AppAction,
+    app: &mut App,
+    client: &CoreClient,
+    cfg: &mut config::AppConfig,
+) -> Option<bool> {
     Some(match action {
         AppAction::Quit => {
             let _ = client.die().await;
@@ -25,6 +31,7 @@ pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient
         AppAction::SwitchTab(idx) => {
             let target = App::tab_from_index(idx);
             app.switch_tab(target);
+            super::settings::save_last_tab(app, cfg);
             if target == ActiveTab::Routing {
                 app.routing_popup = None;
                 app.sync_routing_group_to_connected();
@@ -36,6 +43,7 @@ pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient
         AppAction::NextTab => {
             let target = app.next_tab();
             app.switch_tab(target);
+            super::settings::save_last_tab(app, cfg);
             if target == ActiveTab::Routing {
                 app.routing_popup = None;
                 app.sync_routing_group_to_connected();
@@ -47,6 +55,7 @@ pub(super) async fn handle(action: AppAction, app: &mut App, client: &CoreClient
         AppAction::PrevTab => {
             let target = app.prev_tab();
             app.switch_tab(target);
+            super::settings::save_last_tab(app, cfg);
             if target == ActiveTab::Routing {
                 app.routing_popup = None;
                 app.sync_routing_group_to_connected();

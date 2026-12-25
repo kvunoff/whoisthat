@@ -40,8 +40,10 @@ the [CLI Reference](/reference/cli).
 | Section | Group | Settings |
 | :--- | :--- | :--- |
 | Connection | Autoconnect | Autoconnect, Autoconnect mode |
-| Appearance | Display | Theme, Show IP, Terminal |
+| Appearance | Display | Theme, Show IP, Terminal, Startup tab, Symbol set, Mouse support |
+| Appearance | Traffic | Traffic units, Traffic window |
 | Logging | Levels | Verbose TUI log, Log level, Core log level |
+| Logging | Log viewer | Default log level, Default log source, Log auto-scroll |
 | Profile tests | Engine | Test method, Test samples, Test concurrency, Test timeout, Test endpoint |
 | Profile tests | Automation | Auto-test on refresh |
 | Subscription & HWID | HWID | HWID enabled, HWID (read-only), Reset HWID (action) |
@@ -70,7 +72,18 @@ TUI **Log level**; while it shows `... (inherit TUI)` it follows the TUI level
 (and the legacy behavior is preserved). `RUST_LOG`/`WHOISTHAT_LOG_LEVEL` still
 overrides both for one session; see [Log Viewer & Diagnostics](/usage/logs).
 **Terminal** sets the terminal command used by the desktop launcher (empty =
-auto-detect).
+auto-detect). **Startup tab** selects the tab shown on launch (`last` remembers
+the last active tab in `last_tab`). **Symbol set** switches the whole rendered
+TUI between Unicode and plain ASCII (braille charts become an ASCII density
+ramp). **Mouse support** captures clicks and wheel; changing it takes effect
+after restarting the TUI.
+
+**Traffic units** switches rates/totals between bytes and bits. **Traffic
+window** changes the chart history window (TUI presets `60`/`120`/`300`
+seconds; CLI/config accept `30..600`).
+
+**Default log level**, **Default log source** and **Log auto-scroll** set the
+initial Logs tab view (applied at startup and when changed in Settings).
 
 **Updates** shows the TUI version, the running core version and the skipped
 version, allows an immediate **Check for updates now** (ignoring the four-hour

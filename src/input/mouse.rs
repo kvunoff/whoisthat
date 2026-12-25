@@ -27,6 +27,7 @@ pub(crate) async fn handle_mouse_input(
                     let clicked_tab_idx = (mouse.row - inner_y) as usize;
                     let target = App::tab_from_index(clicked_tab_idx);
                     app.switch_tab(target);
+                    super::settings::save_last_tab(app, cfg);
                     app.popup = None;
                     if target == ActiveTab::Routing {
                         app.routing_popup = None;

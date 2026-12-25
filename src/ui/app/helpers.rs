@@ -19,20 +19,66 @@ pub fn kv_row_span<'a>(key: &str, val: Span<'a>) -> Line<'a> {
 }
 
 pub fn format_bytes(bytes: i64) -> String {
-    if bytes == 0 {
-        return "0".to_string();
-    }
-    let b = bytes as f64;
-    if b < 1024.0 {
-        format!("{} B", bytes)
-    } else if b < 1024.0 * 1024.0 {
-        format!("{:.1} KB", b / 1024.0)
-    } else if b < 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} MB", b / (1024.0 * 1024.0))
-    } else if b < 1024.0 * 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} GB", b / (1024.0 * 1024.0 * 1024.0))
+    format_bytes_with(bytes, traffic_bits())
+}
+
+static TRAFFIC_BITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_traffic_bits(enabled: bool) {
+    TRAFFIC_BITS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn traffic_bits() -> bool {
+    TRAFFIC_BITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Format a byte count in either bytes (default) or bits (`traffic-units=bits`).
+pub fn format_bytes_with(bytes: i64, bits: bool) -> String {
+    if !bits {
+        if bytes == 0 {
+            return "0".to_string();
+        }
+        let b = bytes as f64;
+        if b < 1024.0 {
+            format!("{} B", bytes)
+        } else if b < 1024.0 * 1024.0 {
+            format!("{:.1} KB", b / 1024.0)
+        } else if b < 1024.0 * 1024.0 * 1024.0 {
+            format!("{:.1} MB", b / (1024.0 * 1024.0))
+        } else if b < 1024.0 * 1024.0 * 1024.0 * 1024.0 {
+            format!("{:.1} GB", b / (1024.0 * 1024.0 * 1024.0))
+        } else {
+            format!("{:.1} TB", b / (1024.0 * 1024.0 * 1024.0 * 1024.0))
+        }
     } else {
-        format!("{:.1} TB", b / (1024.0 * 1024.0 * 1024.0 * 1024.0))
+        let b = bytes as f64 * 8.0;
+        if b == 0.0 {
+            return "0".to_string();
+        }
+        if b < 1024.0 {
+            format!("{} b", b as i64)
+        } else if b < 1024.0 * 1024.0 {
+            format!("{:.1} Kb", b / 1024.0)
+        } else if b < 1024.0 * 1024.0 * 1024.0 {
+            format!("{:.1} Mb", b / (1024.0 * 1024.0))
+        } else if b < 1024.0 * 1024.0 * 1024.0 * 1024.0 {
+            format!("{:.1} Gb", b / (1024.0 * 1024.0 * 1024.0))
+        } else {
+            format!("{:.1} Tb", b / (1024.0 * 1024.0 * 1024.0 * 1024.0))
+        }
+    }
+}
+
+#[cfg(test)]
+mod symbols_tests {
+    use super::*;
+
+    #[test]
+    fn format_bytes_with_supports_bits_and_bytes() {
+        assert_eq!(format_bytes_with(0, false), "0");
+        assert_eq!(format_bytes_with(1024, false), "1.0 KB");
+        assert_eq!(format_bytes_with(1024, true), "8.0 Kb");
+        assert_eq!(format_bytes_with(1, true), "8 b");
     }
 }
 

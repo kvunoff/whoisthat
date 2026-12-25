@@ -201,7 +201,7 @@ async fn handle_normal_input(
     };
 
     let action = resolve_action(ctx, &key);
-    if let Some(result) = navigation::handle(action, app, client).await {
+    if let Some(result) = navigation::handle(action, app, client, cfg).await {
         return result;
     }
     if let Some(result) = profiles::handle(action, app, client).await {

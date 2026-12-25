@@ -9,6 +9,29 @@ pub enum ActiveTab {
     Settings,
 }
 
+impl ActiveTab {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Profiles => "profiles",
+            Self::Routing => "routing",
+            Self::Traffic => "traffic",
+            Self::Logs => "logs",
+            Self::Settings => "settings",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "profiles" => Some(Self::Profiles),
+            "routing" => Some(Self::Routing),
+            "traffic" => Some(Self::Traffic),
+            "logs" => Some(Self::Logs),
+            "settings" => Some(Self::Settings),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Focus {
     LeftPanel,

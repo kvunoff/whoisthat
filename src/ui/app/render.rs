@@ -10,6 +10,7 @@ use super::types::*;
 use crate::ui::logs::render_logs;
 use crate::ui::routing::{render_routing_popup, render_routing_tab};
 use crate::ui::settings::{SettingsView, render_settings, value_for};
+use crate::ui::symbols;
 use crate::ui::theme::*;
 use crate::ui::traffic::render_traffic_tab;
 
@@ -28,6 +29,7 @@ impl App {
             .style(s_dim())
             .alignment(Alignment::Center);
             f.render_widget(msg, area);
+            symbols::apply_ascii(f.buffer_mut());
             return;
         }
 
@@ -47,6 +49,7 @@ impl App {
                 self.routing_selected_group(),
             );
         }
+        symbols::apply_ascii(f.buffer_mut());
     }
 
     fn render_top_bar(&self, f: &mut Frame, area: Rect) {
