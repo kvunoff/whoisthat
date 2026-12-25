@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
@@ -848,6 +848,22 @@ fn render_footer(
     }
 }
 
+fn row_value_style(kind: Kind, value: &str) -> Style {
+    match kind {
+        Kind::Toggle => {
+            if value.starts_with('●') {
+                s_success()
+            } else {
+                s_disconnected()
+            }
+        }
+        Kind::Cycle => s_accent().add_modifier(Modifier::BOLD),
+        Kind::Editable => s_text().add_modifier(Modifier::BOLD),
+        Kind::Action => s_accent().add_modifier(Modifier::BOLD),
+        Kind::Display => s_text(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn row_line_with_suffix(
     prefix: &str,
@@ -859,29 +875,14 @@ fn row_line_with_suffix(
     width: usize,
     suffix: Option<String>,
 ) -> ListItem<'static> {
-    let val_style = match kind {
-        Kind::Toggle => {
-            if value.starts_with('●') {
-                s_success()
-            } else {
-                s_disconnected()
-            }
-        }
-        Kind::Cycle => s_accent(),
-        Kind::Editable => s_text(),
-        Kind::Action => s_accent(),
-        Kind::Display => s_dim(),
-    };
+    let val_style = row_value_style(kind, value);
     let extra = if kind == Kind::Editable { "  ✎" } else { "" };
     let mut spans = vec![
         Span::styled(
             prefix.to_string(),
             if selected { s_accent_bold() } else { s_faint() },
         ),
-        Span::styled(
-            fit_label(label, width),
-            if selected { s_text() } else { s_dim() },
-        ),
+        Span::styled(fit_label(label, width), s_dim()),
         Span::styled("  ", s_faint()),
     ];
     if modified {
@@ -1738,6 +1739,23 @@ mod tests {
             fit_label("Force remove kill-switch rules", 12),
             "Force remov…"
         );
+    }
+
+    #[test]
+    fn value_style_is_visually_distinct_from_label() {
+        for (kind, value) in [
+            (Kind::Cycle, "tokyo-night"),
+            (Kind::Editable, "3090"),
+            (Kind::Action, "⏎"),
+            (Kind::Display, "0.21.1"),
+        ] {
+            let style = row_value_style(kind, value);
+            assert_ne!(style, s_dim(), "{kind:?} value must differ from label");
+            assert!(
+                style.fg != s_dim().fg || style.add_modifier.contains(Modifier::BOLD),
+                "{kind:?} value needs a distinct color or weight"
+            );
+        }
     }
 
     #[test]
