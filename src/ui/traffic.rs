@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -14,6 +14,8 @@ use crate::ui::theme::*;
 const DEFAULT_HISTORY_LEN: usize = 60;
 const MIN_WINDOW_SECS: usize = 30;
 const MAX_WINDOW_SECS: usize = 600;
+/// Tick period for synthetic/fallback timestamps when the wall clock is behind.
+const SYNTHETIC_STEP_MS: i64 = 1000;
 
 static WINDOW_SECS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(DEFAULT_HISTORY_LEN);
@@ -39,6 +41,8 @@ pub struct TrafficPoint {
     pub proxy_up: f64,
     pub direct_down: f64,
     pub direct_up: f64,
+    /// Placeholder points that fill the empty window before real samples.
+    synthetic: bool,
 }
 
 fn now_ms() -> i64 {
@@ -55,6 +59,7 @@ fn zero_point(timestamp_ms: i64) -> TrafficPoint {
         proxy_up: 0.0,
         direct_down: 0.0,
         direct_up: 0.0,
+        synthetic: true,
     }
 }
 
@@ -74,6 +79,13 @@ pub struct TrafficHistory {
     pub max_history: usize,
     /// Resets the view when the core starts a new connection generation.
     pub session_id: String,
+    /// Timestamp of the last accepted real core sample. Stale and duplicate
+    /// snapshots (for example an older application-state) are ignored so the
+    /// chart never moves left.
+    last_sample_ms: Option<i64>,
+    /// Retired session ids: a delayed frame or state snapshot from one of
+    /// these must never reset the current session.
+    past_sessions: HashSet<String>,
 }
 
 impl Default for TrafficHistory {
@@ -100,6 +112,8 @@ impl TrafficHistory {
             peak_up: 0.0,
             max_history: len,
             session_id: String::new(),
+            last_sample_ms: None,
+            past_sessions: HashSet::new(),
         }
     }
 
@@ -127,11 +141,57 @@ impl TrafficHistory {
         self.max_history = target;
     }
 
-    /// Apply a core snapshot. Rates feed the chart; cumulative totals are read
-    /// directly from the snapshot, so a dropped broadcast cannot drift them.
-    pub fn push(&mut self, stats: &TrafficSample) {
-        if !stats.session_id.is_empty() && stats.session_id != self.session_id {
-            self.reset(&stats.session_id);
+    /// Apply a live `traffic-sample`. Rates feed the chart; cumulative totals
+    /// are read directly from the snapshot, so a dropped broadcast cannot drift
+    /// them. Returns false for a stale or duplicate sample that was ignored.
+    pub fn push(&mut self, stats: &TrafficSample) -> bool {
+        self.push_stats(stats, false)
+    }
+
+    /// Apply the `traffic` snapshot embedded in `application-state`. A state
+    /// frame can be built before a newer live sample is broadcast, so an older
+    /// snapshot (including one from a previous session) must not rewind the
+    /// chart.
+    pub fn push_snapshot(&mut self, stats: &TrafficSample) -> bool {
+        self.push_stats(stats, true)
+    }
+
+    fn push_stats(&mut self, stats: &TrafficSample, snapshot: bool) -> bool {
+        let mut timestamp_ms = if stats.timestamp_ms > 0 {
+            stats.timestamp_ms
+        } else {
+            now_ms()
+        };
+        let session_changed = !stats.session_id.is_empty() && stats.session_id != self.session_id;
+
+        if session_changed && self.past_sessions.contains(&stats.session_id) {
+            return false;
+        }
+        if snapshot {
+            if stats.timestamp_ms <= 0 {
+                // Old core without sample timestamps: a state snapshot only
+                // seeds an empty history; live frames own the chart afterwards.
+                if self.last_sample_ms.is_some() {
+                    return false;
+                }
+            } else if let Some(last) = self.last_sample_ms
+                && (timestamp_ms <= last
+                    || self
+                        .history
+                        .back()
+                        .is_some_and(|p| !p.synthetic && p.timestamp_ms >= timestamp_ms))
+            {
+                return false;
+            }
+        } else if stats.timestamp_ms > 0 {
+            if !session_changed && self.last_sample_ms.is_some_and(|last| timestamp_ms <= last) {
+                return false;
+            }
+        } else if !session_changed && let Some(last) = self.last_sample_ms {
+            timestamp_ms = timestamp_ms.max(last + SYNTHETIC_STEP_MS);
+        }
+        if session_changed {
+            self.reset(&stats.session_id, timestamp_ms);
         }
 
         let down = stats.proxy_rate_down.max(0) as f64;
@@ -148,32 +208,42 @@ impl TrafficHistory {
         self.total_direct_down = (stats.direct_down + stats.bypass_down).max(0);
         self.total_direct_up = (stats.direct_up + stats.bypass_up).max(0);
 
-        let timestamp_ms = if stats.timestamp_ms > 0 {
-            stats.timestamp_ms
-        } else {
-            now_ms()
-        };
-        self.push_point(TrafficPoint {
+        let accepted = self.push_point(TrafficPoint {
             timestamp_ms,
             proxy_down: down,
             proxy_up: up,
             direct_down: dir_down,
             direct_up: dir_up,
+            synthetic: false,
         });
+        if accepted {
+            self.last_sample_ms = Some(timestamp_ms);
+        }
+        accepted
     }
 
-    fn push_point(&mut self, point: TrafficPoint) {
-        self.history.push_back(point);
-        // Drop samples outside the configured window and cap the buffer so a
-        // clock jump cannot grow it without bound. Use the maximum timestamp
-        // rather than the tail so out-of-order samples cannot hide the window.
-        let window_ms = self.max_history as i64 * 1000;
-        let newest = self
+    fn push_point(&mut self, point: TrafficPoint) -> bool {
+        // Placeholder zeros only fill the empty past window; drop any at or
+        // after a real sample so the queue stays strictly chronological.
+        while self
             .history
-            .iter()
-            .map(|p| p.timestamp_ms)
-            .max()
-            .unwrap_or(0);
+            .back()
+            .is_some_and(|p| p.synthetic && p.timestamp_ms >= point.timestamp_ms)
+        {
+            self.history.pop_back();
+        }
+        if self
+            .history
+            .back()
+            .is_some_and(|p| p.timestamp_ms >= point.timestamp_ms)
+        {
+            return false;
+        }
+        self.history.push_back(point);
+        // The queue is chronological, so trimming from the front drops only
+        // samples outside the configured window.
+        let window_ms = self.max_history as i64 * 1000;
+        let newest = self.history.back().map(|p| p.timestamp_ms).unwrap_or(0);
         while self
             .history
             .front()
@@ -184,14 +254,17 @@ impl TrafficHistory {
         while self.history.len() > self.max_history {
             self.history.pop_front();
         }
+        true
     }
 
-    fn reset(&mut self, session_id: &str) {
+    fn reset(&mut self, session_id: &str, end_ms: i64) {
+        if !self.session_id.is_empty() && self.session_id != session_id {
+            self.past_sessions.insert(self.session_id.clone());
+        }
         self.history.clear();
-        let now = now_ms();
         for i in 0..self.max_history {
             self.history.push_back(zero_point(
-                now - (self.max_history as i64 - 1 - i as i64) * 1000,
+                end_ms - (self.max_history as i64 - 1 - i as i64) * 1000,
             ));
         }
         self.total_proxy_down = 0;
@@ -201,10 +274,17 @@ impl TrafficHistory {
         self.peak_down = 0.0;
         self.peak_up = 0.0;
         self.session_id = session_id.to_string();
+        self.last_sample_ms = None;
     }
 
     pub fn push_zero(&mut self) {
-        self.push_point(zero_point(now_ms()));
+        let now = now_ms();
+        let timestamp_ms = self
+            .history
+            .back()
+            .map(|p| now.max(p.timestamp_ms + SYNTHETIC_STEP_MS))
+            .unwrap_or(now);
+        self.push_point(zero_point(timestamp_ms));
     }
 
     pub fn chart_points(&self) -> (ChartPoints, ChartPoints) {
@@ -737,5 +817,161 @@ mod tests {
             (gap - 5.0).abs() < 0.01,
             "5-second gap must be 5 chart units, got {gap}"
         );
+    }
+
+    fn sample_at(session: &str, timestamp_ms: i64, proxy_down: i64) -> TrafficSample {
+        TrafficSample {
+            session_id: session.to_string(),
+            timestamp_ms,
+            proxy_down,
+            proxy_rate_down: proxy_down,
+            ..TrafficSample::default()
+        }
+    }
+
+    fn assert_x_non_decreasing(down: &ChartPoints) {
+        assert!(
+            down.windows(2).all(|w| w[0].0 <= w[1].0),
+            "chart went left: {down:?}"
+        );
+    }
+
+    #[test]
+    fn test_stale_and_duplicate_snapshots_are_ignored() {
+        let mut th = TrafficHistory::new();
+        th.session_id = "1-1000".to_string();
+        th.history.clear();
+        assert!(th.push(&sample_at("1-1000", 100_000, 100)));
+        assert!(th.push(&sample_at("1-1000", 102_000, 200)));
+        // An application-state snapshot built before the latest live frame.
+        assert!(!th.push_snapshot(&sample_at("1-1000", 101_000, 999)));
+        assert!(!th.push_snapshot(&sample_at("1-1000", 102_000, 999)));
+        assert!(!th.push(&sample_at("1-1000", 101_500, 999)));
+        assert_eq!(th.history.len(), 2);
+        assert_eq!(th.total_proxy_down, 200);
+
+        let (down, _) = th.chart_points();
+        assert_x_non_decreasing(&down);
+        assert_eq!(down.last().unwrap().1, 200.0);
+    }
+
+    #[test]
+    fn test_stale_cross_session_snapshot_does_not_reset_chart() {
+        let mut th = TrafficHistory::new();
+        th.session_id = "2-2000".to_string();
+        th.history.clear();
+        assert!(th.push(&sample_at("2-2000", 100_000, 200)));
+        // application-state captured the previous session before this frame.
+        assert!(!th.push_snapshot(&sample_at("1-1000", 99_000, 500)));
+        assert_eq!(th.session_id, "2-2000");
+        assert_eq!(th.total_proxy_down, 200);
+
+        let (down, _) = th.chart_points();
+        assert_x_non_decreasing(&down);
+        // A genuinely newer state snapshot is still accepted.
+        assert!(th.push_snapshot(&sample_at("2-2000", 101_000, 300)));
+        assert_eq!(th.total_proxy_down, 300);
+    }
+
+    #[test]
+    fn test_old_core_snapshots_without_timestamps_are_ignored_once_started() {
+        let mut th = TrafficHistory::new();
+        assert!(th.push_snapshot(&sample("1-1000", 1000, 500)));
+        assert!(!th.push_snapshot(&sample("1-1000", 9999, 9999)));
+        assert_eq!(th.total_proxy_down, 1000);
+
+        assert!(th.push(&sample("1-1000", 2000, 600)));
+        assert_eq!(th.total_proxy_down, 2000);
+        let (down, _) = th.chart_points();
+        assert_x_non_decreasing(&down);
+    }
+
+    #[test]
+    fn test_push_zero_advances_when_wall_clock_is_behind() {
+        let mut th = TrafficHistory::new();
+        th.history.clear();
+        let future = now_ms() + 1_000_000;
+        th.history.push_back(zero_point(future));
+        th.push_zero();
+        assert_eq!(th.history.len(), 2);
+        assert_eq!(
+            th.history.back().unwrap().timestamp_ms,
+            future + SYNTHETIC_STEP_MS
+        );
+    }
+
+    #[test]
+    fn test_retired_session_snapshot_is_rejected_even_if_newer() {
+        let mut th = TrafficHistory::new();
+        th.session_id = "1-1000".to_string();
+        th.history.clear();
+        assert!(th.push(&sample_at("1-1000", 200_000, 100)));
+        // A live frame from a new session is accepted even with an older wall
+        // clock; the old session becomes retired.
+        assert!(th.push(&sample_at("2-190000", 190_000, 200)));
+        assert_eq!(th.session_id, "2-190000");
+        // A late old-session snapshot with a newer timestamp must not reset.
+        assert!(!th.push_snapshot(&sample_at("1-1000", 210_000, 999)));
+        assert!(!th.push(&sample_at("1-1000", 220_000, 999)));
+        assert_eq!(th.session_id, "2-190000");
+        assert_eq!(th.total_proxy_down, 200);
+    }
+
+    #[test]
+    fn test_final_snapshot_after_push_zero_is_accepted() {
+        let mut th = TrafficHistory::new();
+        th.session_id = "1-1000".to_string();
+        th.history.clear();
+        let base = now_ms();
+        assert!(th.push(&sample_at("1-1000", base - 5_000, 100)));
+        th.push_zero();
+        assert!(th.history.back().unwrap().synthetic);
+        // The final application-state snapshot arrives after a disconnect tick.
+        assert!(th.push_snapshot(&sample_at("1-1000", base - 4_000, 300)));
+        assert_eq!(th.total_proxy_down, 300);
+        let (down, _) = th.chart_points();
+        assert_eq!(down.len(), 2);
+        assert_x_non_decreasing(&down);
+        assert!(!th.history.back().unwrap().synthetic);
+        assert_eq!(down.last().unwrap().1, 300.0);
+    }
+
+    #[test]
+    fn test_session_reset_aligns_zero_points_with_first_sample() {
+        let mut th = TrafficHistory::new();
+        let sample_ts = now_ms() - 5_000;
+        assert!(th.push(&sample_at("1-1000", sample_ts, 123)));
+
+        let (down, _) = th.chart_points();
+        assert_eq!(down.len(), th.max_history);
+        assert_x_non_decreasing(&down);
+        assert_eq!(down.last().unwrap().0, th.max_history as f64 - 1.0);
+        assert_eq!(down.last().unwrap().1, 123.0);
+    }
+
+    #[test]
+    fn test_clock_rollback_does_not_rewind_chart() {
+        let mut th = TrafficHistory::new();
+        th.session_id = "1-1000".to_string();
+        th.history.clear();
+        assert!(th.push(&sample_at("1-1000", 100_000, 100)));
+        // Wall clock stepped back.
+        assert!(!th.push(&sample_at("1-1000", 99_000, 500)));
+        assert!(th.push(&sample_at("1-1000", 101_000, 200)));
+        assert_eq!(th.total_proxy_down, 200);
+
+        let (down, _) = th.chart_points();
+        assert_eq!(down.len(), 2);
+        assert_x_non_decreasing(&down);
+
+        // A new session resets cleanly even if its timestamp is older (clock
+        // moved back between sessions); zeros are anchored to the sample.
+        assert!(th.push(&sample_at("2-90000", 90_000, 300)));
+        assert_eq!(th.session_id, "2-90000");
+        assert_eq!(th.total_proxy_down, 300);
+        let (down, _) = th.chart_points();
+        assert_eq!(down.len(), th.max_history);
+        assert_x_non_decreasing(&down);
+        assert_eq!(down.last().unwrap().1, 300.0);
     }
 }

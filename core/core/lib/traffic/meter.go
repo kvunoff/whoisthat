@@ -30,6 +30,12 @@ type Meter struct {
 	cum     structs.TrafficSample
 	started bool
 
+	// TimestampMs is derived from the first sample's wall time plus the
+	// monotonic elapsed time, so a wall-clock step cannot move samples backwards.
+	clockBase     time.Time
+	clockBaseMs   int64
+	lastTimestamp int64
+
 	// Bypass counters advance only when the firewall read succeeds. Keeping
 	// this baseline separate prevents a failed/partial read from replacing it
 	// with zeros and double-counting the next successful sample.
@@ -183,9 +189,19 @@ func (m *Meter) emitAt(now time.Time, connected bool) {
 		return delta * 1000 / elapsed
 	}
 
+	if !m.started {
+		m.clockBase = now
+		m.clockBaseMs = now.UnixMilli()
+	}
+	timestampMs := m.clockBaseMs + now.Sub(m.clockBase).Milliseconds()
+	if timestampMs <= m.lastTimestamp {
+		timestampMs = m.lastTimestamp + 1
+	}
+	m.lastTimestamp = timestampMs
+
 	sample := structs.TrafficSample{
 		SessionID:      m.session,
-		TimestampMs:    now.UnixMilli(),
+		TimestampMs:    timestampMs,
 		IntervalMs:     elapsedMs,
 		Connected:      connected,
 		Source:         source,

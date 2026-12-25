@@ -29,7 +29,7 @@ Bandwidth Monitor (RX: Green, TX: Red)
 
 - **Color Differentiation**: Download (**RX**) is green, upload (**TX**) is red.
 - **Dynamic Y-Axis Scaling**: the scale follows recent peak rates, shifting between `B/s`, `KB/s`, `MB/s` and `GB/s`.
-- **Time-Based Window**: the chart covers the configured window by sample timestamps (default 60 seconds; **Appearance → Traffic → Traffic window** presets 60/120/300, CLI/config accepts 30..600). A missed frame shows as a gap instead of stretching the whole window.
+- **Time-Based Window**: the chart covers the configured window by sample timestamps (default 60 seconds; **Appearance → Traffic → Traffic window** presets 60/120/300, CLI/config accepts 30..600). A missed frame shows as a gap instead of stretching the whole window. Stale or duplicate state snapshots are ignored and sample timestamps are kept monotonic, so the graph only advances to the right.
 - **Units and symbols**: **Appearance → Traffic → Traffic units** switches displayed rates/totals between bytes (`B`/`KB`/`MB`) and bits (`b`/`Kb`/`Mb`). The **Symbol set** setting in Appearance switches the Braille chart (and other TUI glyphs) to an ASCII density ramp when set to `ascii`.
 
 ---
