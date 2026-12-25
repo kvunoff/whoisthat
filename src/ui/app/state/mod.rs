@@ -34,6 +34,8 @@ pub struct App {
     /// Status message and the instant it disappears on its own.
     pub last_msg: Option<(String, Instant)>,
     pub show_ip: bool,
+    pub ip_lookup: String,
+    pub ip_provider: String,
     pub check_updates: bool,
     pub log_enabled: bool,
     pub log_level: String,
@@ -139,6 +141,8 @@ impl App {
             tun_enabled: false,
             last_msg: None,
             show_ip,
+            ip_lookup: crate::net_info::DEFAULT_IP_LOOKUP.into(),
+            ip_provider: crate::net_info::DEFAULT_IP_PROVIDER.into(),
             check_updates: false,
             log_enabled,
             log_level,

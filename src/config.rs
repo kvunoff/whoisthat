@@ -25,6 +25,12 @@ pub struct AppConfig {
     pub core_version: String,
     #[serde(default = "default_true")]
     pub show_ip: bool,
+    /// Public IP lookup method: dns|stun.
+    #[serde(default = "default_ip_lookup")]
+    pub ip_lookup: String,
+    /// Provider for the selected lookup method (e.g. cloudflare/google/opendns/twilio).
+    #[serde(default = "default_ip_provider")]
+    pub ip_provider: String,
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default)]
@@ -121,6 +127,12 @@ fn default_core_host() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_ip_lookup() -> String {
+    crate::net_info::DEFAULT_IP_LOOKUP.into()
+}
+fn default_ip_provider() -> String {
+    crate::net_info::DEFAULT_IP_PROVIDER.into()
+}
 fn default_theme() -> String {
     "graphite-dark".into()
 }
@@ -174,6 +186,8 @@ impl Default for AppConfig {
             last_profile_id: 0,
             core_version: String::new(),
             show_ip: true,
+            ip_lookup: default_ip_lookup(),
+            ip_provider: default_ip_provider(),
             theme: default_theme(),
             log_enabled: false,
             log_level: default_log_level(),
@@ -1162,6 +1176,16 @@ future_key = 42
         assert!(load_config_from(&path).1.is_none());
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ip_lookup_settings_default_to_dns_cloudflare() {
+        let parsed: AppConfig = toml::from_str("theme = \"dracula\"\n").unwrap();
+        assert_eq!(parsed.ip_lookup, "dns");
+        assert_eq!(parsed.ip_provider, "cloudflare");
+        let text = toml::to_string_pretty(&AppConfig::default()).unwrap();
+        assert!(text.contains("ip_lookup = \"dns\""), "{text}");
+        assert!(text.contains("ip_provider = \"cloudflare\""), "{text}");
     }
 
     #[test]

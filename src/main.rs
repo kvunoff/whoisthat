@@ -320,6 +320,8 @@ async fn main() -> io::Result<()> {
     app.autostart_enabled = autostart.enabled;
     app.autostart_available = !autostart.available.is_empty();
     app.log_env_override = env_override.is_some();
+    app.ip_lookup = cfg.ip_lookup.clone();
+    app.ip_provider = cfg.ip_provider.clone();
     app.check_updates = cfg.check_updates;
     app.core_log_level = cfg.core_log_level.clone();
     app.terminal = cfg.terminal.clone();
@@ -430,15 +432,15 @@ async fn main() -> io::Result<()> {
         );
     }
 
-    if cfg.show_ip {
-        let ip_tx = input_tx.clone();
-        tokio::spawn(async move {
-            loop {
-                refresh_public_ip(ip_tx.clone(), Duration::ZERO);
-                tokio::time::sleep(Duration::from_secs(30)).await;
-            }
-        });
-    }
+    // refresh_public_ip checks `show_ip` in config.toml; keeping the timer
+    // alive lets enabling Show IP later start periodic updates too.
+    let ip_tx = input_tx.clone();
+    tokio::spawn(async move {
+        loop {
+            refresh_public_ip(ip_tx.clone(), Duration::ZERO);
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
 
     let do_autoconnect = cfg.autoconnect && cfg.last_profile_id != 0 && !cfg.autoconnect_migrated;
 

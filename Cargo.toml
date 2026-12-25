@@ -22,4 +22,5 @@ log = "0.4"
 chrono = "0.4"
 base64 = "0.23"
 libc = "0.2"
+stun = "0.17"
 ureq = { version = "3", default-features = false, features = ["rustls"] }

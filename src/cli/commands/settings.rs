@@ -303,6 +303,7 @@ async fn set_values(g: &GlobalArgs, assignments: &[String], force: bool) -> Resu
             "--force only applies to `kill-switch=false`".into(),
         ));
     }
+    validate_ip_lookup_combo(&parsed)?;
 
     let out = Out::new(g);
     let mut core_jobs: Vec<&(String, String)> =
@@ -761,6 +762,13 @@ fn apply_local(cfg: &mut config::AppConfig, key: &str, value: &str) -> Result<()
             cfg.theme = value.to_string();
         }
         "show-ip" => cfg.show_ip = parse_bool(value)?,
+        "ip-lookup" => {
+            cfg.ip_lookup = value.to_string();
+            if !crate::net_info::is_supported_provider(&cfg.ip_lookup, &cfg.ip_provider) {
+                cfg.ip_provider = crate::net_info::DEFAULT_IP_PROVIDER.to_string();
+            }
+        }
+        "ip-provider" => cfg.ip_provider = value.to_string(),
         "log-enabled" => cfg.log_enabled = parse_bool(value)?,
         "log-level" => {
             if !matches!(value, "error" | "warn" | "info" | "debug" | "trace") {
@@ -885,6 +893,20 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
                 return Err(CliError::Usage(format!("invalid log level '{value}'")));
             }
         }
+        "ip-lookup" => {
+            if !crate::net_info::is_supported_lookup(value) {
+                return Err(CliError::Usage(format!(
+                    "ip-lookup must be dns|stun, got '{value}'"
+                )));
+            }
+        }
+        "ip-provider" => {
+            if !crate::net_info::is_known_provider(value) {
+                return Err(CliError::Usage(format!(
+                    "ip-provider must be cloudflare|google|opendns|twilio, got '{value}'"
+                )));
+            }
+        }
         "startup-tab" => {
             if !matches!(
                 value,
@@ -957,6 +979,70 @@ fn validate(key: &str, value: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+fn validate_ip_lookup_pair(lookup: &str, provider: &str) -> Result<(), CliError> {
+    let lookup = if crate::net_info::is_supported_lookup(lookup) {
+        lookup
+    } else {
+        crate::net_info::DEFAULT_IP_LOOKUP
+    };
+    let provider = if crate::net_info::is_known_provider(provider) {
+        provider
+    } else {
+        crate::net_info::DEFAULT_IP_PROVIDER
+    };
+    if !crate::net_info::is_supported_provider(lookup, provider) {
+        let choices = crate::net_info::providers_for_lookup(lookup).join("|");
+        return Err(CliError::Usage(format!(
+            "ip-provider '{provider}' is not available for ip-lookup '{lookup}' (use {choices})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_ip_lookup_combo(assignments: &[(String, String)]) -> Result<(), CliError> {
+    let touches_lookup = assignments.iter().any(|(key, _)| key == "ip-lookup");
+    let touches_provider = assignments.iter().any(|(key, _)| key == "ip-provider");
+    if !touches_lookup && !touches_provider {
+        return Ok(());
+    }
+    if touches_lookup && touches_provider {
+        return validate_ip_lookup_combo_against(assignments, &config::AppConfig::default());
+    }
+    let cfg = config::load_config();
+    validate_ip_lookup_combo_against(assignments, &cfg)
+}
+
+fn validate_ip_lookup_combo_against(
+    assignments: &[(String, String)],
+    cfg: &config::AppConfig,
+) -> Result<(), CliError> {
+    let lookup = assignments
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "ip-lookup")
+        .map(|(_, value)| value.as_str());
+    let provider = assignments
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "ip-provider")
+        .map(|(_, value)| value.as_str());
+    match (lookup, provider) {
+        (Some(lookup), Some(provider)) => validate_ip_lookup_pair(lookup, provider),
+        (Some(lookup), None) => {
+            // Switching/resetting only the lookup method resets an incompatible
+            // stored provider to the default, matching the TUI.
+            let provider = if crate::net_info::is_supported_provider(lookup, &cfg.ip_provider) {
+                cfg.ip_provider.as_str()
+            } else {
+                crate::net_info::DEFAULT_IP_PROVIDER
+            };
+            validate_ip_lookup_pair(lookup, provider)
+        }
+        (None, Some(provider)) => validate_ip_lookup_pair(&cfg.ip_lookup, provider),
+        (None, None) => Ok(()),
+    }
+}
+
 fn validate_int(value: &str, min: i64, max: i64, key: &str) -> Result<(), CliError> {
     let n: i64 = value
         .parse()
@@ -1027,6 +1113,8 @@ fn local_value(cfg: &config::AppConfig, key: &str) -> Option<Value> {
     Some(match key {
         "theme" => json!(cfg.theme),
         "show-ip" => json!(cfg.show_ip),
+        "ip-lookup" => json!(cfg.ip_lookup),
+        "ip-provider" => json!(cfg.ip_provider),
         "log-enabled" => json!(cfg.log_enabled),
         "log-level" => json!(cfg.log_level),
         "core-log-level" => json!(cfg.core_log_level),
@@ -1368,6 +1456,8 @@ mod tests {
             "dns-servers",
             "theme",
             "show-ip",
+            "ip-lookup",
+            "ip-provider",
             "log-enabled",
             "log-level",
             "core-log-level",
@@ -1418,6 +1508,54 @@ mod tests {
         assert!(validate("startup-tab", "bogus").is_err());
         assert!(validate("symbols", "ascii").is_ok());
         assert!(validate("symbols", "emoji").is_err());
+        assert!(validate("ip-lookup", "dns").is_ok());
+        assert!(validate("ip-lookup", "stun").is_ok());
+        assert!(validate("ip-lookup", "http").is_err());
+        assert!(validate("ip-provider", "opendns").is_ok());
+        assert!(validate("ip-provider", "twilio").is_ok());
+        assert!(validate("ip-provider", "bogus").is_err());
+        assert!(
+            validate_ip_lookup_combo(&[
+                ("ip-lookup".into(), "stun".into()),
+                ("ip-provider".into(), "twilio".into()),
+            ])
+            .is_ok()
+        );
+        assert!(
+            validate_ip_lookup_combo(&[
+                ("ip-lookup".into(), "dns".into()),
+                ("ip-provider".into(), "twilio".into()),
+            ])
+            .is_err()
+        );
+        let cfg = config::AppConfig {
+            ip_provider: "opendns".into(),
+            ..Default::default()
+        };
+        assert!(
+            validate_ip_lookup_combo_against(&[("ip-lookup".into(), "stun".into())], &cfg).is_ok(),
+            "switching or resetting lookup normalizes incompatible provider"
+        );
+        let cfg = config::AppConfig {
+            ip_lookup: "stun".into(),
+            ip_provider: "twilio".into(),
+            ..Default::default()
+        };
+        assert!(
+            validate_ip_lookup_combo_against(&[("ip-lookup".into(), "dns".into())], &cfg).is_ok()
+        );
+        assert!(
+            validate_ip_lookup_combo_against(&[("ip-provider".into(), "opendns".into())], &cfg)
+                .is_err(),
+            "provider-only change must fit the current lookup"
+        );
+        let mut local = config::AppConfig {
+            ip_provider: "opendns".into(),
+            ..Default::default()
+        };
+        apply_local(&mut local, "ip-lookup", "stun").unwrap();
+        assert_eq!(local.ip_lookup, "stun");
+        assert_eq!(local.ip_provider, "cloudflare");
         assert!(validate("traffic-units", "bits").is_ok());
         assert!(validate("traffic-units", "kb").is_err());
         assert!(validate("traffic-window", "120").is_ok());

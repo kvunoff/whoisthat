@@ -386,6 +386,8 @@ pub fn raw_value_for(id: SettingsId, app: &App) -> Option<String> {
         SettingsId::AutoconnectMode => app.autoconnect_mode.clone(),
         SettingsId::Theme => crate::ui::theme::current_theme().id.to_string(),
         SettingsId::ShowIp => b(app.show_ip),
+        SettingsId::IpLookup => app.ip_lookup.clone(),
+        SettingsId::IpProvider => app.ip_provider.clone(),
         SettingsId::VerboseTuiLog => b(app.log_enabled),
         SettingsId::LogLevel => app.log_level.clone(),
         SettingsId::TunName => app.tun_name.clone(),
@@ -463,6 +465,12 @@ pub fn custom_cycle_value(id: SettingsId, app: &App) -> bool {
     let Some(raw) = raw_value_for(id, app) else {
         return false;
     };
+    if id == SettingsId::IpProvider {
+        return !crate::net_info::is_supported_provider(&app.ip_lookup, &raw);
+    }
+    if id == SettingsId::IpLookup {
+        return !crate::net_info::is_supported_lookup(&raw);
+    }
     if id == SettingsId::CoreLogLevel && raw.is_empty() {
         return false;
     }
@@ -540,6 +548,8 @@ pub fn value_for(id: SettingsId, app: &App) -> String {
         }
         SettingsId::Theme => crate::ui::theme::current_theme().name.to_string(),
         SettingsId::ShowIp => on_off(app.show_ip),
+        SettingsId::IpLookup => app.ip_lookup.clone(),
+        SettingsId::IpProvider => app.ip_provider.clone(),
         SettingsId::VerboseTuiLog => on_off(app.log_enabled),
         SettingsId::LogLevel => app.log_level.clone(),
         SettingsId::TunName => app.tun_name.clone(),
@@ -1542,6 +1552,21 @@ mod tests {
             compact_text.contains("Experimental: needs UDP relay"),
             "{compact_text}"
         );
+    }
+
+    #[test]
+    fn ip_lookup_rows_show_raw_values_and_respect_dynamic_providers() {
+        let mut app = app();
+        assert_eq!(value_for(SettingsId::IpLookup, &app), "dns");
+        assert_eq!(value_for(SettingsId::IpProvider, &app), "cloudflare");
+        assert!(!is_modified(SettingsId::IpLookup, &app));
+        assert!(!is_modified(SettingsId::IpProvider, &app));
+        assert!(!custom_cycle_value(SettingsId::IpProvider, &app));
+        app.ip_lookup = "stun".into();
+        app.ip_provider = "twilio".into();
+        assert!(!custom_cycle_value(SettingsId::IpProvider, &app));
+        app.ip_provider = "opendns".into();
+        assert!(custom_cycle_value(SettingsId::IpProvider, &app));
     }
 
     #[test]

@@ -50,7 +50,7 @@ whoisthat/
 │   ├── lifecycle.rs    ← backend selection + session-scoped core markers (core-start/stop/restart/run)
 │   ├── platform.rs     ← init detection, init-service state, privilege-wrapper check
 │   ├── systemd.rs      ← Unit-file generation, linger, enable/disable service
-│   ├── net_info.rs     ← fetch_public_ip / fetch_public_ipv6 (HTTPS via ureq to ipify)
+│   ├── net_info.rs     ← public IP via DNS reflectors / STUN (stun crate, UDP; IPv4/IPv6)
 │   ├── update_check.rs ← GitHub release check, install-source detection, update command
 │   ├── deeplink/       ← wit:// parser, imports, and desktop entry/icon registration (parse, actions, desktop)
 │   ├── launcher.rs     ← `whoisthat run` — systemd-run or whoisthat-runner, foreground/background

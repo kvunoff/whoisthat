@@ -248,12 +248,14 @@ pub async fn version(g: &GlobalArgs) -> Result<(), CliError> {
 pub async fn ip(g: &GlobalArgs) -> Result<(), CliError> {
     let out = Out::new(g);
     out.note("Fetching public IP...");
-    let ipv4 = tokio::task::spawn_blocking(crate::net_info::fetch_public_ip)
-        .await
-        .unwrap_or(None);
-    let ipv6 = tokio::task::spawn_blocking(crate::net_info::fetch_public_ipv6)
-        .await
-        .unwrap_or(None);
+    let cfg = config::load_config();
+    let lookup = crate::net_info::IpLookup::from_config(&cfg.ip_lookup, &cfg.ip_provider);
+    let (ipv4, ipv6) = tokio::join!(
+        tokio::task::spawn_blocking(move || crate::net_info::fetch_public_ipv4(lookup)),
+        tokio::task::spawn_blocking(move || crate::net_info::fetch_public_ipv6(lookup)),
+    );
+    let ipv4 = ipv4.unwrap_or(None);
+    let ipv6 = ipv6.unwrap_or(None);
     if g.json {
         out.json(&serde_json::json!({"ipv4": ipv4, "ipv6": ipv6}));
     } else {

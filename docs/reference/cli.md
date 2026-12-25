@@ -298,6 +298,8 @@ Local keys (`config.toml`):
 | :--- | :--- |
 | `theme` | theme id from the TUI |
 | `show-ip` | `true`/`false` |
+| `ip-lookup` | `dns`/`stun` (default `dns`) |
+| `ip-provider` | DNS: `cloudflare`/`google`/`opendns`; STUN: `cloudflare`/`google`/`twilio` (default `cloudflare`) |
 | `log-enabled` | `true`/`false` |
 | `log-level` | `error`/`warn`/`info`/`debug`/`trace` |
 | `core-log-level` | empty (inherit) or `error`/`warn`/`info`/`debug`/`trace` |
@@ -316,6 +318,10 @@ Local keys (`config.toml`):
 | `core.port` | `1..65535` |
 | `core.use-tcp` | `true`/`false` |
 | `core.socket` | socket path (empty = default) |
+
+Changing or resetting `ip-lookup` without `ip-provider` keeps a provider supported by both
+methods and otherwise resets `ip-provider` to `cloudflare`; setting an incompatible provider
+alone or an incompatible pair is rejected.
 
 `settings set` validates the syntax of every pair before touching the daemon. Core settings are applied first;
 local `config.toml` is written last from a fresh read, so a running TUI is not clobbered.
@@ -560,6 +566,11 @@ whoisthat run -d spotify        # split-tunnel launcher (unchanged)
 
 `link handle` and `link register` print textual progress and currently do not support `--json`
 (they warn on stderr if it is requested). Everything else honours the global flag.
+
+`whoisthat ip` prints the public IPv4 and IPv6 addresses (visible directly to the configured
+DNS reflector or STUN server). It honours `ip-lookup`/`ip-provider`, waits for both families,
+and reports `unavailable` per family when that lookup fails (`null` in `--json`), for example
+IPv6 on a host without IPv6 connectivity.
 
 `doctor` exits `1` when the report contains failures.
 

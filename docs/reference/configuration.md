@@ -40,6 +40,16 @@ core_version = "0.7.1"
 # Display public IP address in the header
 show_ip = true
 
+# Public IP detection method: dns (DNS reflector) or stun (STUN Binding).
+# IPv4 and IPv6 are queried independently; IPv6 is left unavailable when the
+# host has no IPv6 route.
+ip_lookup = "dns"
+
+# Provider for the selected method.
+# dns:  cloudflare (default), google, opendns
+# stun: cloudflare (default), google, twilio
+ip_provider = "cloudflare"
+
 # Active color palette: graphite-dark, graphite-light, tokyo-night, dracula
 theme = "graphite-dark"
 

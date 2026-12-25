@@ -178,13 +178,17 @@ impl App {
                 &self.public_ip
             };
             status_spans.push(Span::styled("│ ", s_faint()));
-            if is_compact || self.public_ipv6.is_empty() {
-                status_spans.push(Span::styled(ip4.to_string(), s_dim()));
+            if !is_compact && !self.public_ipv6.is_empty() {
+                if self.public_ip.is_empty() {
+                    status_spans.push(Span::styled(self.public_ipv6.clone(), s_dim()));
+                } else {
+                    status_spans.push(Span::styled(
+                        format!("{} {}", ip4, self.public_ipv6),
+                        s_dim(),
+                    ));
+                }
             } else {
-                status_spans.push(Span::styled(
-                    format!("{} {}", ip4, self.public_ipv6),
-                    s_dim(),
-                ));
+                status_spans.push(Span::styled(ip4.to_string(), s_dim()));
             }
         }
         let status_line = Line::from(status_spans);

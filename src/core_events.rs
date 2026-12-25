@@ -7,7 +7,7 @@ use crate::core_client::CoreClient;
 use crate::core_client::CoreEvent;
 use crate::core_spawn::{find_core_binary, has_cap_net};
 use crate::event_loop::AppEvent;
-use crate::net_info::{fetch_public_ip, fetch_public_ipv6};
+use crate::net_info::{IpLookup, fetch_public_ipv4, fetch_public_ipv6};
 use crate::ui::App;
 
 fn persist_config_change(cfg: &mut config::AppConfig, change: impl FnOnce(&mut config::AppConfig)) {
@@ -18,25 +18,35 @@ fn persist_config_change(cfg: &mut config::AppConfig, change: impl FnOnce(&mut c
 }
 
 /// Fetch the public IPv4/IPv6 pair once and push it into the UI event stream.
-/// Skipped entirely while "Show IP" is off: the old code queried ipify even
-/// when the address was never rendered.
+/// The two families run independently so a host without IPv6 does not delay
+/// or hide the IPv4 result. The active lookup comes from `config.toml` so the
+/// periodic caller always picks up the current method/provider.
 pub(crate) fn refresh_public_ip(tx: mpsc::UnboundedSender<AppEvent>, delay: Duration) {
+    let cfg = config::load_config();
+    if !cfg.show_ip {
+        return;
+    }
+    let lookup = IpLookup::from_config(&cfg.ip_lookup, &cfg.ip_provider);
+    let tx4 = tx.clone();
     tokio::spawn(async move {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        if let Some(ip) = tokio::task::spawn_blocking(fetch_public_ip)
+        let ip = tokio::task::spawn_blocking(move || fetch_public_ipv4(lookup))
             .await
-            .unwrap_or(None)
-        {
-            let _ = tx.send(AppEvent::PublicIp(ip));
+            .unwrap_or(None);
+        // Empty clears a stale address when the current lookup/provider fails.
+        let _ = tx4.send(AppEvent::PublicIp(ip.unwrap_or_default()));
+    });
+    tokio::spawn(async move {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
-        if let Some(ip) = tokio::task::spawn_blocking(fetch_public_ipv6)
+        let ip = tokio::task::spawn_blocking(move || fetch_public_ipv6(lookup))
             .await
-            .unwrap_or(None)
-        {
-            let _ = tx.send(AppEvent::PublicIpv6(ip));
-        }
+            .unwrap_or(None);
+        // Empty clears a stale IPv6 address when this host loses IPv6 access.
+        let _ = tx.send(AppEvent::PublicIpv6(ip.unwrap_or_default()));
     });
 }
 
