@@ -1154,7 +1154,7 @@ future_key = 42
         fs::write(&path, "theme = [\n").unwrap();
 
         let aside = quarantine_if_corrupt(&path).unwrap().expect("quarantined");
-        assert!(path.exists() == false);
+        assert!(!path.exists());
         assert_eq!(fs::read_to_string(&aside).unwrap(), "theme = [\n");
 
         let updated = update_config_at(&path, |c| c.show_ip = false).unwrap();
