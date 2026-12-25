@@ -244,7 +244,7 @@ bottom two rows wrapped note/custom-value warning or keybinding help) when the
 selected item has a note (wide/compact views pass `current_id`, search passes the
 selected match); when a `Cycle` row holds a value outside the TUI presets (set
 via CLI/config), the bottom rows show a custom-value warning instead. Modified
-rows carry a `•` marker before the value (`is_modified` compares
+rows carry a `*` marker before the value (`is_modified` compares
 `raw_value_for` with `SettingDef::default_value`). `settings_layout`,
 `settings_is_compact`, and `SETTINGS_FOOTER_H` are shared with the mouse handler
 so `item_rows` and click geometry never drift. `SettingsState::restore` loads

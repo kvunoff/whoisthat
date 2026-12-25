@@ -928,7 +928,7 @@ fn row_line_with_suffix(
         Span::styled("  ", s_faint()),
     ];
     if modified {
-        spans.push(Span::styled("• ", s_warn()));
+        spans.push(Span::styled("* ", s_warn()));
     }
     spans.push(Span::styled(value.to_string(), val_style));
     spans.push(Span::styled(extra, s_faint()));
@@ -1737,7 +1737,7 @@ mod tests {
         assert!(text.contains("default: true"), "{text}");
         assert!(
             text.lines()
-                .any(|line| line.contains("Show IP") && line.contains("•")),
+                .any(|line| line.contains("Show IP") && line.contains('*')),
             "modified marker missing:\n{text}"
         );
     }

@@ -14,7 +14,7 @@ key; <kbd>Enter</kbd> jumps to the match. On terminals narrower than 80 columns
 the two panels collapse into one list with section headers. Keybindings and
 mouse actions are owned by [Navigation & Keybindings](/usage/navigation).
 
-The selected row shows its description and default value in the footer; a `•`
+The selected row shows its description and default value in the footer; a `*`
 marker before a value means it differs from the default. The last visited
 section/group and expanded sections are remembered in `config.toml` service
 fields (`last_settings_section`, `last_settings_group`,
