@@ -19,6 +19,9 @@ fn apply_restored_config(
     logger: &'static FileLogger,
     restored: crate::config::AppConfig,
 ) {
+    let ip_settings_changed = app.show_ip != restored.show_ip
+        || app.ip_lookup != restored.ip_lookup
+        || app.ip_provider != restored.ip_provider;
     let env_override = app.log_env_override;
     let active_log_level = if env_override {
         app.log_level.clone()
@@ -28,6 +31,8 @@ fn apply_restored_config(
     let active_log_enabled = env_override || restored.log_enabled;
     *cfg = restored;
     app.show_ip = cfg.show_ip;
+    app.ip_lookup = cfg.ip_lookup.clone();
+    app.ip_provider = cfg.ip_provider.clone();
     app.check_updates = cfg.check_updates;
     app.log_enabled = active_log_enabled;
     app.log_level = active_log_level;
@@ -52,6 +57,10 @@ fn apply_restored_config(
         cfg.logs_autoscroll,
     );
     app.test_method = cfg.test_method.clone();
+    if ip_settings_changed {
+        app.public_ip.clear();
+        app.public_ipv6.clear();
+    }
     crate::ui::theme::set_theme(&cfg.theme);
     crate::logger::configure_logger(logger, app.log_enabled, &app.log_level);
     app.settings_state.restore(

@@ -205,7 +205,7 @@ pub(super) async fn handle(
             let def = current(app);
             match def.kind {
                 Kind::Toggle => apply_toggle(app, cfg, def, client, logger, ip_tx).await,
-                Kind::Cycle => apply_cycle(app, cfg, def, client, logger).await,
+                Kind::Cycle => apply_cycle(app, cfg, def, client, logger, ip_tx).await,
                 Kind::Editable => apply_editable(app, def),
                 Kind::Action => apply_action(app, def, cfg, ip_tx).await,
                 Kind::Display => {}
@@ -257,17 +257,16 @@ async fn apply_toggle(
             }
         }
         SettingsId::ShowIp => {
-            app.show_ip = !app.show_ip;
-            let show_ip = app.show_ip;
-            if !show_ip {
-                app.public_ip = String::new();
-                app.public_ipv6 = String::new();
-            } else {
-                // The periodic loop only exists when Show IP was on at startup;
-                // fetch once immediately after enabling it.
-                refresh_public_ip(ip_tx.clone(), std::time::Duration::ZERO);
+            let show_ip = !app.show_ip;
+            if persist(app, cfg, |c| c.show_ip = show_ip) {
+                app.show_ip = show_ip;
+                if show_ip {
+                    refresh_public_ip(ip_tx.clone(), std::time::Duration::ZERO);
+                } else {
+                    app.public_ip = String::new();
+                    app.public_ipv6 = String::new();
+                }
             }
-            persist(app, cfg, |c| c.show_ip = show_ip);
         }
         SettingsId::VerboseTuiLog => {
             app.log_enabled = !app.log_enabled;
@@ -400,6 +399,7 @@ async fn apply_cycle(
     def: &SettingDef,
     client: &CoreClient,
     logger: &'static FileLogger,
+    ip_tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
     if unsupported_optional(app, def) {
         return;
@@ -503,6 +503,32 @@ async fn apply_cycle(
                 app.symbols = next.clone();
                 crate::ui::symbols::set_ascii(next == "ascii");
                 app.msg(format!("Symbol set: {next}"));
+            }
+        }
+        SettingsId::IpLookup => {
+            let (next, provider) = next_ip_lookup(&app.ip_lookup, &app.ip_provider);
+            let saved_provider = provider.clone();
+            let saved_lookup = next.clone();
+            if persist(app, cfg, move |c| {
+                c.ip_lookup = saved_lookup;
+                c.ip_provider = saved_provider;
+            }) {
+                app.ip_lookup = next.clone();
+                app.ip_provider = provider;
+                app.public_ip.clear();
+                app.public_ipv6.clear();
+                refresh_public_ip(ip_tx.clone(), std::time::Duration::ZERO);
+                app.msg(format!("IP lookup: {next}"));
+            }
+        }
+        SettingsId::IpProvider => {
+            let next = next_ip_provider(&app.ip_lookup, &app.ip_provider);
+            if persist(app, cfg, |c| c.ip_provider = next.clone()) {
+                app.ip_provider = next.clone();
+                app.public_ip.clear();
+                app.public_ipv6.clear();
+                refresh_public_ip(ip_tx.clone(), std::time::Duration::ZERO);
+                app.msg(format!("IP provider: {next}"));
             }
         }
         SettingsId::CoreLogLevel => {
@@ -638,6 +664,30 @@ async fn apply_cycle(
         }
         _ => unreachable!("non-cycle id in apply_cycle"),
     }
+}
+
+fn next_ip_lookup(current: &str, provider: &str) -> (String, String) {
+    let opts = crate::net_info::IP_LOOKUPS;
+    let cur = opts
+        .iter()
+        .position(|o| o.eq_ignore_ascii_case(current))
+        .unwrap_or(0);
+    let next = opts[(cur + 1) % opts.len()].to_string();
+    let provider = if crate::net_info::is_supported_provider(&next, provider) {
+        provider.to_string()
+    } else {
+        crate::net_info::DEFAULT_IP_PROVIDER.to_string()
+    };
+    (next, provider)
+}
+
+fn next_ip_provider(lookup: &str, current: &str) -> String {
+    let opts = crate::net_info::providers_for_lookup(lookup);
+    let cur = opts
+        .iter()
+        .position(|o| o.eq_ignore_ascii_case(current))
+        .unwrap_or(0);
+    opts[(cur + 1) % opts.len()].to_string()
 }
 
 fn apply_editable(app: &mut App, def: &SettingDef) {
@@ -868,6 +918,31 @@ mod tests {
         let (client_read, write) = CoreConnection::from_unix(client_stream).into_split();
         let (peer_read, _) = CoreConnection::from_unix(server_stream).into_split();
         (CoreClient::new(write), client_read, peer_read)
+    }
+
+    #[test]
+    fn ip_lookup_cycles_and_resets_unsupported_provider() {
+        assert_eq!(
+            next_ip_lookup("dns", "opendns"),
+            ("stun".to_string(), "cloudflare".to_string())
+        );
+        assert_eq!(
+            next_ip_lookup("stun", "twilio"),
+            ("dns".to_string(), "cloudflare".to_string())
+        );
+        assert_eq!(
+            next_ip_lookup("stun", "google"),
+            ("dns".to_string(), "google".to_string())
+        );
+        assert_eq!(
+            next_ip_lookup("STUN", "Google"),
+            ("dns".to_string(), "Google".to_string())
+        );
+        assert_eq!(next_ip_provider("dns", "cloudflare"), "google");
+        assert_eq!(next_ip_provider("dns", "opendns"), "cloudflare");
+        assert_eq!(next_ip_provider("dns", "OpenDNS"), "cloudflare");
+        assert_eq!(next_ip_provider("stun", "cloudflare"), "google");
+        assert_eq!(next_ip_provider("stun", "twilio"), "cloudflare");
     }
 
     #[test]
@@ -1147,6 +1222,7 @@ mod tests {
             registry::by_id(SettingsId::SplitTunnel),
             &client,
             logger,
+            &ip_tx,
         )
         .await;
 

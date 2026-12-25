@@ -6,6 +6,8 @@
 
 use std::collections::HashSet;
 
+use crate::net_info::{IP_LOOKUPS, IP_PROVIDERS};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsId {
     Autoconnect,
@@ -13,6 +15,8 @@ pub enum SettingsId {
     Autostart,
     Theme,
     ShowIp,
+    IpLookup,
+    IpProvider,
     Terminal,
     StartupTab,
     Symbols,
@@ -325,6 +329,32 @@ pub static REGISTRY: &[SettingDef] = &[
         cli_key: "show-ip",
         options: &[],
         hook: Hook::ShowIp,
+    },
+    SettingDef {
+        id: SettingsId::IpLookup,
+        section: SectionId::Appearance,
+        group: GroupId::Display,
+        label: "IP lookup",
+        description: "Detect the public IP via a DNS query or STUN binding.",
+        default_value: Some("dns"),
+        kind: Kind::Cycle,
+        source: Source::Local,
+        cli_key: "ip-lookup",
+        options: IP_LOOKUPS,
+        hook: Hook::None,
+    },
+    SettingDef {
+        id: SettingsId::IpProvider,
+        section: SectionId::Appearance,
+        group: GroupId::Display,
+        label: "IP provider",
+        description: "Provider for public IP lookup (options depend on IP lookup).",
+        default_value: Some("cloudflare"),
+        kind: Kind::Cycle,
+        source: Source::Local,
+        cli_key: "ip-provider",
+        options: IP_PROVIDERS,
+        hook: Hook::None,
     },
     SettingDef {
         id: SettingsId::Terminal,
@@ -1193,8 +1223,8 @@ mod tests {
 
     #[test]
     fn registry_has_all_rows() {
-        assert_eq!(REGISTRY.len(), 54);
-        assert_eq!(ids().len(), 54);
+        assert_eq!(REGISTRY.len(), 56);
+        assert_eq!(ids().len(), 56);
     }
 
     fn ids() -> Vec<SettingsId> {

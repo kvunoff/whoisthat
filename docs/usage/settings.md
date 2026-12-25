@@ -42,7 +42,7 @@ the [CLI Reference](/reference/cli).
 | Section | Group | Settings |
 | :--- | :--- | :--- |
 | Connection | Autoconnect | Autoconnect, Autoconnect mode |
-| Appearance | Display | Theme, Show IP, Terminal, Startup tab, Symbol set, Mouse support |
+| Appearance | Display | Theme, Show IP, IP lookup, IP provider, Terminal, Startup tab, Symbol set, Mouse support |
 | Appearance | Traffic | Traffic units, Traffic window |
 | Logging | Levels | Verbose TUI log, Log level, Core log level |
 | Logging | Log viewer | Default log level, Default log source, Log auto-scroll |
@@ -68,6 +68,23 @@ and from `core-tcp-port`, and should stay outside `test-port-range`) and
 **Disable THP** (`disable-transparent-huge-pages`, applied after the next core
 restart). On a core without the `proxy-ports`/`memory-settings` feature bits
 these rows show `unsupported (core)`.
+
+**Show IP** displays the public addresses in the header. **IP lookup** chooses
+how they are detected: `dns` (default) queries a DNS reflector and `stun` sends
+a STUN Binding request. **IP provider** selects the provider for the active
+method: DNS offers `cloudflare` (default), `google` and `opendns`; STUN offers
+`cloudflare` (default), `google` and `twilio`. Switching the method (in the
+TUI, or with `settings set ip-lookup=...` / `settings reset ip-lookup`) keeps
+the provider when both methods support it and otherwise resets it to
+`cloudflare`; explicitly setting an incompatible pair is rejected. Cloudflare
+STUN tries port 3478 and falls back to UDP port 53. OpenDNS tries its public
+resolver addresses in turn if one returns no answer. The TUI queries IPv4 and
+IPv6 independently over their own socket family, so a host without IPv6
+connectivity shows IPv4 without waiting; `whoisthat ip` waits for both families
+and reports `unavailable` per family (`null` with `--json`). IPv6 is only
+returned when the host and provider support it (Twilio's STUN endpoint is
+IPv4-only). The same settings drive `whoisthat ip` and can be changed from
+CLI/config (`ip-lookup`, `ip-provider`).
 
 The **Core log level** sets the core's minimum log severity independently from the
 TUI **Log level**; while it shows `... (inherit TUI)` it follows the TUI level
