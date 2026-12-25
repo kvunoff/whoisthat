@@ -55,17 +55,11 @@ Older files with `12:00:00 [WARN] ...` (core) or `12:00:00 WARN  ...` (TUI) are 
 
 ## Log File Locations on Disk
 
-| Log File | Component | Format & Rotation | Purpose |
-| :--- | :--- | :--- | :--- |
-| `~/.config/whoisthat/core.log` | Go Core Daemon | Text; lumberjack, 20 MB max, 2 backups | Primary daemon log: connection states, routing decisions, xray failures. |
-| `$TMPDIR/whoisthat-<uid>/core.log` | Go Core Daemon | Text; same rotation | Fallback when the config directory exists but is not writable. |
-| `~/.local/share/whoisthat/core-crash.log` | Go Core Daemon | Text, 0600; rotated at startup above 1 MB | Unhandled Go panics and fatal runtime errors (stderr is discarded when the TUI spawns the daemon). |
-| `~/.local/share/whoisthat/tui.log` | Rust TUI | Text; rotated on write at 10 MiB, one `.1` backup, 0600 | TUI events: IPC, connection status, warnings/errors, panics. |
-| `$TMPDIR/whoisthat-<uid>/tui.log` | Rust TUI | Text; same rotation | Fallback when the data directory is not writable. |
+All log paths (primary and fallback, crash logs and rotated backups) and their
+permissions are owned by [Files, Directories & Paths](/reference/paths) and
+printed by `whoisthat paths`.
 
-The TUI backup (`tui.log.1`) is removed at startup when older than a week. Files are `0600`; the per-user fallback directory is `0700`.
-
-`tui.log` contains only records from WhoisThat itself (third-party crate records are filtered out; panic records are always written). Core warnings received over IPC are mirrored at `info` level and appear when the effective TUI log level is `info`, `debug`, or `trace` (`log_level` plus **Verbose TUI log**, or `WHOISTHAT_LOG_LEVEL`/`RUST_LOG`); **Verbose TUI log** alone does not show them while `log_level = "warn"`.
+`tui.log` contains only records from WhoisThat itself (third-party crate records are filtered out; panic records are always written). Core warnings received over IPC are mirrored at `info` level and appear when the effective TUI log level is `info`, `debug`, or `trace` (`log_level` plus **Verbose TUI log**, or `WHOISTHAT_LOG_LEVEL`/`RUST_LOG`); **Verbose TUI log** alone does not show them while `log_level = "warn"`. The TUI backup (`tui.log.1`) is removed at startup when older than a week.
 
 `core-crash.log` is rotated only at core startup, when it exceeds 1 MB. Crash output is written while the process is dying, so a live rotation cannot bound a dump that ends the process; the startup check bounds crash loops instead.
 

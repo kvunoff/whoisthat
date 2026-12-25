@@ -7,6 +7,7 @@ pub mod hwid;
 pub mod links;
 pub mod logs;
 pub mod man;
+pub mod paths;
 pub mod profiles;
 pub mod routing;
 pub mod settings;
