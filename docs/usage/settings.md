@@ -15,7 +15,9 @@ the two panels collapse into one list with section headers. Keybindings and
 mouse actions are owned by [Navigation & Keybindings](/usage/navigation).
 
 The selected row shows its description and default value in the footer; a `*`
-marker before a value means it differs from the default. The last visited
+marker before a value means it differs from the default. When the footer
+truncates a long description or note, press <kbd>i</kbd> on the setting to open
+the full text in a wrapped popup. The last visited
 section/group and expanded sections are remembered in `config.toml` service
 fields (`last_settings_section`, `last_settings_group`,
 `last_settings_expanded`); on a fresh config all sections start expanded. The

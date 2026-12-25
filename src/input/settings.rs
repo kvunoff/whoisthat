@@ -178,6 +178,15 @@ pub(super) async fn handle(
             }
             false
         }
+        AppAction::SettingsInfo => {
+            if !is_compact(app) && app.focus == Focus::LeftPanel {
+                return Some(false);
+            }
+            let id = current(app).id;
+            app.popup = Some(Popup::SettingInfo { id, scroll: 0 });
+            app.focus = Focus::Popup;
+            false
+        }
         AppAction::SettingsActivate => {
             let compact = is_compact(app);
             if !compact && app.focus == Focus::LeftPanel {

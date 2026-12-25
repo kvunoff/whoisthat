@@ -163,6 +163,7 @@ fn resolve_settings(key: &KeyEvent) -> AppAction {
         KeyCode::Char('k') | KeyCode::Up => AppAction::CursorUp,
         KeyCode::Char('h') | KeyCode::Left => AppAction::SettingsPrev,
         KeyCode::Char('l') | KeyCode::Right => AppAction::SettingsNext,
+        KeyCode::Char('i') => AppAction::SettingsInfo,
         KeyCode::Enter | KeyCode::Char(' ') => AppAction::SettingsActivate,
         KeyCode::Tab | KeyCode::BackTab => AppAction::ToggleFocus,
         KeyCode::Char('/') => AppAction::StartSearch,
@@ -399,6 +400,10 @@ pub const SETTINGS_HELP: &[HelpEntry] = &[
         key: "Enter/Space",
         desc: "Toggle, cycle, or edit field",
     },
+    HelpEntry {
+        key: "i",
+        desc: "Show full description, default and note",
+    },
 ];
 
 pub const LOGS_HELP: &[HelpEntry] = &[
@@ -515,6 +520,10 @@ mod tests {
         assert_eq!(
             resolve_action(KeyContext::Settings, &key(KeyCode::Char('l'))),
             AppAction::SettingsNext
+        );
+        assert_eq!(
+            resolve_action(KeyContext::Settings, &key(KeyCode::Char('i'))),
+            AppAction::SettingsInfo
         );
     }
 

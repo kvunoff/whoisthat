@@ -58,6 +58,7 @@ pub enum AppAction {
     SettingsActivate,
     SettingsPrev,
     SettingsNext,
+    SettingsInfo,
 
     // Logs
     LogsCycleFilter,
