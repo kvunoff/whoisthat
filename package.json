@@ -1,6 +1,6 @@
 {
   "name": "whoisthat-docs",
-  "version": "0.21.1",
+  "version": "0.21.2",
   "description": "Comprehensive documentation for WhoisThat VPN client",
   "engines": {
     "node": ">=24"
