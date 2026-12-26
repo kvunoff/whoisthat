@@ -25,6 +25,10 @@ use storage::check_config_and_storage;
 /// Must match `xraymgr.PinnedVersion` in core/core/lib/xraymgr/version.go.
 const PINNED_XRAY_VERSION: &str = "26.11.9";
 
+pub(crate) fn pinned_xray_version() -> &'static str {
+    PINNED_XRAY_VERSION
+}
+
 pub async fn run_doctor(include_logs: bool) -> DoctorReport {
     let cfg = config::load_config();
 

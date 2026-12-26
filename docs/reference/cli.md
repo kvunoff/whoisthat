@@ -463,6 +463,23 @@ the command exits `1`.
 
 ---
 
+## Files and paths
+
+```bash
+whoisthat paths
+whoisthat paths --json
+```
+
+`paths` is local and read-only: it never spawns or contacts the core, works
+offline, and lists every configuration, database, backup, runtime, log,
+Xray/geo, autostart and system path with whether concrete paths exist. `--json`
+returns `{"paths":[{"id","group","kind","owner","path","exists"?,"description"}]}`;
+`exists` is omitted for `kind: "pattern"` and unreadable paths. The complete path
+catalog and resolution rules are in
+[Files, Directories & Paths](/reference/paths).
+
+---
+
 ## Core lifecycle
 
 ```bash
@@ -563,6 +580,8 @@ whoisthat link register
 whoisthat doctor
 whoisthat doctor --json
 whoisthat doctor --logs        # add log paths, permissions, rotation, recent errors
+whoisthat paths
+whoisthat paths --json
 whoisthat ip
 whoisthat ip --json
 whoisthat version --json

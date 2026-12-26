@@ -140,6 +140,7 @@ async fn dispatch(cmd: Command, g: &GlobalArgs) -> Result<(), CliError> {
             LinkCmd::Register => commands::links::register(g).await,
         },
         Command::Doctor(a) => commands::doctor::run(g, a).await,
+        Command::Paths => commands::paths::run(g).await,
         Command::Ip => commands::connection::ip(g).await,
         Command::Version => commands::connection::version(g).await,
         Command::Completions(a) => commands::completions::run(a.shell),
@@ -310,6 +311,12 @@ mod tests {
         assert!(Cli::try_parse_from(["whoisthat", "sub", "list"]).is_ok());
         assert!(Cli::try_parse_from(["whoisthat", "core", "backups"]).is_ok());
         assert!(Cli::try_parse_from(["whoisthat", "core", "repair"]).is_ok());
+        let paths = Cli::try_parse_from(["whoisthat", "paths"])
+            .expect("paths")
+            .cmd
+            .unwrap();
+        assert!(matches!(paths, Command::Paths));
+        assert!(!is_read_only(&paths));
         assert!(
             Cli::try_parse_from(["whoisthat", "core", "restore", "--day", "20261209", "--yes"])
                 .is_ok()

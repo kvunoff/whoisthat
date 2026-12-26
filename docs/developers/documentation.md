@@ -68,7 +68,7 @@ docs/
 ├── networking/     tun-mode, dns, routing-rules, happ-routing,
 │                   json-subscriptions, protocols, warp
 ├── integrations/   desktop-widgets, gnome-extension, deeplinks, hwid
-├── reference/      cli, configuration, memory, status-json, protocol, happ-format,
+├── reference/      cli, configuration, paths, memory, status-json, protocol, happ-format,
 │                   routing-precedence, doctor, troubleshooting, glossary
 ├── architecture/   overview, rust-client, go-core, ipc-flow,
 │                   data-and-encryption, networking, routing-engine,
@@ -85,7 +85,8 @@ remove copies elsewhere.
 | Topic | Owner |
 | :--- | :--- |
 | CLI flags, commands, exit codes, CLI JSON output | `reference/cli.md` |
-| `config.toml`, `config.json`, keys, defaults, config/data paths | `reference/configuration.md` |
+| `config.toml`, `config.json`, keys, defaults | `reference/configuration.md` |
+| All filesystem locations (config, data, runtime, logs, backups, autostart, system paths) | `reference/paths.md` |
 | Memory footprint, PSS/RSS measurements | `reference/memory.md` |
 | `status --json` schema | `reference/status-json.md` |
 | IPC commands, notifications, warning/error keys | `reference/protocol.md` |
@@ -98,10 +99,10 @@ remove copies elsewhere.
 | Keybindings and mouse actions | `usage/navigation.md` |
 | Settings screen behavior | `usage/settings.md` |
 | Anti-DPI `fm` and finalmask behavior | `networking/protocols.md` |
-| Log format, rotation, and log-file paths | `usage/logs.md` |
+| Log format, rotation, and clearing | `usage/logs.md` |
 | Capabilities, authorize-core, ambient capabilities | `networking/tun-mode.md` |
 | Upgrade, downgrade, uninstall, backup, restore, repair | `guide/maintenance.md` |
-| Init systems, autostart, lifecycle, runtime directory | `guide/platforms.md` |
+| Init systems, autostart, lifecycle behavior | `guide/platforms.md` |
 | Deep links (`wit://`) | `integrations/deeplinks.md` |
 | HWID headers | `integrations/hwid.md` |
 | Update checks and `WHOISTHAT_NO_UPDATE_CHECK` | `reference/configuration.md` |
@@ -116,8 +117,9 @@ remove copies elsewhere.
 | Go core internals | `architecture/go-core.md` |
 | Build, test, debug, release | `developers/*` |
 
-`reference/configuration.md` owns config and data paths; `usage/logs.md` owns log
-paths only.
+`reference/paths.md` owns all filesystem locations; `reference/configuration.md`
+owns config keys and defaults; `usage/logs.md` owns log format, rotation, and
+clearing.
 
 ## Frontmatter
 
@@ -355,7 +357,7 @@ Keep a living table of areas, canonical pages, and owners in this guide:
 | :--- | :--- | :--- |
 | split tunnel | `usage/split-tunnel.md`, `architecture/networking.md` | networking |
 | routing | `usage/routing.md`, `networking/routing-rules.md`, `reference/routing-precedence.md`, `architecture/routing-engine.md` | routing |
-| CLI and config | `reference/cli.md`, `reference/configuration.md` | core |
+| CLI and config | `reference/cli.md`, `reference/configuration.md`, `reference/paths.md` | core |
 | subscriptions and imports | `usage/profiles.md`, `networking/json-subscriptions.md`, `reference/protocol.md`, `reference/memory.md` | core |
 | IPC state flow and schema | `architecture/ipc-flow.md` (flow), `reference/protocol.md` (contract) | core |
 | database snapshots | `guide/maintenance.md`, `architecture/data-and-encryption.md` | core |

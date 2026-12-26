@@ -84,6 +84,8 @@ pub enum Command {
     Link(LinkArgs),
     /// System diagnostics
     Doctor(DoctorArgs),
+    /// Print every configuration, data, runtime and log path
+    Paths,
     /// Public IPv4/IPv6
     Ip,
     /// Print version
